@@ -223,6 +223,11 @@ sort( $scanned );
 ss_assert_same( array( 'linked-target/inside.txt', 'sub/deep/leaf.txt', 'sub/mid.txt', 'top.txt' ), $scanned, 'scan lists files, skips symlinks and symlinked dirs' );
 ss_assert_same( 13, Files::tree_bytes( $root ), 'tree byte preflight totals regular files without following symlinks' );
 ss_assert_same( array( 'link.txt', 'linkdir' ), Files::symlink_paths( $root ), 'symlink paths are collected for protection' );
+symlink( $root . '/top.txt', $root . '/sub/deep/nested-link.txt' );
+ss_assert_same( array( 'link.txt', 'linkdir', 'sub/deep/nested-link.txt' ), Files::symlink_paths( $root ), 'nested symlink paths are collected too' );
+ss_assert_same( array( 'linkdir' ), Files::symlink_paths( $root, array( 'linkdir', 'top.txt' ) ), 'limited to some top-level entries, links elsewhere are not searched for' );
+ss_assert_same( array( 'sub/deep/nested-link.txt' ), Files::symlink_paths( $root, array( 'sub' ) ), 'a link nested in a listed entry is still found' );
+unlink( $root . '/sub/deep/nested-link.txt' );
 ss_assert_same(
 	array( 'safe/file.php' ),
 	array_column(

@@ -410,6 +410,34 @@ ss_assert_same( array( 'dev-tool', 'hello.php', 'newspack-sponsors' ), $plan_job
 ss_assert_same( array( 'dev-tool', 'hello.php', 'newspack-sponsors', 'stop-emails' ), $plan_job['in_place_plugins'], 'kept and protected entries are the ones activation leaves where they are' );
 ss_assert_same( array( 'akismet', 'both-sides', 'index.php' ), $plan_job['synced_plugins_next'], 'the next record is what live delivers, without the names the sandbox holds as symlinks' );
 $plan_log = implode( "\n", array_column( $plan_job['log'], 1 ) );
+
+// Links inside the sandbox's copies: both-sides is discarded for live's copy,
+// akismet is staged and updated in place, dev-tool is kept.
+symlink( $plan_root . '/elsewhere', $plan_plugins . '/both-sides/vendor' );
+symlink( $plan_root . '/elsewhere', $plan_plugins . '/akismet/vendor' );
+symlink( $plan_root . '/elsewhere', $plan_plugins . '/dev-tool/node_modules' );
+$protected_links = new ReflectionMethod( Sync_Runner::class, 'protected_symlinks' );
+$scope_predicate = new ReflectionMethod( Sync_Runner::class, 'file_in_scope' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$protected_links->setAccessible( true );
+	$scope_predicate->setAccessible( true );
+}
+$plan_links = $protected_links->invoke( null, $plan_job, 'plugins', $plan_plugins );
+ss_assert_same(
+	array( 'akismet/vendor', 'linked-dev', 'newspack-sponsors--symlink' ),
+	$plan_links,
+	'only links in staged entries are protected: not one inside a copy live replaces, nor one inside a kept plugin'
+);
+ss_assert( true === $scope_predicate->invoke( null, array( 'p' => 'both-sides/vendor/autoload.php' ), 'plugins', $plan_job, $plan_links ), 'live delivers every file of a plugin that replaces the sandbox\'s copy, also where that copy had a link' );
+ss_assert( false === $scope_predicate->invoke( null, array( 'p' => 'akismet/vendor/autoload.php' ), 'plugins', $plan_job, $plan_links ), 'a link inside a plugin the sync updates in place is still never crossed' );
+ss_assert_same(
+	array( 'akismet/vendor', 'both-sides/vendor', 'dev-tool/node_modules', 'linked-dev', 'newspack-sponsors--symlink' ),
+	$protected_links->invoke( null, array(), 'plugins', $plan_plugins ),
+	'a job planned before the staged entries were remembered protects every link, as before'
+);
+unlink( $plan_plugins . '/both-sides/vendor' );
+unlink( $plan_plugins . '/akismet/vendor' );
+unlink( $plan_plugins . '/dev-tool/node_modules' );
 ss_assert( false !== strpos( $plan_log, 'dev-tool, hello.php, newspack-sponsors' ), 'the job log names what is kept' );
 ss_assert( 1 === preg_match( '/^(?!.*dev-tool).*both-sides.*$/m', $plan_log ), 'the job log says, on its own line, that live\'s copy replaces a plugin the sandbox had on its own' );
 ss_assert_same( array( 'akismet', 'legacy-live', 'newspack-sponsors' ), get_option( Sync_Runner::OPT_SYNCED_PLUGINS ), 'planning never rewrites the stored record' );

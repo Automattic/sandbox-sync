@@ -494,19 +494,40 @@ class Files {
 	 * Relative symlink paths below a directory. These prefixes are protected
 	 * from both fetch and delete operations so extraction never crosses a local
 	 * development-repository link.
+	 *
+	 * @param string        $base_dir  Directory to search.
+	 * @param string[]|null $only_tops Top-level entries to search, or null for all. An
+	 *                                 entry a sync leaves alone, or replaces whole with
+	 *                                 live's copy, is not read: a link inside it says
+	 *                                 nothing about the files live delivers.
+	 * @return string[] Sorted relative paths.
 	 */
-	public static function symlink_paths( $base_dir ) {
+	public static function symlink_paths( $base_dir, $only_tops = null ) {
 		$links = array();
 		if ( ! is_dir( $base_dir ) ) {
 			return $links;
 		}
-		$iterator = new \RecursiveIteratorIterator(
-			new \RecursiveDirectoryIterator( $base_dir, \RecursiveDirectoryIterator::SKIP_DOTS ),
-			\RecursiveIteratorIterator::SELF_FIRST
-		);
-		foreach ( $iterator as $item ) {
-			if ( $item->isLink() ) {
-				$links[] = substr( $item->getPathname(), strlen( rtrim( $base_dir, '/' ) ) + 1 );
+		$entries = scandir( $base_dir );
+		foreach ( false === $entries ? array() : $entries as $entry ) {
+			if ( '.' === $entry || '..' === $entry || ( is_array( $only_tops ) && ! in_array( $entry, $only_tops, true ) ) ) {
+				continue;
+			}
+			$full = rtrim( $base_dir, '/' ) . '/' . $entry;
+			if ( is_link( $full ) ) {
+				$links[] = $entry;
+				continue;
+			}
+			if ( ! is_dir( $full ) ) {
+				continue;
+			}
+			$iterator = new \RecursiveIteratorIterator(
+				new \RecursiveDirectoryIterator( $full, \RecursiveDirectoryIterator::SKIP_DOTS ),
+				\RecursiveIteratorIterator::SELF_FIRST
+			);
+			foreach ( $iterator as $item ) {
+				if ( $item->isLink() ) {
+					$links[] = $entry . '/' . substr( $item->getPathname(), strlen( $full ) + 1 );
+				}
 			}
 		}
 		sort( $links );

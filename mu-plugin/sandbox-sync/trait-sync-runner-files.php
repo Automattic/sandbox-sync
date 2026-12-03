@@ -1003,8 +1003,7 @@ trait Sync_Runner_Files {
 			return new \WP_Error( 'mkdir', "Cannot create {$target}." );
 		}
 
-		$protected_symlinks = Files::symlink_paths( $target );
-		$in_place_uploads   = 'uploads' === $dir;
+		$in_place_uploads = 'uploads' === $dir;
 
 		// plugins/ and themes/: entries this sync leaves alone, or may take
 		// whole from live, are set aside before anything is staged. They are
@@ -1025,6 +1024,10 @@ trait Sync_Runner_Files {
 			$kept_plan = self::plan_set_aside( $job, $dir, $target, $live_tops[ $dir ]['links'] );
 		}
 		$staged_tops = null === $kept_plan ? null : $kept_plan['staged_tops'];
+		// Only links in what this sync stages are protected. A set-aside copy
+		// that live's copy replaces is discarded whole, so a link inside it must
+		// not hold back the files live delivers in its place.
+		$protected_symlinks = self::protected_symlinks( $job, $dir, $target );
 
 		// Stream the source manifest to a job-owned NDJSON file and merge it with
 		// the local iterator. Neither complete tree nor any path batch is stored
@@ -1894,7 +1897,7 @@ trait Sync_Runner_Files {
 			@unlink( $manifest_file );
 			return $checkpoint;
 		}
-		$symlinks    = Files::symlink_paths( $active_target );
+		$symlinks    = self::protected_symlinks( $job, $dir, $active_target );
 		$predicate   = function ( $file ) use ( $dir, $job, $symlinks ) {
 			return self::file_in_scope( $file, $dir, $job, $symlinks );
 		};
@@ -2112,6 +2115,22 @@ trait Sync_Runner_Files {
 	}
 
 	/**
+	 * Symlink paths the fetch plan and stage validation must not cross, for
+	 * one content directory. In plugins/ and themes/ only the entries the plan
+	 * staged are searched; elsewhere, and for a job planned before that list
+	 * was kept, the whole directory.
+	 *
+	 * @param array  $job    Job.
+	 * @param string $dir    Content directory name.
+	 * @param string $target Active directory on the sandbox.
+	 * @return string[] Sorted relative paths.
+	 */
+	private static function protected_symlinks( $job, $dir, $target ) {
+		$key = 'staged_' . $dir;
+		return Files::symlink_paths( $target, isset( $job[ $key ] ) && is_array( $job[ $key ] ) ? $job[ $key ] : null );
+	}
+
+	/**
 	 * Splits the top level of plugins/ or themes/ before anything is staged.
 	 * Entries the sync leaves alone, or may take whole from live, are set
 	 * aside: never copied into the stage, hashed or compared. The rest is
@@ -2144,7 +2163,10 @@ trait Sync_Runner_Files {
 			)
 		);
 
+		$staged_tops = self::sorted_names( array_diff( array_merge( $planned, $listing['links'] ), $set_aside, $settled ) );
+
 		$job[ 'planned_' . $dir ] = $planned;
+		$job[ 'staged_' . $dir ]  = $staged_tops;
 		return array(
 			'candidates'  => $candidates,
 			'record'      => $record,
@@ -2154,7 +2176,7 @@ trait Sync_Runner_Files {
 			'local_links' => $listing['links'],
 			'set_aside'   => $set_aside,
 			'settled'     => $settled,
-			'staged_tops' => self::sorted_names( array_diff( array_merge( $planned, $listing['links'] ), $set_aside, $settled ) ),
+			'staged_tops' => $staged_tops,
 		);
 	}
 
