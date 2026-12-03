@@ -2176,10 +2176,19 @@ trait Sync_Runner_Files {
 		$kept   = self::kept_top_level_names( $plan['candidates'], $remote, $plan['record'], $plan['live_links'], $plan['protected'] );
 		$kind   = 'plugins' === $dir ? 'plugin(s)' : 'theme(s)';
 
+		// A first sync limited to some plugins cannot speak for the ones it
+		// leaves out. Those live does not have are kept, from this sync on:
+		// recording them as synced would have a later sync remove a plugin
+		// only this sandbox has, with no first-sync notice left to say so.
+		$first_partial = null === $plan['record'] && is_array( $plan['selection'] );
+		if ( $first_partial ) {
+			$kept = self::sorted_names( array_merge( $kept, array_diff( $plan['candidates'], $remote, $plan['selection'], $plan['protected'] ) ) );
+		}
+
 		$job[ 'kept_' . $dir ]     = $kept;
 		$job[ 'in_place_' . $dir ] = self::sorted_names( array_merge( $kept, $plan['settled'] ) );
-		// Without a record, everything already here counts as synced: the
-		// assumption every sync made before records existed.
+		// Without a record, everything already here that is not kept counts
+		// as synced: the assumption every sync made before records existed.
 		$job[ 'synced_' . $dir . '_next' ] = self::next_synced_record(
 			$remote,
 			null !== $plan['record'] ? $plan['record'] : array_diff( $plan['candidates'], $kept ),
@@ -2187,7 +2196,9 @@ trait Sync_Runner_Files {
 			$plan['local_links']
 		);
 
-		if ( null === $plan['record'] ) {
+		if ( $first_partial ) {
+			Job::log( $job, sprintf( '%1$s/: no record yet of what earlier syncs wrote here, and this sync covers only the selected %1$s. Of the others, those live has count as synced from live, and those only this sandbox has are kept, now and by later syncs.', $dir ) );
+		} elseif ( null === $plan['record'] ) {
 			Job::log( $job, sprintf( '%s/: no record yet of what earlier syncs wrote here, so everything already in it counts as synced from live: what live does not have is removed, as before. Entries added on this sandbox after this sync are kept.', $dir ) );
 		}
 		if ( ! empty( $kept ) ) {

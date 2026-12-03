@@ -432,12 +432,27 @@ $first_job  = ss_kept_test_job( array( 'akismet' ) );
 $first_plan = $plan_set_aside->invokeArgs( null, array( &$first_job, 'plugins', $plan_plugins, $plan_live_links ) );
 $plan_kept->invokeArgs( null, array( &$first_job, 'plugins', $plan_manifest, $first_plan ) );
 ss_assert_same( array( 'newspack-sponsors' ), $first_plan['set_aside'], 'without a record only the build over a package live runs as a symlink is set aside' );
-ss_assert_same( array( 'newspack-sponsors' ), $first_job['kept_plugins'], 'first sync without a record: only the branch build is kept' );
 ss_assert_same(
-	array( 'akismet', 'both-sides', 'dev-tool', 'hello.php', 'legacy-live', 'stop-emails' ),
-	$first_job['synced_plugins_next'],
-	'first sync with a selection: everything already on the sandbox counts as synced, the branch build does not'
+	array( 'dev-tool', 'hello.php', 'legacy-live', 'newspack-sponsors' ),
+	$first_job['kept_plugins'],
+	'first sync with a selection: the unselected plugins live does not have are kept, like the branch build'
 );
+ss_assert_same(
+	array( 'akismet', 'both-sides', 'stop-emails' ),
+	$first_job['synced_plugins_next'],
+	'first sync with a selection: only what live has counts as synced, so a later whole sync keeps the sandbox-only plugins'
+);
+$first_log = implode( "\n", array_column( $first_job['log'], 1 ) );
+ss_assert( false !== strpos( $first_log, 'Keeping 4 sandbox-only plugin(s): dev-tool, hello.php, legacy-live, newspack-sponsors.' ), 'first sync with a selection: the kept plugins are named in the log' );
+ss_assert( false === strpos( $first_log, 'what live does not have is removed' ), 'first sync with a selection: no removal is announced' );
+$whole_after_first = Sync_Runner::kept_top_level_names(
+	$first_plan['candidates'],
+	array( 'akismet', 'both-sides', 'index.php' ),
+	$first_job['synced_plugins_next'],
+	$plan_live_links,
+	Sync_Runner::PROTECTED_PLUGINS
+);
+ss_assert_same( array( 'dev-tool', 'hello.php', 'legacy-live', 'newspack-sponsors' ), $whole_after_first, 'the whole sync after a first sync with a selection keeps the same sandbox-only plugins' );
 
 ss_test_section( 'Kept entries: planning themes/' );
 

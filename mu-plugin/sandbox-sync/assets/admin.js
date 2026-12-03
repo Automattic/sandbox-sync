@@ -279,9 +279,10 @@ let firstSyncRemovals = config.firstSync || { plugins: [], themes: [] };
 function keptSummary( dirs, pluginSelection ) {
 	const names = ( list, dir ) => ( dirs.includes( dir ) && Array.isArray( list[ dir ] ) ? list[ dir ] : [] );
 	return [ 'plugins', 'themes' ].map( ( dir ) => {
-		const kept = names( keptPreview, dir );
-		// A per-plugin selection leaves every sandbox-only plugin out of the run.
+		// A per-plugin selection leaves every sandbox-only plugin out of the
+		// run. On a first sync those are kept for good, not removed later.
 		const spared = 'plugins' === dir && pluginSelection;
+		const kept = names( keptPreview, dir ).concat( spared ? names( firstSyncRemovals, dir ) : [] ).sort();
 		const removed = spared ? [] : names( firstSyncRemovals, dir );
 		// Null: live's directory could not be listed, so whether there are
 		// such entries, and which, is not known.

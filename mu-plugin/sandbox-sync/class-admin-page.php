@@ -360,7 +360,7 @@ class Admin_Page {
 							<details class="sbs-acc">
 								<summary>Plugins to sync <span class="sbs-acc-hint" id="sbs-plugins-hint">all</span></summary>
 								<div class="sbs-acc-body">
-									<p class="description">Fetched from the live site. Unselected plugins are neither downloaded nor deleted on the sandbox. <?php echo esc_html( is_array( get_option( Sync_Runner::OPT_SYNCED_PLUGINS ) ) ? 'Plugins that only this sandbox has are kept.' : 'No earlier sync is recorded on this sandbox yet: the next one still removes plugins live does not have, and keeps them from then on.' ); ?></p>
+									<p class="description">Fetched from the live site. Unselected plugins are neither downloaded nor deleted on the sandbox. <?php echo esc_html( is_array( get_option( Sync_Runner::OPT_SYNCED_PLUGINS ) ) ? 'Plugins that only this sandbox has are kept.' : 'No earlier sync is recorded on this sandbox yet: the next sync of all plugins still removes those live does not have, and keeps them from then on. A sync of only some plugins removes none, and keeps the ones only this sandbox has.' ); ?></p>
 									<p>
 										<button type="button" class="button button-small sbs-check-all" data-target="sbs-plugin">All</button>
 										<button type="button" class="button button-small sbs-check-none" data-target="sbs-plugin">None</button>
