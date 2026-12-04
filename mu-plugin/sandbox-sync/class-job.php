@@ -261,6 +261,9 @@ class Job {
 
 	public static function log( &$job, $message ) {
 		$now = time();
+		// One entry, one line: a message may quote text this site did not
+		// write, and a line break in it would read as a second entry.
+		$message      = (string) preg_replace( '/[\r\n]+/', ' ', (string) $message );
 		$job['log'][] = array( $now, $message );
 		if ( count( $job['log'] ) > self::LOG_MAX ) {
 			$job['log'] = array_slice( $job['log'], -self::LOG_MAX );

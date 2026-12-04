@@ -75,3 +75,35 @@ ss_assert_same( 1, $calls, 'an unrelated 403 fails closed without begin or scope
 
 unset( $GLOBALS['ss_test_remote_post'] );
 Auth::disconnect();
+
+ss_test_section( 'Client: text of a failed source response is safe to repeat' );
+
+ss_assert_same(
+	'boom) [2026-12-04 09:00:00] Sync complete. x y',
+	Client::source_error_text( array( 'error' => "boom)\r\n[2026-12-04 09:00:00] Sync complete.\x00x\xE2\x80\xA8y" ), '' ),
+	'line breaks and other control characters in the error the source names become spaces'
+);
+ss_assert_same( '<html> Bad Gateway', Client::source_error_text( null, "<html>\n\tBad Gateway\n" ), 'a body that is not JSON is quoted on one line' );
+ss_assert_same( 200, strlen( Client::source_error_text( array( 'error' => str_repeat( 'a', 500 ) ), '' ) ), 'the error the source names is cut to 200 bytes, like a raw body' );
+ss_assert_same( '{"error":["a"]}', Client::source_error_text( array( 'error' => array( 'a' ) ), '{"error":["a"]}' ), 'an error that is not text falls back to the body' );
+
+$client_log_job = array(
+	'id'  => '',
+	'log' => array(),
+);
+SandboxSync\Job::log( $client_log_job, "first\n[2026-12-04 09:00:00] second" );
+ss_assert_same( 'first [2026-12-04 09:00:00] second', $client_log_job['log'][0][1], 'a job log entry stays on one line whatever its message holds' );
+
+ss_test_section( 'Client: no request to the source follows a redirect' );
+
+// WordPress would resend the bearer token to wherever a redirect points and
+// take that answer for live's. Every wp_remote_*() call in the client names
+// its TLS check, so that line stands for one set of request arguments.
+$client_source = (string) file_get_contents( SANDBOX_SYNC_TEST_MU_DIR . '/class-client.php' );
+ss_assert( substr_count( $client_source, "'sslverify'" ) > 0, 'the client names its TLS check on its WordPress HTTP requests' );
+ss_assert_same(
+	substr_count( $client_source, "'sslverify'" ),
+	preg_match_all( "/'redirection'\s+=> 0,\s+'sslverify'/", $client_source ),
+	'every WordPress HTTP request to the source refuses redirects'
+);
+ss_assert_same( 0, preg_match_all( '/CURLOPT_FOLLOWLOCATION\s+=> true/', $client_source ), 'and no cURL request follows one either' );

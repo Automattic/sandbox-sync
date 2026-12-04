@@ -79,6 +79,7 @@ class Client {
 			$source_url . '/?sandbox_sync=handshake',
 			array(
 				'timeout'             => 60,
+				'redirection'         => 0,
 				'sslverify'           => self::ssl_verify( $source_url ),
 				'limit_response_size' => 1048576,
 				'headers'             => array( 'Content-Type' => 'application/json' ),
@@ -142,6 +143,7 @@ class Client {
 				$url,
 				array(
 					'timeout'             => self::TIMEOUT,
+					'redirection'         => 0,
 					'sslverify'           => self::ssl_verify( $url ),
 					'limit_response_size' => self::max_json_bytes(),
 					'headers'             => array( 'Authorization' => 'Bearer ' . $conn['token'] ),
@@ -179,6 +181,7 @@ class Client {
 				$url,
 				array(
 					'timeout'             => self::TIMEOUT,
+					'redirection'         => 0,
 					'sslverify'           => self::ssl_verify( $url ),
 					'limit_response_size' => self::max_json_bytes(),
 					'headers'             => array(
@@ -472,6 +475,7 @@ class Client {
 
 		$args = array(
 			'timeout'             => self::TIMEOUT,
+			'redirection'         => 0,
 			'sslverify'           => self::ssl_verify( $url ),
 			'stream'              => true,
 			'filename'            => $dest_file,
@@ -844,6 +848,7 @@ class Client {
 		);
 		$args = array(
 			'timeout'             => self::TIMEOUT,
+			'redirection'         => 0,
 			'sslverify'           => self::ssl_verify( $url ),
 			'stream'              => true,
 			'filename'            => $dest_file,
@@ -900,6 +905,7 @@ class Client {
 			$url,
 			array(
 				'timeout'             => 3,
+				'redirection'         => 0,
 				'sslverify'           => self::ssl_verify( $url ),
 				'limit_response_size' => 65536,
 				'headers'             => array( 'Authorization' => 'Bearer ' . $conn['token'] ),
@@ -924,6 +930,42 @@ class Client {
 			'total_bytes' => max( 0, (int) ( $progress['total_bytes'] ?? 0 ) ),
 			'done'       => (bool) $progress['done'],
 			'updated_at' => max( 0, (int) $progress['updated_at'] ),
+		);
+	}
+
+	/**
+	 * Best-effort read of the live plugin list for a running job's plugin
+	 * comparison. Like get_transfer_progress(), this is one short, non-retried
+	 * request: the comparison is informational, and the retried 600-second
+	 * get_json() path could hold the manifest step long enough for the job's
+	 * heartbeat to go stale and another worker to take over the lease.
+	 *
+	 * A redirect is not followed, as on the cURL paths: WordPress would resend
+	 * the bearer token to wherever it points and take that answer for live's.
+	 *
+	 * @return array|\WP_Error The source's `plugins` response.
+	 */
+	public static function get_source_plugins() {
+		$conn = Auth::get_connection();
+		if ( ! $conn ) {
+			return new \WP_Error( 'not_connected', 'This site is not connected to a source site.' );
+		}
+		$url_error = self::validate_source_url( $conn['source_url'] );
+		if ( is_wp_error( $url_error ) ) {
+			return $url_error;
+		}
+		$url = add_query_arg( array( 'sandbox_sync' => 'plugins' ), $conn['source_url'] . '/' );
+		return self::parse_json_response(
+			wp_remote_get(
+				$url,
+				array(
+					'timeout'             => 10,
+					'redirection'         => 0,
+					'sslverify'           => self::ssl_verify( $url ),
+					'limit_response_size' => 1048576,
+					'headers'             => array( 'Authorization' => 'Bearer ' . $conn['token'] ),
+				)
+			)
 		);
 	}
 
@@ -1015,6 +1057,7 @@ class Client {
 					$url,
 					array(
 						'timeout'             => self::TIMEOUT,
+						'redirection'         => 0,
 						'sslverify'           => self::ssl_verify( $url ),
 						'stream'              => true,
 						'filename'            => $chunk_file,
@@ -1046,7 +1089,7 @@ class Client {
 					} else {
 						$body  = is_file( $chunk_file ) ? file_get_contents( $chunk_file ) : '';
 						$data  = json_decode( (string) $body, true );
-						$detail = is_array( $data ) && isset( $data['error'] ) ? $data['error'] : substr( (string) $body, 0, 200 );
+						$detail = self::source_error_text( $data, (string) $body );
 						$error  = new \WP_Error( 'http_' . $code, "Resumable file request failed (HTTP {$code}): {$detail}" );
 					}
 				}
@@ -1464,6 +1507,7 @@ class Client {
 			$url,
 			array(
 				'timeout'             => 5,
+				'redirection'         => 0,
 				'sslverify'           => self::ssl_verify( $url ),
 				'limit_response_size' => 65536,
 				'headers'             => array(
@@ -1607,6 +1651,24 @@ class Client {
 	}
 
 	/**
+	 * The text of a failed source response, made safe to repeat: the error
+	 * the source names, or else the start of its body, on one line and at
+	 * most 200 bytes. It ends up in the job log, the failure message and
+	 * the admin page, where a line break would pass the rest off as a
+	 * separate entry.
+	 *
+	 * @param mixed  $data Decoded body, when it was JSON.
+	 * @param string $body Raw body.
+	 * @return string
+	 */
+	public static function source_error_text( $data, $body ) {
+		$text = is_array( $data ) && isset( $data['error'] ) && is_scalar( $data['error'] ) ? (string) $data['error'] : (string) $body;
+		// Control characters, and the line separators Unicode adds to them.
+		$text = (string) preg_replace( '/[\x00-\x1F\x7F]+|\xC2\x85|\xE2\x80[\xA8\xA9]/', ' ', substr( $text, 0, 200 ) );
+		return trim( $text );
+	}
+
+	/**
 	 * Shared status/body validation for both transports.
 	 *
 	 * @return array|\WP_Error Decoded JSON body.
@@ -1618,7 +1680,7 @@ class Client {
 		$data = json_decode( $body, true );
 
 		if ( 200 !== $code ) {
-			$message = is_array( $data ) && isset( $data['error'] ) ? $data['error'] : substr( $body, 0, 200 );
+			$message = self::source_error_text( $data, $body );
 			return new \WP_Error(
 				'http_' . $code,
 				"Source site returned HTTP {$code}: {$message}",
@@ -1627,7 +1689,7 @@ class Client {
 		}
 
 		if ( ! is_array( $data ) ) {
-			return new \WP_Error( 'bad_json', 'Source site returned a non-JSON response: ' . substr( $body, 0, 200 ) );
+			return new \WP_Error( 'bad_json', 'Source site returned a non-JSON response: ' . self::source_error_text( null, $body ) );
 		}
 
 		return $data;
@@ -1650,7 +1712,7 @@ class Client {
 		$data = json_decode( $body, true );
 
 		if ( 200 !== $code ) {
-			$message = is_array( $data ) && isset( $data['error'] ) ? $data['error'] : substr( $body, 0, 200 );
+			$message = self::source_error_text( $data, $body );
 			return new \WP_Error(
 				'http_' . $code,
 				"Source site returned HTTP {$code}: {$message}",
@@ -1659,7 +1721,7 @@ class Client {
 		}
 
 		if ( ! is_array( $data ) ) {
-			return new \WP_Error( 'bad_json', 'Source site returned a non-JSON response: ' . substr( $body, 0, 200 ) );
+			return new \WP_Error( 'bad_json', 'Source site returned a non-JSON response: ' . self::source_error_text( null, $body ) );
 		}
 
 		return $data;

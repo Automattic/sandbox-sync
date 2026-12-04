@@ -231,6 +231,73 @@ function collectUploadsScope() {
 	return everything ? null : scopes;
 }
 
+// Plugin rows last loaded (live's list annotated with this sandbox's
+// state) and the sandbox's release channel, kept for the start summary.
+let pluginRows = [];
+let sandboxChannel = '';
+
+// Meta text of one plugin row: the live version, plus the sandbox version
+// when it differs; activation on live; then what a sync does with it here.
+function pluginMeta( p ) {
+	let meta = p.differs
+		? 'live v' + esc( p.version || '?' ) + ' · sandbox v' + esc( p.sandbox_version || '?' ) + ' <span class="sbs-badge sbs-differs">differs</span>'
+		: 'v' + esc( p.version || '?' );
+	meta += p.active ? ' · active' : ' · inactive';
+	if ( p.sandbox_symlink ) {
+		meta += p.symlink ? ' · kept (symlink)' : ' · kept (symlink), live copy skipped';
+	} else if ( p.symlink ) {
+		meta += ' · symlinked on live — not synced';
+	}
+	if ( p.channel_label ) {
+		meta += ' <span class="sbs-badge sbs-channel">' + esc( p.channel_label ) + '</span>';
+	}
+	return meta;
+}
+
+// Renders the plugin rows. A box the user had unticked stays unticked, so
+// reading the rows again after a sync does not undo the selection.
+function renderPlugins( data ) {
+	const list = document.getElementById( 'sbs-plugins-list' );
+	const unticked = Array.from( list.querySelectorAll( '.sbs-plugin' ) ).filter( ( el ) => ! el.checked ).map( ( el ) => el.value );
+	pluginRows = data.plugins || [];
+	sandboxChannel = data.channel || '';
+	const channelLine = sandboxChannel
+		? '<div class="sbs-channel-line">Sandbox release channel: <strong>' + esc( sandboxChannel ) + '</strong></div>'
+		: '';
+	list.innerHTML = pluginRows.length ? channelLine + pluginRows.map( ( p ) => {
+		const meta = pluginMeta( p );
+		// A plugin that is a symlink on either side never travels (the
+		// file sync skips symlinks on both sides): shown for
+		// transparency, not selectable. A symlink on this sandbox is
+		// what the sync keeps, so that row is not greyed out.
+		if ( p.symlink || p.sandbox_symlink ) {
+			return '<label class="' + ( p.sandbox_symlink ? 'sbs-kept' : 'sbs-symlinked' ) + '"><input type="checkbox" disabled> '
+				+ '<span>' + esc( p.name || p.top )
+				+ ' <span class="sbs-meta">' + meta + '</span></span></label>';
+		}
+		return '<label><input type="checkbox" class="sbs-plugin" value="' + esc( p.top ) + '"' + ( unticked.includes( p.top ) ? '' : ' checked' ) + '> '
+			+ '<span>' + esc( p.name || p.top ) + ' <span class="sbs-meta">' + meta + '</span></span></label>';
+	} ).join( '' ) : 'No plugins found on the live site.';
+}
+
+// A sync that just ended changed the sandbox side of the rows (versions,
+// counts), so they are read again. On failure they stay as they were, with
+// a line saying they may be out of date.
+function refreshPlugins() {
+	const list = document.getElementById( 'sbs-plugins-list' );
+	if ( ! list ) { return; }
+	const stale = ( why ) => {
+		list.querySelectorAll( '.sbs-stale' ).forEach( ( el ) => el.remove() );
+		list.insertAdjacentHTML( 'afterbegin', '<div class="sbs-channel-line sbs-stale">These rows were read before the last sync and could not be refreshed (' + esc( why ) + '). Reload the page to see the current versions.</div>' );
+	};
+	post( { op: 'fetch_source_plugins' } ).then( ( res ) => {
+		if ( ! res.success ) { return stale( res.data && res.data.message ? res.data.message : 'live did not answer' ); }
+		renderPlugins( res.data );
+		firstSyncRemovals = res.data.first_sync_removals || firstSyncRemovals;
+		updateHints();
+	} ).catch( () => stale( 'the request failed' ) );
+}
+
 function loadSourceMeta() {
 	const pluginsList = document.getElementById( 'sbs-plugins-list' );
 	if ( ! pluginsList ) { return; }
@@ -245,20 +312,7 @@ function loadSourceMeta() {
 		renderUploads( res.data.uploads );
 		firstSyncRemovals = res.data.first_sync_removals || firstSyncRemovals;
 
-		const plugins = res.data.plugins || [];
-		pluginsList.innerHTML = plugins.length ? plugins.map( ( p ) => {
-			const meta = 'v' + esc( p.version || '?' ) + ( p.active ? ' · active' : ' · inactive' );
-			// Symlinked plugins never travel (the file sync skips
-			// symlinks on both sides): shown for transparency,
-			// not selectable.
-			if ( p.symlink ) {
-				return '<label class="sbs-symlinked"><input type="checkbox" disabled> '
-					+ '<span>' + esc( p.name || p.top )
-					+ ' <span class="sbs-meta">' + meta + ' · symlinked on live — not synced</span></span></label>';
-			}
-			return '<label><input type="checkbox" class="sbs-plugin" value="' + esc( p.top ) + '" checked> '
-				+ '<span>' + esc( p.name || p.top ) + ' <span class="sbs-meta">' + meta + '</span></span></label>';
-		} ).join( '' ) : 'No plugins found on the live site.';
+		renderPlugins( res.data );
 
 		const constants = res.data.constants || [];
 		document.getElementById( 'sbs-constants-list' ).innerHTML = constants.length ? constants.map( ( c ) =>
@@ -300,6 +354,13 @@ document.querySelectorAll( '.sbs-check-all, .sbs-check-none' ).forEach( ( btn ) 
 );
 
 document.addEventListener( 'change', ( event ) => {
+	// Plugin files that share a directory are one entry to the sync, so
+	// their boxes move together: the directory is either synced or not.
+	if ( event.target.matches( '.sbs-plugin' ) ) {
+		document.querySelectorAll( '.sbs-plugin' ).forEach( ( box ) => {
+			if ( box.value === event.target.value ) { box.checked = event.target.checked; }
+		} );
+	}
 	if ( event.target.matches( '.sbs-plugin, .sbs-constant, .sbs-safety, .sbs-uploads-month, #sbs-uploads-other' ) ) { updateHints(); }
 } );
 const excludedEl = document.getElementById( 'sbs-opt-excluded' );
@@ -340,6 +401,8 @@ function renderJob( job ) {
 	document.getElementById( 'sbs-job-id' ).textContent = job.id;
 
 	const active  = 'running' === job.status;
+	// A sync that just ended changed the sandbox side of the plugin rows.
+	if ( jobIsActive && ! active ) { refreshPlugins(); }
 	jobIsActive = active;
 	const current = job.steps[ job.current ];
 	const uploadsActive = active && current && (
