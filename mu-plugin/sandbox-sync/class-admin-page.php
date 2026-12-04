@@ -101,6 +101,23 @@ class Admin_Page {
 				);
 				break;
 
+			case 'fetch_source_plugins':
+				// The plugin rows alone, read again after a sync: one request
+				// to live instead of the three the pickers need on load.
+				$plugins = Client::get_json( 'plugins' );
+				if ( is_wp_error( $plugins ) ) {
+					wp_send_json_error( array( 'message' => $plugins->get_error_message() ) );
+				}
+				$compared = Plugin_Compare::compare( (array) ( $plugins['plugins'] ?? array() ), Plugin_Compare::read_local() );
+				wp_send_json_success(
+					array(
+						'plugins'             => $compared['rows'],
+						'channel'             => $compared['channel'],
+						'first_sync_removals' => Sync_Runner::preview_first_sync_removals( $plugins ),
+					)
+				);
+				break;
+
 			case 'fetch_source_meta':
 				// Plugin list, offerable wp-config constants and uploads
 				// year/month layout from the live site, for the pickers.

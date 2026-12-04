@@ -281,15 +281,21 @@ function renderPlugins( data ) {
 }
 
 // A sync that just ended changed the sandbox side of the rows (versions,
-// counts), so they are read again. On failure they stay as they were.
+// counts), so they are read again. On failure they stay as they were, with
+// a line saying they may be out of date.
 function refreshPlugins() {
-	if ( ! document.getElementById( 'sbs-plugins-list' ) ) { return; }
-	post( { op: 'fetch_source_meta' } ).then( ( res ) => {
-		if ( res.success ) {
-			renderPlugins( res.data );
-			updateHints();
-		}
-	} ).catch( () => {} );
+	const list = document.getElementById( 'sbs-plugins-list' );
+	if ( ! list ) { return; }
+	const stale = ( why ) => {
+		list.querySelectorAll( '.sbs-stale' ).forEach( ( el ) => el.remove() );
+		list.insertAdjacentHTML( 'afterbegin', '<div class="sbs-channel-line sbs-stale">These rows were read before the last sync and could not be refreshed (' + esc( why ) + '). Reload the page to see the current versions.</div>' );
+	};
+	post( { op: 'fetch_source_plugins' } ).then( ( res ) => {
+		if ( ! res.success ) { return stale( res.data && res.data.message ? res.data.message : 'live did not answer' ); }
+		renderPlugins( res.data );
+		firstSyncRemovals = res.data.first_sync_removals || firstSyncRemovals;
+		updateHints();
+	} ).catch( () => stale( 'the request failed' ) );
 }
 
 function loadSourceMeta() {
