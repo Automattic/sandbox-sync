@@ -31,6 +31,7 @@ mu-plugin/
     class-db-shell-dump-reader.php Sandbox-side stream integrity for the shell path
     class-search-replace.php       Serialized-aware URL rewrite on shadow tables
     class-safety.php               Post-swap keep/omit rules + activation traffic guard
+    class-connections.php          The sandbox's own connections: what a sync keeps, erases, spares and opens
     class-tar-*.php                Pure-PHP tar export / extract / stream extract
     class-admin-page.php           Tools → Sandbox Sync UI + AJAX controller
     class-cli.php                  WP-CLI commands
@@ -94,7 +95,21 @@ A top-level entry of `plugins/` or `themes/` that is neither in live's manifest 
 
 ### Safety runs before ordinary traffic sees the clone
 
-After DB swap (and through deferred file activation), an early-load 503 guard pauses the frontend. Tools → Sandbox Sync, its AJAX action, WP-Cron, and WP-CLI remain reachable. Checkable safety rules scrub secrets, neutralize integrations, block mail/HTTP, etc., before the guard drops at finalize — they do not rewrite users or editorial content. Safety defaults and selected live wp-config constants are written into a managed block on the realpath'd site `wp-config.php` (writable docroot); WP-CLI is only a fallback.
+After DB swap (and through deferred file activation), an early-load 503 guard pauses the frontend. Tools → Sandbox Sync, its AJAX action, WP-Cron, and WP-CLI remain reachable. The sandbox's connections are settled first (see below), then checkable safety rules scrub secrets, neutralize integrations, block mail/HTTP, etc., before the guard drops at finalize — they do not rewrite users or editorial content. Safety defaults and selected live wp-config constants are written into a managed block on the realpath'd site `wp-config.php` (writable docroot); WP-CLI is only a fallback.
+
+### A sandbox keeps its own connections, never live's
+
+`Connections` holds a registry of five connections (Jetpack, Apple News, the newsletter ESP, Stripe, Newspack Manager). An entry names the options that make up the connection, the plugin that uses them by exact file, and the fixed origins of its service. Everything decided about a connection is a pure function there; the swap and the safety step carry the decisions out.
+
+- **Outcome.** Per connection, in this order: not ticked, erased; never decided on this sandbox, erased; no credentials on the sandbox, nothing to keep; Stripe in test mode, kept; same account as live's, erased; Stripe outside test mode, kept but switched off; otherwise kept. The first-sync rule exists because a sandbox is usually a clone: its connections are live's until they have been erased once. That erase is complete for the connection's own options, in both Stripe modes, so that anything found there later was entered on the sandbox.
+- **Where it is decided.** In the swap step, when the options table is replaced: only there can the sandbox's options and live's incoming ones both be read. The outcomes are stored in the job and saved through a checkpoint before the shadow table changes. A replayed step would otherwise compare the sandbox's settings with rows it had put there itself. A sync that replaces no options (files only, table excluded, table unchanged) decides in the safety step from what the sandbox has.
+- **Keeping.** The kept unit is deleted from the shadow options table and the sandbox's rows are inserted with their `autoload`. Jetpack's user tokens are bound to user IDs and the users table comes from live, so a token survives only when its ID has the same login in both users tables; an ID that is another person would otherwise inherit someone's WordPress.com token.
+- **Erasing.** In the safety step, on the activated options, before the scrub rules. Those rules skip every option of a connection, kept or erased: a second, coarser pass would work from a cached copy and write part of an erased option back.
+- **Plugin.** The plugin of a kept connection is spared from the denylist by exact file, and stays active if it was. A pattern would spare every plugin that matches it. The Manager plugin follows its tickbox, not its outcome: a hub issues the key through a request to the plugin.
+- **Network.** The service of a kept connection joins the outbound allowlist. Origins are fixed lists, never derived from a stored key or URL; two providers have account-specific hosts and are host suffixes, matched at a label boundary over https. An open origin is open to every plugin on the sandbox, so requests to the Stripe API pass only with a test-mode key.
+- **Setup.** After an erase a service is blocked, and Jetpack is in offline mode, so nothing could ever be connected again. `Safety::allow_connection()` opens one connection's service until the next sync. It is an action someone takes: nothing is open on a sandbox whose team sets up no connection.
+- **Record.** Option `sandbox_sync_connections` holds the last outcome per connection and survives the swap. A connection with an entry has been decided once. A failed or cancelled sync rolls the database back, and the record with it.
+- **Hub address.** The tool knows none. Without an override of its own in `wp-config.php`, a sandbox's Manager points at the same hub as live; the hub is then never opened, and the options say so. The `sandbox_sync_manager_hub_url` filter lets a platform supply the address, which the constants rule writes as the override.
 
 ### Posts/postmeta row delta (protocol 14+)
 
@@ -176,6 +191,7 @@ Traversal and import work checkpoints its lease, cancellation state, and progres
 | Options `sandbox_sync_history`, `sandbox_sync_last_report`, `sandbox_sync_table_state` | History, last report, incremental table checksums |
 | Option `sandbox_sync_uploads_cursor` | Per-source, per-partition uploads generations applied by this sandbox |
 | Options `sandbox_sync_synced_plugins`, `sandbox_sync_synced_themes` | Top-level entries the last sync wrote to `plugins/` and `themes/`; any other entry found there is sandbox-only and kept |
+| Option `sandbox_sync_connections` | Last outcome per sandbox connection; a connection without an entry is erased by the next sync |
 | `wp-content/.sandbox-sync-work/<job>/` | Manifests, batches, uploads quarantine |
 | `wp-content/.sandbox-sync-stage-<job>-{plugins,mu-plugins,themes}` | Code stages |
 | `wp-content/.sandbox-sync-bak-<job>-…` | Code rollback children (content-swap) |

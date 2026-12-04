@@ -53,7 +53,32 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 
 ### Sandbox safety (post-activation)
 
-Default-on rules scrub secrets, newsletter/Jetpack credentials, risky plugins, mail/HTTP, Woo automations, and search indexing; optional cron disable; safety and selected live wp-config constants written to the real site wp-config.php. Users and editorial content are left as synced from live. See Architecture / admin UI / `wp sandbox-sync safety-rules` for what each rule changes.
+Default-on rules scrub secrets, risky plugins, mail/HTTP, Woo automations, and search indexing; optional cron disable; safety and selected live wp-config constants written to the real site wp-config.php. Users and editorial content are left as synced from live. See Architecture / admin UI / `wp sandbox-sync safety-rules` for what each rule changes.
+
+### Sandbox connections
+
+A sync never leaves live's connections on the sandbox, whichever safety rules are ticked. For five of them the sandbox can keep a connection of its own across syncs, so that test keys and a Jetpack connection are not set up again every time:
+
+| Connection | What is kept | Service opened when kept |
+|------------|--------------|--------------------------|
+| Jetpack | The site connection, and the tokens of users who have the same ID and login on live | WordPress.com |
+| Apple News | Channel, API key and secret of Publish to Apple News | Apple News API |
+| Newsletter ESP | The Newspack Newsletters provider and its keys; beehiiv and ActiveCampaign through Newspack's integrations; the list choices that belong to the account | The providers' APIs |
+| Stripe | The WooCommerce Stripe Gateway settings | Stripe API, for test keys only |
+| Newspack Manager | The key the sandbox's own hub issued to it | That hub |
+
+Each is a tickbox in the sync options, ticked by default (`--erase-connections=` on the command line). Ticked means: keep the sandbox's own connection, leave its plugin active, and let it reach its service through the outbound HTTP block. Unticked means: erase it.
+
+Two rules apply whatever is ticked:
+
+- **The first sync that meets a connection erases it.** A sandbox is usually a clone of live, so until then its connections are live's. That includes the first sync after upgrading to this release.
+- **A connection that is the same account as live's is erased.** The sync compares what identifies the account: Jetpack's site ID, the Apple News channel and key, the ESP credential or account identifier, the hub key. The finished job says which connection was not kept, and why.
+
+Stripe is kept working only in test mode, and only requests signed with a test key reach Stripe from a sandbox, whichever plugin sends them. Outside test mode its settings are kept but the gateway stays deactivated.
+
+After an erase, a service is blocked like everything else. To set a connection up, use **Allow … until the next sync** next to it (or `wp sandbox-sync allow-connection <connection>`), connect it, and later syncs keep it.
+
+Newspack Manager stays active while its tickbox is ticked. The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` of its own points at the same hub as live, and the options say so. A platform can supply the address with the `sandbox_sync_manager_hub_url` filter; the constants rule then writes it to the sandbox's `wp-config.php`.
 
 ---
 
@@ -77,6 +102,7 @@ Default-on rules scrub secrets, newsletter/Jetpack credentials, risky plugins, m
   - Adopt existing uploads / rescan all uploads (advanced).
   - Plugin picker, uploads year/month scopes, wp-config constants to replicate.
   - The plugin picker shows the sandbox version next to the live version where they differ, marks plugins that are symlinks on the sandbox as kept (the live copy is skipped), and names the release channel those links point to: Release, Alpha, Canary, or a branch build. The start confirmation and the sync history carry the counts.
+  - Sandbox connections: which of the sandbox's own connections to keep, where the last sync left each, and the action that opens a service for setup.
   - Safety rule checkboxes.
 - Start sync (with confirmation), live progress + step log, Cancel.
 - Sync history with per-job log **View**.
@@ -104,10 +130,11 @@ Run on the appropriate site (`--path=`). Destructive `run` asks for confirmation
 | `revoke` / `revoke <hash-prefix>` | Source | Revoke all or one sandbox |
 | `source-stop` | Source | Emergency abort of active transfers |
 | `safety-rules` | Either | List safety rules, defaults, and what each changes |
+| `allow-connection <connection>` | Sandbox | Let one connection reach its service until the next sync, to set it up |
 | `source-plugins` | Sandbox | List live plugins for `--plugins=`, with the sandbox version where it differs and plugins kept as symlinks |
 | `source-constants` | Sandbox | List replicable wp-config names |
 
-**`run` flags:** `--db-only`, `--files-only`, `--skip-uploads`, `--full`, `--audit-uploads`, `--adopt-uploads`, `--exclude-tables=`, `--schema-only-tables=`, `--plugins=`, `--uploads=`, `--constants=`, `--safety=`, `--no-safety`, `--dry-run`, `--yes`, `--user=<login>` (preserve that admin across DB swap).
+**`run` flags:** `--db-only`, `--files-only`, `--skip-uploads`, `--full`, `--audit-uploads`, `--adopt-uploads`, `--exclude-tables=`, `--schema-only-tables=`, `--plugins=`, `--uploads=`, `--constants=`, `--safety=`, `--no-safety`, `--erase-connections=`, `--dry-run`, `--yes`, `--user=<login>` (preserve that admin across DB swap).
 
 ---
 
@@ -218,5 +245,10 @@ docs/               Architecture, compatibility, threat model, recovery
 - A plugin the sandbox holds as a symlink keeps its files, but takes live's activation state.
 - A plugin installed while a sync runs keeps its files. If it was activated before the sync replaced the database, it is inactive afterwards and has to be activated again.
 - The record of what a sync wrote lives in the sandbox database. If that database is replaced outside a sync, the next sync behaves like a first one.
+- A kept Jetpack connection keeps a user's token only when that user has the same ID and login on live. Connect Jetpack with such a user, or reconnect after a sync. Publicize, subscriptions and enhanced distribution stay off.
+- For the newsletter ESP, a second API key on live's own account is not recognised as live's unless the provider stores an account identifier beside it. Use a test account.
+- Stripe covers WooCommerce Stripe Gateway with API keys entered by hand. A connection that refreshes its keys through the WooCommerce connect server stops working when they expire, because that server stays blocked. Other Stripe integrations are not kept.
+- Posts synced from live carry the Apple News article IDs of live's channel.
+- The outbound HTTP block covers the WordPress HTTP API. A plugin that talks to its service through its own HTTP client is not held back by it, kept connection or not.
 
 Details and recovery procedures: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/RECOVERY.md](docs/RECOVERY.md).
