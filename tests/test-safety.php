@@ -246,3 +246,54 @@ ss_assert_same( array(), Safety::plugins_to_deactivate( false, array( '*stripe*'
 ss_assert_same( array(), Safety::plugins_to_deactivate( array( 'STRIPE/Stripe.php', 7 ), array(), array() ), 'no patterns, nothing to deactivate' );
 ss_assert_same( array( 'STRIPE/Stripe.php' ), Safety::plugins_to_deactivate( array( 'STRIPE/Stripe.php', 7 ), array( '*stripe*' ), array() ), 'patterns are matched without regard to case, and entries that are no strings are skipped' );
 
+ss_test_section( 'Safety: connections moved out of the rule list' );
+
+ss_assert( ! isset( $rules['jetpack'] ) && ! isset( $rules['newsletters'] ), 'the Jetpack and newsletter rules are gone: the connection choices replace them' );
+ss_assert_same(
+	array( 'newspack_integration_settings_fundraiseup_api_key', 'newspack_integration_settings_beehiiv_api_key' ),
+	Safety::match_patterns( Safety::SCRUB_OPTION_PATTERNS, array( 'newspack_integration_settings_fundraiseup_api_key', 'newspack_integration_settings_beehiiv_api_key', 'newspack_integration_outgoing_fields_beehiiv', 'blogname' ) ),
+	'credentials saved through Newspack\'s integration settings are scrubbed like other secrets'
+);
+
+ss_test_section( 'Safety: constants a sync writes' );
+
+ss_assert_same(
+	array(
+		'JETPACK_DEV_DEBUG'   => true,
+		'WP_ENVIRONMENT_TYPE' => 'staging',
+	),
+	Safety::safety_constants( array( 'constants' ), array( 'jetpack' => 'erased_first_sync' ) ),
+	'the constants rule puts Jetpack in offline mode when its connection is not kept'
+);
+ss_assert_same(
+	array( 'WP_ENVIRONMENT_TYPE' => 'staging' ),
+	Safety::safety_constants( array( 'constants' ), array( 'jetpack' => 'kept' ) ),
+	'a kept Jetpack connection is not put in offline mode: it would not work'
+);
+ss_assert_same(
+	array(
+		'JETPACK_DEV_DEBUG'   => true,
+		'WP_ENVIRONMENT_TYPE' => 'staging',
+	),
+	Safety::safety_constants( array( 'constants' ), array() ),
+	'without outcomes the rule writes what it always wrote'
+);
+ss_assert_same( array(), Safety::safety_constants( array(), array( 'jetpack' => 'erased' ) ), 'no rule, no constants' );
+ss_assert_same( array( 'DISABLE_WP_CRON' => true ), Safety::safety_constants( array( 'disable_cron' ), array() ), 'the cron rule writes its own constant' );
+
+$GLOBALS['ss_test_filters']['sandbox_sync_manager_hub_url'] = static function () {
+	return 'https://hub.example/';
+};
+ss_assert_same(
+	'https://hub.example',
+	Safety::safety_constants( array( 'constants' ), array() )['NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE'] ?? null,
+	'a hub address supplied by the site is written as the sandbox\'s hub override'
+);
+ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::safety_constants( array( 'disable_cron' ), array() ) ), 'only under the constants rule' );
+$GLOBALS['ss_test_filters']['sandbox_sync_manager_hub_url'] = static function () {
+	return 'http://hub.example';
+};
+ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::safety_constants( array( 'constants' ), array() ) ), 'a hub address that is not https is not written' );
+unset( $GLOBALS['ss_test_filters']['sandbox_sync_manager_hub_url'] );
+ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::safety_constants( array( 'constants' ), array() ) ), 'no hub address is built in' );
+

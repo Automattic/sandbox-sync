@@ -91,6 +91,9 @@ class Sync_Runner {
 			'uploads_scope'      => null,
 			// Constants from the live wp-config.php to replicate.
 			'config_constants'   => array(),
+			// Connections of this sandbox the sync keeps when they are its own
+			// (see Connections). The others are erased.
+			'connections'        => Connections::keys(),
 		);
 	}
 
@@ -593,6 +596,9 @@ class Sync_Runner {
 					}
 				}
 			}
+
+			// Sandbox connections to keep: absent = all of them.
+			$clean['connections'] = Connections::clean_selection( array_key_exists( 'connections', $options ) ? $options['connections'] : null );
 
 			if ( ! $clean['db'] && empty( $clean['dirs'] ) ) {
 				return new \WP_Error( 'nothing_selected', 'Nothing selected: enable the database and/or at least one directory.' );
@@ -1387,12 +1393,30 @@ class Sync_Runner {
 			Job::log( $job, 'Safety: replicating ' . count( $replicated ) . ' wp-config constant(s) from live: ' . implode( ', ', array_keys( $replicated ) ) . '.' );
 		}
 
+		// The swap decided the connections when it replaced the options table,
+		// with live's incoming options at hand. A sync that replaced no
+		// options decides here, from what the sandbox has. Either way the
+		// decision is saved before anything is erased, so a replayed step
+		// does not decide again from options it has already changed.
+		$ticked = Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null );
+		if ( ! isset( $job['connections'] ) || ! is_array( $job['connections'] ) ) {
+			$job['connections'] = Connections::decide_all( $ticked, Connections::record(), Connections::current_values(), null );
+			$checkpoint         = self::checkpoint( $job );
+			if ( is_wp_error( $checkpoint ) ) {
+				return $checkpoint;
+			}
+		}
+
 		$result = Safety::apply(
 			$enabled,
 			$replicated,
 			array(
 				'preserve_user_id' => ! empty( $job['preserved_user_id'] ) ? (int) $job['preserved_user_id'] : (int) $job['user_id'],
 				'database_synced'  => ! empty( $job['options']['db'] ),
+				'connections'      => array(
+					'ticked'   => $ticked,
+					'outcomes' => $job['connections'],
+				),
 			)
 		);
 		if ( is_wp_error( $result ) ) {
@@ -1500,6 +1524,10 @@ class Sync_Runner {
 		// Present only when the manifest step compared the plugin lists.
 		if ( isset( $job['plugin_changes'] ) && is_array( $job['plugin_changes'] ) ) {
 			$report['plugin_changes'] = $job['plugin_changes'];
+		}
+		// Present only when the job got as far as deciding its connections.
+		if ( isset( $job['connections'] ) && is_array( $job['connections'] ) ) {
+			$report['connections'] = $job['connections'];
 		}
 		// Directories whose previous entries could not all be put back. The
 		// job log has the detail; the history must not read as if they were.

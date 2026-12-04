@@ -553,3 +553,43 @@ ss_assert_same(
 	),
 	'a connection erased by choice, one with nothing to keep, one that was not ticked, and a kept one need no notice'
 );
+
+ss_test_section( 'Connections: the job carries the choice and the outcomes' );
+
+ss_assert_same( Connections::keys(), \SandboxSync\Sync_Runner::default_options()['connections'] ?? null, 'a sync keeps every connection by default' );
+ss_assert( in_array( Connections::OPT_STATE, \SandboxSync\Auth::preserved_option_names(), true ), 'the record survives the database swap' );
+
+$connection_job                = \SandboxSync\Job::create( array( 'connections' => array( 'jetpack', 'stripe' ) ), 1, false );
+$connection_state              = \SandboxSync\Job::public_state( $connection_job );
+ss_assert_same( array(), $connection_state['connections'] ?? null, 'a job that has not decided yet reports no outcomes' );
+ss_assert_same( array(), $connection_state['connection_notices'] ?? null, 'and no notices' );
+$connection_job['connections'] = array(
+	'jetpack' => 'erased_same_as_live',
+	'esp'     => 'erased_first_sync',
+	'stripe'  => 'kept',
+);
+$connection_state              = \SandboxSync\Job::public_state( $connection_job );
+ss_assert_same( $connection_job['connections'], $connection_state['connections'] ?? null, 'the page gets the outcomes' );
+ss_assert_same(
+	array( 'Jetpack was not kept: its settings on this sandbox were the same as live\'s, so they were erased.' ),
+	$connection_state['connection_notices'] ?? null,
+	'and a notice for each ticked connection that was not kept'
+);
+
+$connection_report_writer = new ReflectionMethod( \SandboxSync\Sync_Runner::class, 'write_report' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$connection_report_writer->setAccessible( true );
+}
+ss_test_reset_options();
+$connection_job['steps']    = array();
+$connection_job['imported'] = array();
+$connection_job['options']  = array_merge( \SandboxSync\Sync_Runner::default_options(), array( 'connections' => array( 'jetpack', 'stripe' ) ) );
+$connection_report_writer->invoke( null, $connection_job );
+$connection_history = get_option( \SandboxSync\Sync_Runner::OPT_HISTORY );
+ss_assert_same( $connection_job['connections'], $connection_history[0]['connections'] ?? null, 'the sync report records the outcomes' );
+unset( $connection_job['connections'] );
+$connection_report_writer->invoke( null, $connection_job );
+$connection_history = get_option( \SandboxSync\Sync_Runner::OPT_HISTORY );
+ss_assert( ! array_key_exists( 'connections', $connection_history[1] ?? array( 'connections' => 1 ) ), 'a job that decided nothing records nothing' );
+ss_test_reset_options();
+

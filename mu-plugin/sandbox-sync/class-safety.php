@@ -169,6 +169,9 @@ class Safety {
 		'zmail_refresh_token',
 		'passport_api_key',
 		'passport_api_secret',
+		// Settings of integrations built on Newspack's integrations framework:
+		// each stores its API key under this prefix.
+		'newspack_integration_settings_*',
 	);
 
 	/**
@@ -196,13 +199,6 @@ class Safety {
 		'newspack_newsletters_letterhead_api_key',
 	);
 
-	// Jetpack connection data (site + user tokens live in these).
-	const JETPACK_OPTIONS_TO_DELETE = array(
-		'jetpack_options',
-		'jetpack_private_options',
-		'jetpack_secrets',
-	);
-
 	const JETPACK_MODULES_TO_DISABLE = array( 'enhanced-distribution', 'publicize', 'subscriptions' );
 
 	/**
@@ -213,22 +209,12 @@ class Safety {
 		return array(
 			'scrub_secrets'      => array(
 				'label'   => 'Scrub API keys & payment secrets',
-				'desc'    => 'Changes: empties matching wp_options credentials (payment gateways with Stripe forced to test mode, analytics keys, etc.). Does not touch users, posts, or comments.',
-				'default' => true,
-			),
-			'newsletters'        => array(
-				'label'   => 'Delete newsletter/ESP config, set provider to Manual',
-				'desc'    => 'Changes: deletes newsletter/ESP options and sets newspack_newsletters_service_provider to manual. Does not rewrite subscriber content tables.',
-				'default' => true,
-			),
-			'jetpack'            => array(
-				'label'   => 'Delete Jetpack connection data',
-				'desc'    => 'Changes: deletes Jetpack connection options and removes publicize, subscriptions, and enhanced-distribution from jetpack_active_modules.',
+				'desc'    => 'Changes: empties matching wp_options credentials (payment gateways, analytics keys, integration settings, etc.), except those of a connection this sandbox keeps. Does not touch users, posts, or comments.',
 				'default' => true,
 			),
 			'deactivate_plugins' => array(
 				'label'   => 'Deactivate risky plugins',
-				'desc'    => 'Changes: removes matching entries from the active_plugins option only (email/SMTP, payment gateways, Distributor, Zapier, etc.). Plugin files stay on disk.',
+				'desc'    => 'Changes: removes matching entries from the active_plugins option only (email/SMTP, payment gateways, Distributor, Zapier, etc.), except the plugin of a connection this sandbox keeps. Plugin files stay on disk.',
 				'default' => true,
 			),
 			'block_email'        => array(
@@ -238,7 +224,7 @@ class Safety {
 			),
 			'block_http'         => array(
 				'label'   => 'Block outbound HTTP requests',
-				'desc'    => 'Changes: stores an allowlist option so WordPress HTTP API calls are denied except to the paired live source. No user or content rewrites.',
+				'desc'    => 'Changes: stores an allowlist option so WordPress HTTP API calls are denied except to the paired live source and to the service of each connection this sandbox keeps. No user or content rewrites.',
 				'default' => true,
 			),
 			'woo_automations'    => array(
@@ -253,7 +239,7 @@ class Safety {
 			),
 			'constants'          => array(
 				'label'   => 'Write safety constants to wp-config.php',
-				'desc'    => 'Changes: writes JETPACK_DEV_DEBUG and WP_ENVIRONMENT_TYPE=staging (plus any selected live constants) into the managed wp-config.php block. Does not modify the database.',
+				'desc'    => 'Changes: writes WP_ENVIRONMENT_TYPE=staging, and JETPACK_DEV_DEBUG unless this sandbox keeps its own Jetpack connection (plus any selected live constants), into the managed wp-config.php block. Does not modify the database.',
 				'default' => true,
 			),
 			'disable_cron'       => array(
@@ -283,48 +269,45 @@ class Safety {
 	 *                                    wp-config.php: name => value.
 	 * @return string[]|\WP_Error
 	 */
-	public static function apply( $enabled, $replicated = array(), $context = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- $context reserved for callers/future rules.
+	public static function apply( $enabled, $replicated = array(), $context = array() ) {
 		$log = array();
+		// The sandbox's connections: which ones the sync was asked to keep and
+		// what was decided for each. Not a rule: live's connections never
+		// stay, whichever rules are ticked. A caller that passes none leaves
+		// every connection as it is.
+		$connections = isset( $context['connections'] ) && is_array( $context['connections'] ) ? $context['connections'] : null;
+		$outcomes    = null !== $connections && isset( $connections['outcomes'] ) && is_array( $connections['outcomes'] ) ? $connections['outcomes'] : array();
+		$ticked      = null !== $connections && isset( $connections['ticked'] ) && is_array( $connections['ticked'] ) ? $connections['ticked'] : array();
+		$settled     = array();
 		try {
+
+			// First, and once: the options of a connection are kept or erased
+			// here and by nothing else. The scrub rules below skip them, kept
+			// or not: a second, coarser pass over an erased option would work
+			// from a cached copy of what it held before and write part of it
+			// back.
+			if ( null !== $connections ) {
+				$settled = self::apply_connections( $outcomes );
+				if ( is_wp_error( $settled ) ) {
+					return $settled;
+				}
+				foreach ( Connections::log_lines( $outcomes ) as $line ) {
+					$log[] = 'Connection ' . $line;
+				}
+			}
 
 			if ( in_array( 'scrub_secrets', $enabled, true ) ) {
 				$patterns = apply_filters( 'sandbox_sync_scrub_patterns', self::SCRUB_OPTION_PATTERNS );
-				$scrubbed = self::scrub_options( $patterns );
+				$scrubbed = self::scrub_options( $patterns, $settled );
 				if ( is_wp_error( $scrubbed ) ) {
 					return $scrubbed;
 				}
 				$log[] = sprintf( 'Scrubbed %d secret option(s)%s.', count( $scrubbed ), $scrubbed ? ': ' . implode( ', ', $scrubbed ) : '' );
 			}
 
-			if ( in_array( 'newsletters', $enabled, true ) ) {
-				foreach ( self::NEWSLETTER_OPTIONS_TO_DELETE as $name ) {
-					delete_option( $name );
-				}
-				$patterns = apply_filters( 'sandbox_sync_newsletter_scrub_patterns', self::NEWSLETTER_OPTION_PATTERNS );
-				$scrubbed = self::scrub_options( $patterns );
-				if ( is_wp_error( $scrubbed ) ) {
-					return $scrubbed;
-				}
-				update_option( 'newspack_newsletters_service_provider', 'manual' );
-				$log[] = sprintf( 'Newsletter/ESP config removed (%d option(s)), provider set to manual.', count( $scrubbed ) + count( self::NEWSLETTER_OPTIONS_TO_DELETE ) );
-			}
-
-			if ( in_array( 'jetpack', $enabled, true ) ) {
-				foreach ( self::JETPACK_OPTIONS_TO_DELETE as $name ) {
-					delete_option( $name );
-				}
-				$modules = get_option( 'jetpack_active_modules' );
-				if ( is_array( $modules ) ) {
-					if ( ! self::update_option_direct( 'jetpack_active_modules', array_values( array_diff( $modules, self::JETPACK_MODULES_TO_DISABLE ) ) ) ) {
-						return new \WP_Error( 'safety_option', 'Could not update Jetpack modules safely.' );
-					}
-				}
-				$log[] = 'Jetpack connection data deleted; publicize/subscriptions/enhanced-distribution modules disabled.';
-			}
-
 			if ( in_array( 'deactivate_plugins', $enabled, true ) ) {
 				$patterns    = apply_filters( 'sandbox_sync_plugin_denylist', self::DEACTIVATE_PLUGIN_PATTERNS );
-				$deactivated = self::deactivate_plugins( $patterns );
+				$deactivated = self::deactivate_plugins( $patterns, Connections::spared_plugins( $outcomes, $ticked ) );
 				if ( is_wp_error( $deactivated ) ) {
 					return $deactivated;
 				}
@@ -365,14 +348,7 @@ class Safety {
 
 			// Safety constants first so they win over replicated live values when
 			// both define the same name. Applied through WP-CLI, not direct edits.
-			$constants = array();
-			if ( in_array( 'constants', $enabled, true ) ) {
-				$constants['JETPACK_DEV_DEBUG']   = true;
-				$constants['WP_ENVIRONMENT_TYPE'] = 'staging';
-			}
-			if ( in_array( 'disable_cron', $enabled, true ) ) {
-				$constants['DISABLE_WP_CRON'] = true;
-			}
+			$constants = self::safety_constants( $enabled, $outcomes );
 			foreach ( $replicated as $name => $value ) {
 				if ( ! array_key_exists( $name, $constants ) ) {
 					$constants[ $name ] = $value;
@@ -389,12 +365,20 @@ class Safety {
 			// Keep the paired source reachable for future syncs, but deny every
 			// other WordPress HTTP API destination once the safety step completes.
 			if ( in_array( 'block_http', $enabled, true ) ) {
-				$conn = Auth::get_connection();
-				self::set_http_allowlist( $conn ? array( $conn['source_url'] ) : array() );
+				$conn   = Auth::get_connection();
+				$opened = Connections::allowed_origins( $outcomes );
+				self::set_http_allowlist( array_merge( $conn ? array( $conn['source_url'] ) : array(), $opened ) );
 				self::add_http_hook();
-				$log[] = 'Outbound WordPress HTTP requests blocked except for the paired source.';
+				$log[] = empty( $opened )
+					? 'Outbound WordPress HTTP requests blocked except for the paired source.'
+					: 'Outbound WordPress HTTP requests blocked except for the paired source and the kept connections: ' . implode( ', ', $opened ) . '.';
 			} else {
 				delete_option( self::OPT_BLOCK_HTTP );
+			}
+
+			// Last: only a safety pass that got this far has decided anything.
+			if ( null !== $connections ) {
+				update_option( Connections::OPT_STATE, $outcomes, false );
 			}
 
 			return $log;
@@ -403,6 +387,91 @@ class Safety {
 			// leave a stale object-cache view behind, including on a hard failure.
 			wp_cache_flush();
 		}
+	}
+
+	// -- Connections ----------------------------------------------------------------
+
+	/**
+	 * Carries out what was decided for each connection, on the options the
+	 * sandbox runs on now: keeps the kept ones, erases the rest. Jetpack's
+	 * audience-facing modules are switched off either way.
+	 *
+	 * @param array $outcomes Connection key => outcome.
+	 * @return string[]|\WP_Error Every option that belongs to a connection: the scrub rules leave those alone.
+	 */
+	private static function apply_connections( $outcomes ) {
+		global $wpdb;
+
+		$names   = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options}" );
+		$settled = array();
+		foreach ( Connections::registry() as $key => $entry ) {
+			$outcome = isset( $outcomes[ $key ] ) ? $outcomes[ $key ] : '';
+			foreach ( $entry['always_delete'] as $name ) {
+				delete_option( $name );
+			}
+
+			$kept    = Connections::protects( $outcome );
+			$unit    = Connections::option_names( $key, $names, $kept );
+			$settled = array_merge( $settled, Connections::option_names( $key, $names ) );
+			foreach ( $unit as $name ) {
+				$current = get_option( $name );
+				$value   = $kept ? Connections::kept_value( $key, $outcome, $name, $current ) : Connections::erased_value( $key, $name, $current );
+				if ( null === $value ) {
+					delete_option( $name );
+				} elseif ( $value !== $current && ! self::update_option_direct( $name, $value ) ) {
+					return new \WP_Error( 'connection_option', "Could not update the {$name} option of the {$entry['label']} connection." );
+				}
+			}
+			// The newsletter plugin needs a provider; without credentials that is "manual".
+			if ( 'esp' === $key && ! $kept ) {
+				update_option( 'newspack_newsletters_service_provider', 'manual' );
+			}
+		}
+
+		$modules = get_option( 'jetpack_active_modules' );
+		if ( is_array( $modules ) && array() !== array_intersect( $modules, self::JETPACK_MODULES_TO_DISABLE ) ) {
+			if ( ! self::update_option_direct( 'jetpack_active_modules', array_values( array_diff( $modules, self::JETPACK_MODULES_TO_DISABLE ) ) ) ) {
+				return new \WP_Error( 'safety_option', 'Could not update Jetpack modules safely.' );
+			}
+		}
+
+		// The direct writes above bypass the options cache.
+		wp_cache_flush();
+
+		return array_values( array_unique( $settled ) );
+	}
+
+	/**
+	 * The constants a sync writes to wp-config.php for the enabled rules,
+	 * before any constant replicated from live. Pure function (unit-tested).
+	 *
+	 * Jetpack's offline mode is left out when the sandbox keeps its own
+	 * Jetpack connection: offline, that connection would not work.
+	 *
+	 * The hub override is written only when the site supplies an address
+	 * through the sandbox_sync_manager_hub_url filter. Newspack Manager on
+	 * a sandbox otherwise talks to the same hub as live.
+	 *
+	 * @param string[] $enabled  Enabled rule keys.
+	 * @param array    $outcomes Connection key => outcome.
+	 * @return array name => value.
+	 */
+	public static function safety_constants( $enabled, $outcomes ) {
+		$constants = array();
+		if ( in_array( 'constants', (array) $enabled, true ) ) {
+			if ( ! isset( $outcomes['jetpack'] ) || Connections::KEPT !== $outcomes['jetpack'] ) {
+				$constants['JETPACK_DEV_DEBUG'] = true;
+			}
+			$constants['WP_ENVIRONMENT_TYPE'] = 'staging';
+			$hub                              = Connections::hub_origin( apply_filters( 'sandbox_sync_manager_hub_url', '' ) );
+			if ( '' !== $hub ) {
+				$constants['NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE'] = $hub;
+			}
+		}
+		if ( in_array( 'disable_cron', (array) $enabled, true ) ) {
+			$constants['DISABLE_WP_CRON'] = true;
+		}
+		return $constants;
 	}
 
 	// -- Option scrubbing (port of knife_scrub_wp_options) -------------------------
@@ -431,13 +500,15 @@ class Safety {
 	 * gateway options keep their structure (only credential keys emptied,
 	 * Stripe forced into test mode), everything else becomes ''/[].
 	 *
+	 * @param string[] $patterns Option name patterns.
+	 * @param string[] $skip     Option names to leave alone: those of the sandbox's connections, already kept or erased.
 	 * @return string[]|\WP_Error Scrubbed option names.
 	 */
-	private static function scrub_options( $patterns ) {
+	private static function scrub_options( $patterns, $skip = array() ) {
 		global $wpdb;
 
 		$names    = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options}" );
-		$to_scrub = self::match_patterns( $patterns, $names );
+		$to_scrub = array_values( array_diff( self::match_patterns( $patterns, $names ), (array) $skip ) );
 
 		foreach ( $to_scrub as $name ) {
 			$current = get_option( $name );
