@@ -69,6 +69,8 @@ $manager_live = array( 'newspack_manager_api_key' => 'live-key' );
 ss_assert_same( 'erased', Connections::decide( 'manager', false, true, $manager_own, $manager_live ), 'not ticked: erased' );
 ss_assert_same( 'erased', Connections::decide( 'manager', false, false, $manager_own, null ), 'not ticked comes before everything else' );
 ss_assert_same( 'erased_first_sync', Connections::decide( 'manager', true, false, $manager_own, $manager_live ), 'never decided before: erased, whatever the sandbox has' );
+ss_assert_same( 'none', Connections::decide( 'manager', true, false, array(), $manager_live ), 'never decided before and nothing on the sandbox: nothing was lost, so nothing is reported as erased' );
+ss_assert_same( 'erased', Connections::decide( 'manager', false, false, array(), $manager_live ), 'not ticked is erased even with nothing on the sandbox: that is what was asked' );
 ss_assert_same( 'none', Connections::decide( 'manager', true, true, array(), $manager_live ), 'no credentials on the sandbox: nothing to keep' );
 ss_assert_same( 'none', Connections::decide( 'manager', true, true, array( 'newspack_manager_api_key' => '  ' ), $manager_live ), 'a blank value is no credential' );
 ss_assert_same( 'erased_same_as_live', Connections::decide( 'manager', true, true, $manager_live, $manager_live ), 'the same key as live: erased' );
@@ -264,14 +266,19 @@ ss_assert_same( 'none', Connections::decide( 'nope', true, true, $manager_own, n
 
 ss_assert_same(
 	array(
-		'jetpack'    => 'erased_first_sync',
+		'jetpack'    => 'none',
 		'apple-news' => 'erased',
 		'esp'        => 'erased',
 		'stripe'     => 'erased',
 		'manager'    => 'kept',
 	),
 	Connections::decide_all( array( 'jetpack', 'manager' ), array( 'manager' => 'none' ), $manager_own, null ),
-	'every connection gets an outcome: ticked ones by the record, the others erased'
+	'every connection gets an outcome: ticked ones by the record and what the sandbox has, the others erased'
+);
+ss_assert_same(
+	'erased_first_sync',
+	Connections::decide_all( array( 'manager' ), array(), $manager_own, null )['manager'],
+	'a ticked connection the record does not have, with credentials on the sandbox, is erased once'
 );
 
 ss_assert( Connections::is_erased( 'erased' ) && Connections::is_erased( 'erased_first_sync' ) && Connections::is_erased( 'erased_same_as_live' ) && Connections::is_erased( 'none' ), 'every outcome but the two kept ones leaves no settings behind' );
@@ -539,6 +546,23 @@ ss_assert_same(
 	),
 	Connections::not_kept_notices( $connection_outcomes, Connections::keys() ),
 	'the finished job names every ticked connection that was not kept working'
+);
+ss_assert_same(
+	array(
+		'Jetpack and Apple News were not kept: their settings on this sandbox were the same as live\'s, so they were erased.',
+		'Newsletter ESP, Stripe and Newspack Manager were erased: no earlier sync had recorded them. Set them up again on this sandbox and later syncs keep them.',
+	),
+	Connections::not_kept_notices(
+		array(
+			'jetpack'    => 'erased_same_as_live',
+			'apple-news' => 'erased_same_as_live',
+			'esp'        => 'erased_first_sync',
+			'stripe'     => 'erased_first_sync',
+			'manager'    => 'erased_first_sync',
+		),
+		Connections::keys()
+	),
+	'connections that share a reason share a sentence: a first sync does not print five'
 );
 ss_assert_same(
 	array(),

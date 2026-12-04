@@ -369,12 +369,16 @@ class Connections {
 		if ( ! $ticked ) {
 			return self::ERASED;
 		}
-		if ( ! $seen ) {
-			return self::ERASED_FIRST_SYNC;
-		}
+		// Before the first-sync rule: a sandbox with no credentials loses
+		// nothing, and should not be told a connection was erased. Live's
+		// incoming values are erased all the same, and the connection now
+		// counts as decided: what is set up afterwards is the sandbox's own.
 		$own = self::identity( $key, $sandbox );
 		if ( empty( $own['credentials'] ) ) {
 			return self::NONE;
+		}
+		if ( ! $seen ) {
+			return self::ERASED_FIRST_SYNC;
 		}
 		if ( 'stripe' === $key && self::stripe_test_mode( $sandbox ) ) {
 			return self::KEPT;
@@ -797,24 +801,47 @@ class Connections {
 	 * @return string[] Sentences.
 	 */
 	public static function not_kept_notices( $outcomes, $ticked ) {
-		$notices = array();
+		// One sentence per reason, not per connection: a first sync on a
+		// cloned sandbox would otherwise say the same thing five times.
+		$groups = array(
+			self::ERASED_SAME_AS_LIVE => array(),
+			self::ERASED_FIRST_SYNC   => array(),
+			self::KEPT_OFF            => array(),
+		);
 		foreach ( self::keys() as $key ) {
-			if ( ! isset( $outcomes[ $key ] ) || ! in_array( $key, (array) $ticked, true ) ) {
-				continue;
-			}
-			switch ( $outcomes[ $key ] ) {
-				case self::ERASED_SAME_AS_LIVE:
-					$notices[] = self::label( $key ) . ' was not kept: its settings on this sandbox were the same as live\'s, so they were erased.';
-					break;
-				case self::ERASED_FIRST_SYNC:
-					$notices[] = self::label( $key ) . ' was erased: no earlier sync had recorded it. Set it up again on this sandbox and later syncs keep it.';
-					break;
-				case self::KEPT_OFF:
-					$notices[] = 'Stripe was kept but stays switched off: it is not in test mode on this sandbox.';
-					break;
+			if ( isset( $outcomes[ $key ], $groups[ $outcomes[ $key ] ] ) && in_array( $key, (array) $ticked, true ) ) {
+				$groups[ $outcomes[ $key ] ][] = self::label( $key );
 			}
 		}
+
+		$notices = array();
+		$same    = $groups[ self::ERASED_SAME_AS_LIVE ];
+		if ( 1 === count( $same ) ) {
+			$notices[] = $same[0] . ' was not kept: its settings on this sandbox were the same as live\'s, so they were erased.';
+		} elseif ( ! empty( $same ) ) {
+			$notices[] = self::list_of( $same ) . ' were not kept: their settings on this sandbox were the same as live\'s, so they were erased.';
+		}
+		$first = $groups[ self::ERASED_FIRST_SYNC ];
+		if ( 1 === count( $first ) ) {
+			$notices[] = $first[0] . ' was erased: no earlier sync had recorded it. Set it up again on this sandbox and later syncs keep it.';
+		} elseif ( ! empty( $first ) ) {
+			$notices[] = self::list_of( $first ) . ' were erased: no earlier sync had recorded them. Set them up again on this sandbox and later syncs keep them.';
+		}
+		if ( ! empty( $groups[ self::KEPT_OFF ] ) ) {
+			$notices[] = 'Stripe was kept but stays switched off: it is not in test mode on this sandbox.';
+		}
 		return $notices;
+	}
+
+	/**
+	 * Names as a phrase: "A", "A and B", "A, B and C".
+	 *
+	 * @param string[] $names At least one name.
+	 * @return string
+	 */
+	private static function list_of( $names ) {
+		$last = array_pop( $names );
+		return empty( $names ) ? (string) $last : implode( ', ', $names ) . ' and ' . $last;
 	}
 
 	/**
