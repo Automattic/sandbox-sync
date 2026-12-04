@@ -93,3 +93,17 @@ $client_log_job = array(
 );
 SandboxSync\Job::log( $client_log_job, "first\n[2026-12-04 09:00:00] second" );
 ss_assert_same( 'first [2026-12-04 09:00:00] second', $client_log_job['log'][0][1], 'a job log entry stays on one line whatever its message holds' );
+
+ss_test_section( 'Client: no request to the source follows a redirect' );
+
+// WordPress would resend the bearer token to wherever a redirect points and
+// take that answer for live's. Every wp_remote_*() call in the client names
+// its TLS check, so that line stands for one set of request arguments.
+$client_source = (string) file_get_contents( SANDBOX_SYNC_TEST_MU_DIR . '/class-client.php' );
+ss_assert( substr_count( $client_source, "'sslverify'" ) > 0, 'the client names its TLS check on its WordPress HTTP requests' );
+ss_assert_same(
+	substr_count( $client_source, "'sslverify'" ),
+	preg_match_all( "/'redirection'\s+=> 0,\s+'sslverify'/", $client_source ),
+	'every WordPress HTTP request to the source refuses redirects'
+);
+ss_assert_same( 0, preg_match_all( '/CURLOPT_FOLLOWLOCATION\s+=> true/', $client_source ), 'and no cURL request follows one either' );

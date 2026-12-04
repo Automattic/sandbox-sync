@@ -79,6 +79,7 @@ class Client {
 			$source_url . '/?sandbox_sync=handshake',
 			array(
 				'timeout'             => 60,
+				'redirection'         => 0,
 				'sslverify'           => self::ssl_verify( $source_url ),
 				'limit_response_size' => 1048576,
 				'headers'             => array( 'Content-Type' => 'application/json' ),
@@ -142,6 +143,7 @@ class Client {
 				$url,
 				array(
 					'timeout'             => self::TIMEOUT,
+					'redirection'         => 0,
 					'sslverify'           => self::ssl_verify( $url ),
 					'limit_response_size' => self::max_json_bytes(),
 					'headers'             => array( 'Authorization' => 'Bearer ' . $conn['token'] ),
@@ -179,6 +181,7 @@ class Client {
 				$url,
 				array(
 					'timeout'             => self::TIMEOUT,
+					'redirection'         => 0,
 					'sslverify'           => self::ssl_verify( $url ),
 					'limit_response_size' => self::max_json_bytes(),
 					'headers'             => array(
@@ -472,6 +475,7 @@ class Client {
 
 		$args = array(
 			'timeout'             => self::TIMEOUT,
+			'redirection'         => 0,
 			'sslverify'           => self::ssl_verify( $url ),
 			'stream'              => true,
 			'filename'            => $dest_file,
@@ -844,6 +848,7 @@ class Client {
 		);
 		$args = array(
 			'timeout'             => self::TIMEOUT,
+			'redirection'         => 0,
 			'sslverify'           => self::ssl_verify( $url ),
 			'stream'              => true,
 			'filename'            => $dest_file,
@@ -900,6 +905,7 @@ class Client {
 			$url,
 			array(
 				'timeout'             => 3,
+				'redirection'         => 0,
 				'sslverify'           => self::ssl_verify( $url ),
 				'limit_response_size' => 65536,
 				'headers'             => array( 'Authorization' => 'Bearer ' . $conn['token'] ),
@@ -1051,6 +1057,7 @@ class Client {
 					$url,
 					array(
 						'timeout'             => self::TIMEOUT,
+						'redirection'         => 0,
 						'sslverify'           => self::ssl_verify( $url ),
 						'stream'              => true,
 						'filename'            => $chunk_file,
@@ -1500,6 +1507,7 @@ class Client {
 			$url,
 			array(
 				'timeout'             => 5,
+				'redirection'         => 0,
 				'sslverify'           => self::ssl_verify( $url ),
 				'limit_response_size' => 65536,
 				'headers'             => array(
