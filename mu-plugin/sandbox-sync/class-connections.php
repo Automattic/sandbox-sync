@@ -212,4 +212,247 @@ class Connections {
 		sort( $names, SORT_STRING );
 		return $names;
 	}
+
+	// -- Deciding the outcome ---------------------------------------------------------
+
+	// ESP options that hold a credential: having one is being connected.
+	const ESP_CREDENTIALS = array(
+		'newspack_mailchimp_api_key',
+		'newspack_newsletters_mailchimp_api_key',
+		'newspack_newsletters_active_campaign_key',
+		'newspack_newsletters_constant_contact_api_access_token',
+		'newspack_newsletters_constant_contact_api_refresh_token',
+		'newspack_newsletters_campaign_monitor_api_key',
+		'newspack_newsletters_letterhead_api_key',
+		'newspack_integration_settings_beehiiv_api_key',
+		'newspack_integration_settings_activecampaign_api_key',
+	);
+
+	// ESP options stored beside a credential that name the account. Two
+	// keys can open the same account; these catch that where they exist.
+	const ESP_IDENTIFIERS = array(
+		'newspack_newsletters_active_campaign_url',
+		'newspack_newsletters_campaign_monitor_client_id',
+		'newspack_integration_settings_beehiiv_publication_id',
+		'newspack_integration_settings_activecampaign_api_url',
+	);
+
+	const ESP_URL_FIELDS = array(
+		'newspack_newsletters_active_campaign_url',
+		'newspack_integration_settings_activecampaign_api_url',
+	);
+
+	const APPLE_NEWS_CREDENTIALS = array( 'api_key', 'api_secret', 'api_config_file', 'api_config_file_input' );
+	const APPLE_NEWS_MATCH       = array( 'api_key', 'api_channel', 'api_config_file', 'api_config_file_input' );
+
+	const STRIPE_CREDENTIALS = array( 'test_secret_key', 'test_publishable_key', 'secret_key', 'publishable_key', 'refresh_token', 'test_refresh_token' );
+
+	/**
+	 * The options an outcome is decided from.
+	 *
+	 * @param string $key Connection key.
+	 * @return string[] Option names.
+	 */
+	public static function identity_names( $key ) {
+		switch ( $key ) {
+			case 'jetpack':
+				return array( 'jetpack_options', 'jetpack_private_options' );
+			case 'apple-news':
+				return array( 'apple_news_settings' );
+			case 'esp':
+				return array_merge( self::ESP_CREDENTIALS, self::ESP_IDENTIFIERS );
+			case 'stripe':
+				return array( 'woocommerce_stripe_settings' );
+			case 'manager':
+				return array( 'newspack_manager_api_key' );
+		}
+		return array();
+	}
+
+	/**
+	 * What identifies the account behind a connection's settings.
+	 *
+	 * @param string $key    Connection key.
+	 * @param array  $values Option name => value, as the plugin stores it.
+	 * @return array{credentials:array<string,string>,match:array<string,string>} `credentials`: the
+	 *               non-empty credentials, without which there is no connection. `match`: the non-empty
+	 *               fields compared with live's; one equal field means the same account.
+	 */
+	public static function identity( $key, $values ) {
+		$values      = is_array( $values ) ? $values : array();
+		$credentials = array();
+		$match       = array();
+		$option      = static function ( $name ) use ( $values ) {
+			return isset( $values[ $name ] ) && is_array( $values[ $name ] ) ? $values[ $name ] : array();
+		};
+
+		switch ( $key ) {
+			case 'jetpack':
+				$id    = self::text( $option( 'jetpack_options' )['id'] ?? '' );
+				$token = self::text( $option( 'jetpack_private_options' )['blog_token'] ?? '' );
+				if ( '' !== $id && '0' !== $id && '' !== $token ) {
+					$credentials['blog_token'] = $token;
+					$match['id']               = $id;
+					$match['blog_token']       = $token;
+				}
+				break;
+
+			case 'apple-news':
+				$settings = $option( 'apple_news_settings' );
+				foreach ( self::APPLE_NEWS_CREDENTIALS as $field ) {
+					$credentials[ $field ] = self::text( $settings[ $field ] ?? '' );
+				}
+				foreach ( self::APPLE_NEWS_MATCH as $field ) {
+					$match[ $field ] = self::text( $settings[ $field ] ?? '' );
+				}
+				break;
+
+			case 'esp':
+				foreach ( self::ESP_CREDENTIALS as $name ) {
+					$credentials[ $name ] = self::text( $values[ $name ] ?? '' );
+				}
+				$match = $credentials;
+				foreach ( self::ESP_IDENTIFIERS as $name ) {
+					$text           = self::text( $values[ $name ] ?? '' );
+					$match[ $name ] = in_array( $name, self::ESP_URL_FIELDS, true ) ? strtolower( rtrim( $text, '/' ) ) : $text;
+				}
+				break;
+
+			case 'stripe':
+				$settings = $option( 'woocommerce_stripe_settings' );
+				foreach ( self::STRIPE_CREDENTIALS as $field ) {
+					$credentials[ $field ] = self::text( $settings[ $field ] ?? '' );
+				}
+				// Only the live-mode key says "this is live's account": the
+				// test keys of that account are what a sandbox should use.
+				$match['secret_key'] = $credentials['secret_key'];
+				break;
+
+			case 'manager':
+				$credentials['api_key'] = self::text( $values['newspack_manager_api_key'] ?? '' );
+				$match                  = $credentials;
+				break;
+		}
+
+		$non_empty = static function ( $value ) {
+			return '' !== $value;
+		};
+		return array(
+			'credentials' => array_filter( $credentials, $non_empty ),
+			'match'       => array_filter( $match, $non_empty ),
+		);
+	}
+
+	/**
+	 * Whether the Stripe settings are in test mode. Only an explicit "yes"
+	 * counts: a missing value is not taken for the safe one.
+	 *
+	 * @param array $values Option name => value.
+	 * @return bool
+	 */
+	public static function stripe_test_mode( $values ) {
+		$settings = is_array( $values ) && isset( $values['woocommerce_stripe_settings'] ) ? $values['woocommerce_stripe_settings'] : null;
+		return is_array( $settings ) && isset( $settings['testmode'] ) && 'yes' === $settings['testmode'];
+	}
+
+	/**
+	 * What a sync does with one connection.
+	 *
+	 * @param string     $key     Connection key.
+	 * @param bool       $ticked  Whether the sync is asked to keep it.
+	 * @param bool       $seen    Whether an earlier sync decided it on this sandbox.
+	 * @param array      $sandbox The sandbox's identity options: name => value.
+	 * @param array|null $live    Live's incoming ones, or null when this sync replaces no options.
+	 * @return string One of the outcome constants.
+	 */
+	public static function decide( $key, $ticked, $seen, $sandbox, $live ) {
+		if ( ! $ticked ) {
+			return self::ERASED;
+		}
+		if ( ! $seen ) {
+			return self::ERASED_FIRST_SYNC;
+		}
+		$own = self::identity( $key, $sandbox );
+		if ( empty( $own['credentials'] ) ) {
+			return self::NONE;
+		}
+		if ( 'stripe' === $key && self::stripe_test_mode( $sandbox ) ) {
+			return self::KEPT;
+		}
+		if ( null !== $live ) {
+			$theirs = self::identity( $key, $live );
+			foreach ( $own['match'] as $field => $value ) {
+				if ( isset( $theirs['match'][ $field ] ) && $theirs['match'][ $field ] === $value ) {
+					return self::ERASED_SAME_AS_LIVE;
+				}
+			}
+		}
+		return 'stripe' === $key ? self::KEPT_OFF : self::KEPT;
+	}
+
+	/**
+	 * The outcome of every connection, in display order.
+	 *
+	 * @param string[]   $ticked  Connections the sync is asked to keep.
+	 * @param array      $record  record(): the connections decided before.
+	 * @param array      $sandbox The sandbox's identity options: name => value.
+	 * @param array|null $live    Live's incoming ones, or null when this sync replaces no options.
+	 * @return array<string,string> key => outcome.
+	 */
+	public static function decide_all( $ticked, $record, $sandbox, $live ) {
+		$outcomes = array();
+		foreach ( self::keys() as $key ) {
+			$outcomes[ $key ] = self::decide( $key, in_array( $key, (array) $ticked, true ), isset( $record[ $key ] ), $sandbox, $live );
+		}
+		return $outcomes;
+	}
+
+	/**
+	 * This site's identity options, read through the options API. For a
+	 * sync that replaces no options: the swap step reads both tables itself.
+	 *
+	 * @return array Option name => value, for the options that exist.
+	 */
+	public static function current_values() {
+		$values = array();
+		foreach ( self::keys() as $key ) {
+			foreach ( self::identity_names( $key ) as $name ) {
+				$value = get_option( $name, null );
+				if ( null !== $value ) {
+					$values[ $name ] = $value;
+				}
+			}
+		}
+		return $values;
+	}
+
+	/**
+	 * Whether an outcome leaves the connection without settings.
+	 *
+	 * @param string $outcome Outcome.
+	 * @return bool
+	 */
+	public static function is_erased( $outcome ) {
+		return ! self::protects( $outcome );
+	}
+
+	/**
+	 * Whether an outcome keeps the sandbox's settings, working or not.
+	 *
+	 * @param string $outcome Outcome.
+	 * @return bool
+	 */
+	public static function protects( $outcome ) {
+		return self::KEPT === $outcome || self::KEPT_OFF === $outcome;
+	}
+
+	/**
+	 * A stored value as comparable text: scalars trimmed, anything else empty.
+	 *
+	 * @param mixed $value Stored value.
+	 * @return string
+	 */
+	private static function text( $value ) {
+		return is_scalar( $value ) && ! is_bool( $value ) ? trim( (string) $value ) : '';
+	}
 }

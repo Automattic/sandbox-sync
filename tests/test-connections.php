@@ -61,3 +61,232 @@ foreach ( Connections::registry() as $connection_key => $connection ) {
 		ss_assert( 0 === strpos( $connection_origin, 'https://' ), "the {$connection_key} service is only reached over https" );
 	}
 }
+
+ss_test_section( 'Connections: what a sync does with a connection' );
+
+$manager_own  = array( 'newspack_manager_api_key' => 'sandbox-key' );
+$manager_live = array( 'newspack_manager_api_key' => 'live-key' );
+ss_assert_same( 'erased', Connections::decide( 'manager', false, true, $manager_own, $manager_live ), 'not ticked: erased' );
+ss_assert_same( 'erased', Connections::decide( 'manager', false, false, $manager_own, null ), 'not ticked comes before everything else' );
+ss_assert_same( 'erased_first_sync', Connections::decide( 'manager', true, false, $manager_own, $manager_live ), 'never decided before: erased, whatever the sandbox has' );
+ss_assert_same( 'none', Connections::decide( 'manager', true, true, array(), $manager_live ), 'no credentials on the sandbox: nothing to keep' );
+ss_assert_same( 'none', Connections::decide( 'manager', true, true, array( 'newspack_manager_api_key' => '  ' ), $manager_live ), 'a blank value is no credential' );
+ss_assert_same( 'erased_same_as_live', Connections::decide( 'manager', true, true, $manager_live, $manager_live ), 'the same key as live: erased' );
+ss_assert_same( 'kept', Connections::decide( 'manager', true, true, $manager_own, $manager_live ), 'the sandbox\'s own: kept' );
+ss_assert_same( 'kept', Connections::decide( 'manager', true, true, $manager_own, array() ), 'live has none: what the sandbox has is its own' );
+
+// A sync that brings no live options has nothing to compare with.
+ss_assert_same( 'kept', Connections::decide( 'manager', true, true, $manager_own, null ), 'without live\'s options, the sandbox\'s credentials are left as they are' );
+ss_assert_same( 'none', Connections::decide( 'manager', true, true, array(), null ), 'without live\'s options and without credentials there is nothing to keep' );
+ss_assert_same( 'erased_first_sync', Connections::decide( 'manager', true, false, $manager_own, null ), 'the first-sync rule holds for a sync that brings no live options' );
+
+$stripe_settings = static function ( $settings ) {
+	return array( 'woocommerce_stripe_settings' => $settings );
+};
+$stripe_on_live  = $stripe_settings(
+	array(
+		'testmode'        => 'no',
+		'test_secret_key' => 'sk_test_shared',
+		'secret_key'      => 'sk_live_shared',
+	)
+);
+ss_assert_same(
+	'kept',
+	Connections::decide(
+		'stripe',
+		true,
+		true,
+		$stripe_settings(
+			array(
+				'testmode'        => 'yes',
+				'test_secret_key' => 'sk_test_shared',
+				'secret_key'      => 'sk_live_shared',
+			)
+		),
+		$stripe_on_live
+	),
+	'Stripe in test mode is kept although its keys are the ones live has saved'
+);
+ss_assert_same(
+	'kept_off',
+	Connections::decide(
+		'stripe',
+		true,
+		true,
+		$stripe_settings(
+			array(
+				'testmode'   => 'no',
+				'secret_key' => 'sk_live_other',
+			)
+		),
+		$stripe_on_live
+	),
+	'Stripe outside test mode with a key of its own is kept, switched off'
+);
+ss_assert_same( 'erased_same_as_live', Connections::decide( 'stripe', true, true, $stripe_on_live, $stripe_on_live ), 'Stripe outside test mode with live\'s live key is erased' );
+ss_assert_same( 'kept_off', Connections::decide( 'stripe', true, true, $stripe_on_live, null ), 'Stripe outside test mode stays switched off when there is nothing to compare with' );
+ss_assert_same( 'kept_off', Connections::decide( 'stripe', true, true, $stripe_settings( array( 'test_secret_key' => 'sk_test_x' ) ), null ), 'only an explicit test mode counts as test mode' );
+ss_assert_same( 'none', Connections::decide( 'stripe', true, true, $stripe_settings( array( 'testmode' => 'yes' ) ), null ), 'Stripe settings without any key are no connection' );
+
+$jetpack_values = static function ( $id, $token ) {
+	return array(
+		'jetpack_options'         => array( 'id' => $id ),
+		'jetpack_private_options' => array( 'blog_token' => $token ),
+	);
+};
+ss_assert_same( 'kept', Connections::decide( 'jetpack', true, true, $jetpack_values( 222, 'sandbox.token' ), $jetpack_values( 111, 'live.token' ) ), 'Jetpack connected as another site: kept' );
+ss_assert_same( 'erased_same_as_live', Connections::decide( 'jetpack', true, true, $jetpack_values( 111, 'other.token' ), $jetpack_values( '111', 'live.token' ) ), 'Jetpack with live\'s site ID, as a number or a string: erased' );
+ss_assert_same( 'none', Connections::decide( 'jetpack', true, true, $jetpack_values( 222, '' ), null ), 'Jetpack without a site token is not connected' );
+ss_assert_same( 'none', Connections::decide( 'jetpack', true, true, $jetpack_values( 0, 'sandbox.token' ), null ), 'Jetpack without a site ID is not connected' );
+
+$apple_values = static function ( $settings ) {
+	return array( 'apple_news_settings' => $settings );
+};
+$apple_on_live = $apple_values(
+	array(
+		'api_key'     => 'live-key',
+		'api_secret'  => 'live-secret',
+		'api_channel' => 'live-channel',
+	)
+);
+ss_assert_same(
+	'kept',
+	Connections::decide(
+		'apple-news',
+		true,
+		true,
+		$apple_values(
+			array(
+				'api_key'     => 'test-key',
+				'api_secret'  => 'test-secret',
+				'api_channel' => 'test-channel',
+			)
+		),
+		$apple_on_live
+	),
+	'Apple News with a channel and key of its own: kept'
+);
+ss_assert_same(
+	'erased_same_as_live',
+	Connections::decide(
+		'apple-news',
+		true,
+		true,
+		$apple_values(
+			array(
+				'api_key'     => 'another-key',
+				'api_secret'  => 'another-secret',
+				'api_channel' => 'live-channel',
+			)
+		),
+		$apple_on_live
+	),
+	'Apple News with live\'s channel under another key: erased'
+);
+ss_assert_same( 'kept', Connections::decide( 'apple-news', true, true, $apple_values( array( 'api_config_file_input' => '{"channel_id":"test"}' ) ), $apple_on_live ), 'Apple News set up from a configuration file only counts as connected' );
+ss_assert_same( 'none', Connections::decide( 'apple-news', true, true, $apple_values( array( 'api_channel' => 'test-channel' ) ), $apple_on_live ), 'an Apple News channel without a key is no connection' );
+
+ss_assert_same( 'kept', Connections::decide( 'esp', true, true, array( 'newspack_mailchimp_api_key' => 'test-us1' ), array( 'newspack_mailchimp_api_key' => 'live-us2' ) ), 'another Mailchimp key: kept' );
+ss_assert_same( 'erased_same_as_live', Connections::decide( 'esp', true, true, array( 'newspack_mailchimp_api_key' => ' live-us2 ' ), array( 'newspack_mailchimp_api_key' => 'live-us2' ) ), 'live\'s Mailchimp key: erased' );
+ss_assert_same(
+	'erased_same_as_live',
+	Connections::decide(
+		'esp',
+		true,
+		true,
+		array(
+			'newspack_newsletters_active_campaign_key' => 'second-key',
+			'newspack_newsletters_active_campaign_url' => 'https://Account.api-us1.com/',
+		),
+		array(
+			'newspack_newsletters_active_campaign_key' => 'first-key',
+			'newspack_newsletters_active_campaign_url' => 'https://account.api-us1.com',
+		)
+	),
+	'a second key on live\'s ActiveCampaign account is caught by the account URL, whatever its case or trailing slash'
+);
+ss_assert_same(
+	'erased_same_as_live',
+	Connections::decide(
+		'esp',
+		true,
+		true,
+		array(
+			'newspack_integration_settings_beehiiv_api_key' => 'second-key',
+			'newspack_integration_settings_beehiiv_publication_id' => 'pub_live',
+		),
+		array(
+			'newspack_integration_settings_beehiiv_api_key' => 'first-key',
+			'newspack_integration_settings_beehiiv_publication_id' => 'pub_live',
+		)
+	),
+	'a second key on live\'s beehiiv publication is caught by the publication ID'
+);
+ss_assert_same(
+	'kept',
+	Connections::decide(
+		'esp',
+		true,
+		true,
+		array(
+			'newspack_integration_settings_beehiiv_api_key' => 'test-key',
+			'newspack_integration_settings_beehiiv_publication_id' => 'pub_test',
+		),
+		array(
+			'newspack_integration_settings_beehiiv_api_key' => 'live-key',
+			'newspack_integration_settings_beehiiv_publication_id' => 'pub_live',
+			'newspack_mailchimp_api_key' => 'live-us2',
+		)
+	),
+	'beehiiv on a test publication: kept, whatever else live uses'
+);
+ss_assert_same( 'none', Connections::decide( 'esp', true, true, array( 'newspack_newsletters_active_campaign_url' => 'https://account.api-us1.com' ), null ), 'an account URL without a key is no connection' );
+
+// Values that are not what their plugin stores must not warn or count.
+ss_assert_same(
+	'none',
+	Connections::decide(
+		'jetpack',
+		true,
+		true,
+		array(
+			'jetpack_options'         => false,
+			'jetpack_private_options' => 'not-an-array',
+		),
+		null
+	),
+	'Jetpack options that are no arrays are no connection'
+);
+ss_assert_same( 'none', Connections::decide( 'apple-news', true, true, $apple_values( '' ), $apple_on_live ), 'Apple News settings that are an empty string are no connection' );
+ss_assert_same( 'none', Connections::decide( 'stripe', true, true, $stripe_settings( 'a-string' ), $stripe_on_live ), 'Stripe settings that are a string are no connection' );
+ss_assert_same( 'none', Connections::decide( 'esp', true, true, array( 'newspack_mailchimp_api_key' => array( 'nested' ) ), null ), 'a credential that is an array is no credential' );
+ss_assert_same( 'none', Connections::decide( 'nope', true, true, $manager_own, null ), 'an unknown connection has nothing to keep' );
+
+ss_assert_same(
+	array(
+		'jetpack'    => 'erased_first_sync',
+		'apple-news' => 'erased',
+		'esp'        => 'erased',
+		'stripe'     => 'erased',
+		'manager'    => 'kept',
+	),
+	Connections::decide_all( array( 'jetpack', 'manager' ), array( 'manager' => 'none' ), $manager_own, null ),
+	'every connection gets an outcome: ticked ones by the record, the others erased'
+);
+
+ss_assert( Connections::is_erased( 'erased' ) && Connections::is_erased( 'erased_first_sync' ) && Connections::is_erased( 'erased_same_as_live' ) && Connections::is_erased( 'none' ), 'every outcome but the two kept ones leaves no settings behind' );
+ss_assert( ! Connections::is_erased( 'kept' ) && ! Connections::is_erased( 'kept_off' ), 'kept settings are not erased' );
+ss_assert( Connections::protects( 'kept' ) && Connections::protects( 'kept_off' ) && ! Connections::protects( 'none' ) && ! Connections::protects( 'erased' ), 'kept and kept-off settings are protected from the scrubs' );
+ss_assert( Connections::is_erased( 'something-else' ) && ! Connections::protects( 'something-else' ), 'an unknown outcome protects nothing' );
+
+ss_test_reset_options();
+update_option( 'newspack_manager_api_key', 'stored-key' );
+update_option( 'woocommerce_stripe_settings', array( 'testmode' => 'yes' ) );
+$connection_current = Connections::current_values();
+ss_assert_same( 'stored-key', $connection_current['newspack_manager_api_key'] ?? null, 'the current values are read from this site\'s options' );
+ss_assert_same( array( 'testmode' => 'yes' ), $connection_current['woocommerce_stripe_settings'] ?? null, 'arrays are read as arrays' );
+ss_assert( ! array_key_exists( 'jetpack_options', $connection_current ), 'an option that does not exist is left out' );
+ss_test_reset_options();
+foreach ( Connections::keys() as $connection_key ) {
+	ss_assert( array() !== Connections::identity_names( $connection_key ), "the {$connection_key} connection names the options its outcome is decided from" );
+}
