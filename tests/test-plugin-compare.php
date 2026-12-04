@@ -464,6 +464,21 @@ ss_assert_same( '2 changed version, 14 kept as symlinks; sandbox release channel
 ss_assert_same( '2 planned to change version, 14 kept as symlinks; sandbox release channel: Alpha', Plugin_Compare::describe( $pc_summary, 'failed' ), 'a failed sync is rolled back, so its changes were only planned' );
 ss_assert_same( '2 planned to change version, 14 kept as symlinks; sandbox release channel: Alpha', Plugin_Compare::describe( $pc_summary, 'cancelled' ), 'a cancelled sync is rolled back, so its changes were only planned' );
 ss_assert_same(
+	'2 may have changed version (rollback incomplete), 14 kept as symlinks; sandbox release channel: Alpha',
+	Plugin_Compare::describe( $pc_summary, 'failed', array( 'rollback_incomplete' => array( 'themes', 'plugins' ) ) ),
+	'a failed sync whose plugins rollback could not finish does not claim the changes were only planned'
+);
+ss_assert_same(
+	'2 planned to change version, 14 kept as symlinks; sandbox release channel: Alpha',
+	Plugin_Compare::describe( $pc_summary, 'cancelled', array( 'rollback_incomplete' => array( 'themes' ) ) ),
+	'an incomplete rollback of another directory says nothing about plugins'
+);
+ss_assert_same(
+	'2 changed version, 14 kept as symlinks; sandbox release channel: Alpha',
+	Plugin_Compare::describe( $pc_summary, 'done', array( 'rollback_incomplete' => array( 'plugins' ) ) ),
+	'a finished sync has no rollback to speak of'
+);
+ss_assert_same(
 	'1 will change version, 1 kept as a symlink',
 	Plugin_Compare::describe(
 		array(

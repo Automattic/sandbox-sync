@@ -489,7 +489,7 @@ class Admin_Page {
 											?>
 										</td>
 										<td title="<?php echo esc_attr( $duration_s . 's' ); ?>"><?php echo esc_html( Job::format_duration( $duration_s ) ); ?></td>
-										<td><?php echo isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ? esc_html( Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ) ) ) : '<span class="description">—</span>'; ?></td>
+										<td><?php echo isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ? esc_html( Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ), $report ) ) : '<span class="description">—</span>'; ?></td>
 										<td>
 											<?php if ( $has_log ) : ?>
 												<button type="button" class="button button-small sbs-view-log" data-job-id="<?php echo esc_attr( $report_id ); ?>">View</button>

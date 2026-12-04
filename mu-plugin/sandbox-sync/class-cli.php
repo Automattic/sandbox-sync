@@ -508,7 +508,7 @@ class CLI {
 				)
 			);
 			if ( isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ) {
-				\WP_CLI::log( '    plugins: ' . Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ) ) . '.' );
+				\WP_CLI::log( '    plugins: ' . Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ), $report ) . '.' );
 			}
 		}
 	}

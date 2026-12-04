@@ -736,6 +736,7 @@ if ( $undo_is_root ) {
 	ss_assert_same( 'before the sync', @file_get_contents( $undo_backup . '/old-plugin/old-plugin.php' ), 'a rollback that cannot put an entry back keeps the rollback copy, the one place that entry still exists' );
 	$undo_log = implode( "\n", array_column( $undo_job['log'], 1 ) );
 	ss_assert( false !== strpos( $undo_log, 'ROLLBACK OF plugins/ INCOMPLETE' ) && false !== strpos( $undo_log, 'are kept in ' . $undo_backup ), 'the job log says the rollback of that directory is incomplete, and where the entries are' );
+	ss_assert_same( array( 'plugins' ), isset( $undo_job['rollback_incomplete'] ) ? $undo_job['rollback_incomplete'] : null, 'and the job notes the directory, for the report and the history' );
 	ss_assert_same( 'sandbox only', @file_get_contents( $undo_target . '/kept-plugin/kept-plugin.php' ), 'the entry left in place is untouched by the failed rollback' );
 
 	// A swap made before promoted entries were noted: its rollback has no

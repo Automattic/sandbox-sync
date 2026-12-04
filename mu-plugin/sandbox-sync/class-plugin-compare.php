@@ -364,14 +364,19 @@ class Plugin_Compare {
 	/**
 	 * The counts as one phrase, shared by the job log, the CLI and the admin
 	 * history. A finished sync changed versions; a failed or cancelled one was
-	 * rolled back, so its changes were only planned.
+	 * rolled back, so its changes were only planned. Unless that rollback
+	 * could not finish for plugins/: some plugins may then be at live's
+	 * version, and the phrase says so instead of contradicting the job log.
 	 *
 	 * @param array  $summary job_summary() result (missing keys read as zero).
 	 * @param string $status  Job status; anything but done/failed/cancelled
 	 *                        is a sync that has not swapped anything yet.
+	 * @param mixed  $report  The sync report, when there is one: its
+	 *                        'rollback_incomplete' lists the directories whose
+	 *                        rollback could not finish.
 	 * @return string
 	 */
-	public static function describe( array $summary, $status = '' ) {
+	public static function describe( array $summary, $status = '', $report = null ) {
 		$version_changes = isset( $summary['version_changes'] ) ? (int) $summary['version_changes'] : 0;
 		$kept_symlinks   = isset( $summary['kept_symlinks'] ) ? (int) $summary['kept_symlinks'] : 0;
 		$channel         = isset( $summary['channel'] ) && is_string( $summary['channel'] ) ? $summary['channel'] : '';
@@ -379,7 +384,8 @@ class Plugin_Compare {
 		if ( Job::S_DONE === $status ) {
 			$change = 'changed version';
 		} elseif ( Job::S_FAILED === $status || Job::S_CANCELLED === $status ) {
-			$change = 'planned to change version';
+			$incomplete = is_array( $report ) && isset( $report['rollback_incomplete'] ) && in_array( 'plugins', (array) $report['rollback_incomplete'], true );
+			$change     = $incomplete ? 'may have changed version (rollback incomplete)' : 'planned to change version';
 		} else {
 			$change = 'will change version';
 		}

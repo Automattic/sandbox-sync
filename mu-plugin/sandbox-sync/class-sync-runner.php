@@ -1498,6 +1498,11 @@ class Sync_Runner {
 		if ( isset( $job['plugin_changes'] ) && is_array( $job['plugin_changes'] ) ) {
 			$report['plugin_changes'] = $job['plugin_changes'];
 		}
+		// Directories whose previous entries could not all be put back. The
+		// job log has the detail; the history must not read as if they were.
+		if ( ! empty( $job['rollback_incomplete'] ) && is_array( $job['rollback_incomplete'] ) ) {
+			$report['rollback_incomplete'] = array_values( array_unique( $job['rollback_incomplete'] ) );
+		}
 		if ( 'done' === $status ) {
 			update_option( self::OPT_LAST_REPORT, $report, false );
 		}

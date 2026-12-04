@@ -1574,6 +1574,9 @@ trait Sync_Runner_Files {
 		// else, so neither may be validated or cleared: put the entries back.
 		if ( ! empty( $state['swap_started'] ) ) {
 			$recovered = self::recover_interrupted_swap( $state );
+			if ( is_wp_error( $recovered ) ) {
+				$job['rollback_incomplete'][] = $dir;
+			}
 			unset( $job['working_dirs'][ $dir ]['swap_started'] );
 			Job::save( $job );
 			return new \WP_Error(
@@ -2871,6 +2874,7 @@ trait Sync_Runner_Files {
 				if ( is_wp_error( $recovered ) ) {
 					$kept_at = is_dir( $state['backup'] ) ? " Entries not yet restored are kept in {$state['backup']}." : '';
 					Job::log( $job, "ROLLBACK OF {$dir}/ INCOMPLETE: {$recovered->get_error_message()}{$kept_at}" );
+					$job['rollback_incomplete'][] = $dir;
 				}
 				if ( file_exists( $state['stage'] ) ) {
 					self::delete_recursive( $state['stage'] );
@@ -2894,6 +2898,7 @@ trait Sync_Runner_Files {
 					if ( is_wp_error( $undone ) ) {
 						$kept_at = is_dir( $state['backup'] ) ? " Entries not yet restored are kept in {$state['backup']}." : '';
 						Job::log( $job, "ROLLBACK OF {$dir}/ INCOMPLETE: {$undone->get_error_message()}{$kept_at}" );
+						$job['rollback_incomplete'][] = $dir;
 					}
 					++$rolled;
 					continue;
