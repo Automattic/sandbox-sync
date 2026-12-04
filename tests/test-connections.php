@@ -404,3 +404,88 @@ ss_assert_same( '7', $jetpack_untouched['options']['master_user'] ?? null, 'an o
 ss_assert_same( 0, $jetpack_untouched['dropped'], 'nothing is dropped when everyone is the same person' );
 $jetpack_odd = Connections::filter_jetpack_tokens( false, 'not-an-array', array( 1 ) );
 ss_assert_same( array( false, 'not-an-array', 0 ), array( $jetpack_odd['options'], $jetpack_odd['private'], $jetpack_odd['dropped'] ), 'Jetpack options that are no arrays are returned as they came' );
+
+ss_test_section( 'Connections: spared plugins and open services' );
+
+$connection_stripe_plugin  = 'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php';
+$connection_manager_plugin = 'newspack-manager/newspack-manager.php';
+ss_assert_same(
+	array( 'jetpack/jetpack.php', $connection_stripe_plugin ),
+	Connections::spared_plugins(
+		array(
+			'jetpack' => 'kept',
+			'stripe'  => 'kept',
+			'manager' => 'erased',
+		),
+		array( 'jetpack', 'stripe' )
+	),
+	'the plugin of a kept connection is spared; an unticked Manager is not'
+);
+ss_assert_same(
+	array( $connection_manager_plugin ),
+	Connections::spared_plugins(
+		array(
+			'stripe'  => 'kept_off',
+			'manager' => 'erased_first_sync',
+		),
+		array( 'stripe', 'manager' )
+	),
+	'Stripe kept outside test mode is not spared; a ticked Manager is, whatever its outcome'
+);
+ss_assert_same( array(), Connections::spared_plugins( array(), array() ), 'nothing kept and nothing ticked spares nothing' );
+ss_assert_same(
+	array( 'woocommerce-gateway-stripe', 'newspack-manager' ),
+	Connections::carried_plugin_tops(
+		array(
+			'stripe'  => 'kept',
+			'manager' => 'none',
+		),
+		array( 'stripe', 'manager' )
+	),
+	'the same plugins stay active across the swap, named by their directory'
+);
+
+ss_assert_same( '', Connections::hub_origin(), 'no hub address of its own: no hub origin' );
+ss_assert_same( 'https://hub.example', Connections::hub_origin( 'https://Hub.example/path/' ), 'a hub address gives its origin' );
+ss_assert_same( 'https://hub.example:8443', Connections::hub_origin( 'https://hub.example:8443' ), 'a port is part of the origin' );
+ss_assert_same( '', Connections::hub_origin( 'http://hub.example' ), 'a hub that is not https is not opened' );
+ss_assert_same( '', Connections::hub_origin( 'not a url' ), 'a hub address that is no URL is not opened' );
+ss_assert_same( '', Connections::hub_origin( array( 'https://hub.example' ) ), 'a hub address that is no string is not opened' );
+ss_assert_same( array(), Connections::origins( 'manager' ), 'without a hub address the Manager connection opens nothing' );
+ss_assert_same( array( 'https://news-api.apple.com' ), Connections::origins( 'apple-news' ), 'a connection opens its own service' );
+ss_assert_same( array(), Connections::origins( 'nope' ), 'an unknown connection opens nothing' );
+
+$connection_open = Connections::allowed_origins(
+	array(
+		'jetpack'    => 'kept',
+		'apple-news' => 'kept_off',
+		'esp'        => 'none',
+		'stripe'     => 'erased_same_as_live',
+		'manager'    => 'erased',
+	)
+);
+ss_assert_same( array( 'https://jetpack.wordpress.com', 'https://public-api.wordpress.com' ), $connection_open, 'only a kept connection opens its service' );
+ss_assert_same( array(), Connections::allowed_origins( array() ), 'no outcomes, nothing opened' );
+ss_assert( in_array( 'https://api.stripe.com', Connections::allowed_origins( array( 'stripe' => 'kept' ) ), true ), 'kept Stripe opens the Stripe API' );
+
+ss_test_section( 'Connections: only test keys reach Stripe' );
+
+$stripe_api   = 'https://api.stripe.com/v1/payment_intents';
+$stripe_basic = static function ( $key ) {
+	return array( 'headers' => array( 'Authorization' => 'Basic ' . base64_encode( $key . ':' ) ) );
+};
+ss_assert( Connections::request_permitted( $stripe_api, $stripe_basic( 'sk_test_51abc' ) ), 'a test secret key in Basic form passes' );
+ss_assert( ! Connections::request_permitted( $stripe_api, $stripe_basic( 'sk_live_51abc' ) ), 'a live secret key in Basic form is refused' );
+ss_assert( Connections::request_permitted( $stripe_api, array( 'headers' => array( 'authorization' => 'Bearer rk_test_51abc' ) ) ), 'a restricted test key in Bearer form passes, whatever the case of the header name' );
+ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => array( 'AUTHORIZATION' => 'Bearer rk_live_51abc' ) ) ), 'a restricted live key is refused, whatever the case of the header name' );
+ss_assert( Connections::request_permitted( $stripe_api, array( 'headers' => "Content-Type: application/x-www-form-urlencoded\r\nAuthorization: Bearer sk_test_51abc\r\n" ) ), 'headers given as one string are read too' );
+ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => "Authorization: Bearer sk_live_51abc\r\n" ) ), 'a live key in a header string is refused' );
+ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => array() ) ), 'a request without credentials is refused' );
+ss_assert( ! Connections::request_permitted( $stripe_api, array() ), 'a request without headers is refused' );
+ss_assert( ! Connections::request_permitted( $stripe_api, 'not-an-array' ), 'request arguments that are no array are refused' );
+ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => array( 'Authorization' => 'Basic !!!not-base64!!!' ) ) ), 'credentials that cannot be read are refused' );
+ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => array( 'Authorization' => 'Bearer sk_test' ) ) ), 'a key that only resembles a test key is refused' );
+ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => array( 'Authorization' => array( 'Bearer sk_test_51abc' ) ) ) ), 'a header that is no string is refused' );
+ss_assert( ! Connections::request_permitted( 'https://API.Stripe.com/v1/charges', $stripe_basic( 'sk_live_51abc' ) ), 'the host is matched without regard to case' );
+ss_assert( Connections::request_permitted( 'https://news-api.apple.com/channels/abc', array() ), 'requests to other services are not this check\'s concern' );
+ss_assert( Connections::request_permitted( 'not a url', array() ), 'neither are strings that are no URL: the allowlist refuses those' );

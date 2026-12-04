@@ -495,24 +495,45 @@ class Safety {
 	// -- Plugin deactivation (port of knife_deactivate_plugins) ----------------------
 
 	/**
-	 * @return string[]|\WP_Error Deactivated plugin paths.
+	 * Active plugins the denylist deactivates. Pure function (unit-tested).
+	 * A pattern is matched against the plugin's main file name. A spared
+	 * plugin is named by its exact file: the own plugin of a connection the
+	 * sandbox keeps, where a pattern would let every look-alike through.
+	 *
+	 * @param mixed    $active   The active_plugins option.
+	 * @param string[] $patterns Denylist patterns.
+	 * @param string[] $spared   Plugin files to leave active.
+	 * @return string[] Plugin files to deactivate.
 	 */
-	private static function deactivate_plugins( $patterns ) {
-		$active = get_option( 'active_plugins' );
-		if ( ! is_array( $active ) || empty( $active ) ) {
-			return array();
-		}
-
+	public static function plugins_to_deactivate( $active, $patterns, $spared ) {
 		$to_deactivate = array();
-		foreach ( $active as $plugin ) {
-			$filename = basename( (string) $plugin );
-			foreach ( $patterns as $pattern ) {
+		foreach ( is_array( $active ) ? $active : array() as $plugin ) {
+			if ( ! is_string( $plugin ) || in_array( $plugin, (array) $spared, true ) ) {
+				continue;
+			}
+			$filename = basename( $plugin );
+			foreach ( (array) $patterns as $pattern ) {
 				if ( fnmatch( $pattern . '.php', $filename, FNM_CASEFOLD ) ) {
 					$to_deactivate[] = $plugin;
 					break;
 				}
 			}
 		}
+		return $to_deactivate;
+	}
+
+	/**
+	 * @param string[] $patterns Denylist patterns.
+	 * @param string[] $spared   Plugin files to leave active.
+	 * @return string[]|\WP_Error Deactivated plugin paths.
+	 */
+	private static function deactivate_plugins( $patterns, $spared = array() ) {
+		$active = get_option( 'active_plugins' );
+		if ( ! is_array( $active ) || empty( $active ) ) {
+			return array();
+		}
+
+		$to_deactivate = self::plugins_to_deactivate( $active, $patterns, $spared );
 
 		if ( ! empty( $to_deactivate ) ) {
 			// Direct option update on purpose: deactivation hooks of these
@@ -1291,6 +1312,42 @@ class Safety {
 		update_option( self::OPT_BLOCK_HTTP, self::http_origins( $urls ), false );
 	}
 
+	/**
+	 * Whether a URL's origin is on the allowlist. Pure function
+	 * (unit-tested). An entry is an origin, or "https://*.example.com" for
+	 * any subdomain of example.com: such an entry matches at a label
+	 * boundary, over https, on the default port, and nothing else.
+	 *
+	 * @param string   $url     Request URL.
+	 * @param string[] $allowed Allowlist entries.
+	 * @return bool
+	 */
+	public static function origin_allowed( $url, $allowed ) {
+		$parts = wp_parse_url( (string) $url );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return false;
+		}
+		$scheme = strtolower( $parts['scheme'] );
+		$host   = strtolower( $parts['host'] );
+		$port   = ! empty( $parts['port'] ) ? (int) $parts['port'] : 0;
+		if ( in_array( $scheme . '://' . $host . ( $port ? ':' . $port : '' ), (array) $allowed, true ) ) {
+			return true;
+		}
+		if ( 'https' !== $scheme || ( 0 !== $port && 443 !== $port ) ) {
+			return false;
+		}
+		foreach ( (array) $allowed as $entry ) {
+			if ( ! is_string( $entry ) || 0 !== strpos( $entry, 'https://*.' ) ) {
+				continue;
+			}
+			$suffix = substr( $entry, strlen( 'https://*' ) );
+			if ( strlen( $host ) > strlen( $suffix ) && substr( $host, -strlen( $suffix ) ) === $suffix ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private static function http_origins( $urls ) {
 		$origins = array();
 		foreach ( $urls as $url ) {
@@ -1343,17 +1400,13 @@ class Safety {
 						)
 					)
 				);
-				$parts   = wp_parse_url( $url );
-				if ( ! empty( $parts['scheme'] ) && ! empty( $parts['host'] ) ) {
-					$origin = strtolower( $parts['scheme'] ) . '://' . strtolower( $parts['host'] );
-					if ( ! empty( $parts['port'] ) ) {
-						$origin .= ':' . (int) $parts['port'];
-					}
-					if ( in_array( $origin, $allowed, true ) ) {
-						return $preempt;
-					}
+				if ( ! self::origin_allowed( $url, $allowed ) ) {
+					return new \WP_Error( 'sandbox_sync_http_blocked', 'Outbound HTTP request blocked by Sandbox Sync safety policy.' );
 				}
-				return new \WP_Error( 'sandbox_sync_http_blocked', 'Outbound HTTP request blocked by Sandbox Sync safety policy.' );
+				if ( ! Connections::request_permitted( $url, $args ) ) {
+					return new \WP_Error( 'sandbox_sync_http_blocked', 'Outbound HTTP request blocked by Sandbox Sync safety policy: only test-mode keys may reach Stripe from a sandbox.' );
+				}
+				return $preempt;
 			},
 			PHP_INT_MAX,
 			3

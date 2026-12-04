@@ -566,6 +566,155 @@ class Connections {
 		);
 	}
 
+	// -- Plugins and services ----------------------------------------------------------
+
+	const STRIPE_API_HOST = 'api.stripe.com';
+
+	/**
+	 * Plugins the safety step must not force-deactivate: the own plugin of
+	 * each kept connection. The Manager plugin is spared whenever its
+	 * connection is ticked, whatever the outcome: a hub issues the key
+	 * through a request to that plugin, so deactivating it until a key
+	 * exists would mean no key ever does.
+	 *
+	 * @param array    $outcomes key => outcome.
+	 * @param string[] $ticked   Connections the sync is asked to keep.
+	 * @return string[] Plugin files, relative to the plugins directory.
+	 */
+	public static function spared_plugins( $outcomes, $ticked ) {
+		$plugins = array();
+		foreach ( self::registry() as $key => $entry ) {
+			$kept = isset( $outcomes[ $key ] ) && self::KEPT === $outcomes[ $key ];
+			if ( $kept || ( 'manager' === $key && in_array( $key, (array) $ticked, true ) ) ) {
+				$plugins = array_merge( $plugins, $entry['plugins'] );
+			}
+		}
+		return array_values( array_unique( $plugins ) );
+	}
+
+	/**
+	 * Top-level plugin directories that stay active across the swap when
+	 * they were active on the sandbox: those of spared_plugins().
+	 *
+	 * @param array    $outcomes key => outcome.
+	 * @param string[] $ticked   Connections the sync is asked to keep.
+	 * @return string[]
+	 */
+	public static function carried_plugin_tops( $outcomes, $ticked ) {
+		$tops = array();
+		foreach ( self::spared_plugins( $outcomes, $ticked ) as $plugin ) {
+			$tops[] = (string) strtok( $plugin, '/' );
+		}
+		return array_values( array_unique( $tops ) );
+	}
+
+	/**
+	 * Origin of the hub this sandbox was given as its own. Only an override
+	 * counts: without one, Newspack Manager uses the same hub as live, and
+	 * a sandbox has no business calling that.
+	 *
+	 * @param mixed $override The hub address; null reads this site's wp-config.php constant.
+	 * @return string Origin, or '' when there is none or it is not https.
+	 */
+	public static function hub_origin( $override = null ) {
+		if ( null === $override ) {
+			$override = defined( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE' ) ? constant( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE' ) : '';
+		}
+		$parts = is_string( $override ) ? wp_parse_url( trim( $override ) ) : false;
+		if ( ! is_array( $parts ) || empty( $parts['host'] ) || ! isset( $parts['scheme'] ) || 'https' !== strtolower( $parts['scheme'] ) ) {
+			return '';
+		}
+		return 'https://' . strtolower( $parts['host'] ) . ( ! empty( $parts['port'] ) ? ':' . (int) $parts['port'] : '' );
+	}
+
+	/**
+	 * The service of one connection, as allowlist entries.
+	 *
+	 * @param string $key Connection key.
+	 * @return string[] Origins; a host starting with "*." stands for any subdomain.
+	 */
+	public static function origins( $key ) {
+		$registry = self::registry();
+		if ( ! isset( $registry[ $key ] ) ) {
+			return array();
+		}
+		$origins = $registry[ $key ]['origins'];
+		if ( 'manager' === $key && '' !== self::hub_origin() ) {
+			$origins[] = self::hub_origin();
+		}
+		return $origins;
+	}
+
+	/**
+	 * Origins the sandbox may reach after a sync: the service of each kept
+	 * connection, and nothing else.
+	 *
+	 * @param array $outcomes key => outcome.
+	 * @return string[]
+	 */
+	public static function allowed_origins( $outcomes ) {
+		$origins = array();
+		foreach ( self::keys() as $key ) {
+			if ( isset( $outcomes[ $key ] ) && self::KEPT === $outcomes[ $key ] ) {
+				$origins = array_merge( $origins, self::origins( $key ) );
+			}
+		}
+		return array_values( array_unique( $origins ) );
+	}
+
+	/**
+	 * Whether an outbound request may go, beyond its origin being listed.
+	 * An open origin is open to every plugin on the sandbox, not only to
+	 * the one the connection belongs to, and the database is full of live's
+	 * data. For Stripe that is not acceptable: only a request signed with a
+	 * test-mode key is let through.
+	 *
+	 * @param string $url  Request URL.
+	 * @param mixed  $args Request arguments, as the HTTP API has them.
+	 * @return bool
+	 */
+	public static function request_permitted( $url, $args ) {
+		$host = wp_parse_url( (string) $url, PHP_URL_HOST );
+		if ( ! is_string( $host ) || self::STRIPE_API_HOST !== strtolower( $host ) ) {
+			return true;
+		}
+		return 1 === preg_match( '/^(sk|rk|pk)_test_./', self::request_credential( $args ) );
+	}
+
+	/**
+	 * The API key a request authenticates with: the token of a Bearer
+	 * header, or the user of a Basic one.
+	 *
+	 * @param mixed $args Request arguments.
+	 * @return string The key, or '' when none can be read.
+	 */
+	private static function request_credential( $args ) {
+		$headers = is_array( $args ) && isset( $args['headers'] ) ? $args['headers'] : array();
+		if ( is_string( $headers ) ) {
+			$lines   = preg_split( '/\r\n|\r|\n/', $headers );
+			$headers = array();
+			foreach ( false === $lines ? array() : $lines as $line ) {
+				$colon = strpos( $line, ':' );
+				if ( false !== $colon ) {
+					$headers[ trim( substr( $line, 0, $colon ) ) ] = trim( substr( $line, $colon + 1 ) );
+				}
+			}
+		}
+		foreach ( is_array( $headers ) ? $headers : array() as $name => $value ) {
+			if ( 'authorization' !== strtolower( (string) $name ) || ! is_string( $value ) ) {
+				continue;
+			}
+			if ( 1 === preg_match( '/^\s*Bearer\s+(\S+)\s*$/i', $value, $bearer ) ) {
+				return $bearer[1];
+			}
+			if ( 1 === preg_match( '/^\s*Basic\s+(\S+)\s*$/i', $value, $basic ) ) {
+				$decoded = base64_decode( $basic[1], true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Reading an HTTP Basic credential.
+				return false === $decoded ? '' : (string) strtok( $decoded, ':' );
+			}
+		}
+		return '';
+	}
+
 	/**
 	 * A stored value as comparable text: scalars trimmed, anything else empty.
 	 *

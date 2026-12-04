@@ -204,3 +204,45 @@ ss_assert( is_wp_error( $http_guard( false, array(), 'https://api.production.exa
 Safety::restore_runtime_guard( $previous );
 ss_assert_same( false, get_option( Safety::OPT_BLOCK_EMAIL ), 'email guard state restores after rollback' );
 ss_assert_same( false, get_option( Safety::OPT_BLOCK_HTTP ), 'HTTP guard state restores after rollback' );
+
+ss_test_section( 'Safety: outbound allowlist' );
+
+$safety_allowed = array( 'https://live.example', 'https://*.api.mailchimp.com', 'https://api.cc.email' );
+ss_assert( Safety::origin_allowed( 'https://live.example/wp-json/x?y=1', $safety_allowed ), 'a listed origin is allowed, whatever the path' );
+ss_assert( Safety::origin_allowed( 'HTTPS://LIVE.Example/', $safety_allowed ), 'scheme and host are compared without regard to case' );
+ss_assert( ! Safety::origin_allowed( 'https://live.example:8443/', $safety_allowed ), 'another port is another origin' );
+ss_assert( ! Safety::origin_allowed( 'http://live.example/', $safety_allowed ), 'another scheme is another origin' );
+ss_assert( Safety::origin_allowed( 'https://us21.api.mailchimp.com/3.0/ping', $safety_allowed ), 'a wildcard entry allows a subdomain' );
+ss_assert( Safety::origin_allowed( 'https://us21.api.mailchimp.com:443/3.0/ping', $safety_allowed ), 'with the default port spelled out too' );
+ss_assert( ! Safety::origin_allowed( 'https://xapi.mailchimp.com/', $safety_allowed ), 'a wildcard matches at a label boundary only' );
+ss_assert( ! Safety::origin_allowed( 'https://api.mailchimp.com/', $safety_allowed ), 'the bare suffix is not a subdomain of itself' );
+ss_assert( ! Safety::origin_allowed( 'https://api.mailchimp.com.example.org/', $safety_allowed ), 'the suffix must end the host' );
+ss_assert( ! Safety::origin_allowed( 'http://us21.api.mailchimp.com/', $safety_allowed ), 'a wildcard never allows plain http' );
+ss_assert( ! Safety::origin_allowed( 'https://us21.api.mailchimp.com:8443/', $safety_allowed ), 'a wildcard covers the default port only' );
+ss_assert( ! Safety::origin_allowed( 'https://live.example@evil.example/', $safety_allowed ), 'a listed host in the user part of a URL allows nothing' );
+ss_assert( ! Safety::origin_allowed( 'https://evil.example/?next=https://live.example', $safety_allowed ), 'nor in its query' );
+ss_assert( ! Safety::origin_allowed( 'not a url', $safety_allowed ), 'a string that is no URL is refused' );
+ss_assert( ! Safety::origin_allowed( 'https://live.example/', array() ), 'an empty list allows nothing' );
+
+ss_test_section( 'Safety: plugins to deactivate' );
+
+$safety_active = array(
+	'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php',
+	'stripe-extra/stripe-extra.php',
+	'newspack-manager/newspack-manager.php',
+	'akismet/akismet.php',
+);
+ss_assert_same(
+	array( 'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php', 'stripe-extra/stripe-extra.php', 'newspack-manager/newspack-manager.php' ),
+	Safety::plugins_to_deactivate( $safety_active, array( '*stripe*', 'newspack-manager' ), array() ),
+	'active plugins whose main file matches a pattern are deactivated'
+);
+ss_assert_same(
+	array( 'stripe-extra/stripe-extra.php' ),
+	Safety::plugins_to_deactivate( $safety_active, array( '*stripe*', 'newspack-manager' ), array( 'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php', 'newspack-manager/newspack-manager.php' ) ),
+	'a spared plugin is left active by its exact file; another plugin matching the same pattern is not'
+);
+ss_assert_same( array(), Safety::plugins_to_deactivate( false, array( '*stripe*' ), array() ), 'no activation list, nothing to deactivate' );
+ss_assert_same( array(), Safety::plugins_to_deactivate( array( 'STRIPE/Stripe.php', 7 ), array(), array() ), 'no patterns, nothing to deactivate' );
+ss_assert_same( array( 'STRIPE/Stripe.php' ), Safety::plugins_to_deactivate( array( 'STRIPE/Stripe.php', 7 ), array( '*stripe*' ), array() ), 'patterns are matched without regard to case, and entries that are no strings are skipped' );
+
