@@ -168,6 +168,11 @@ class Admin_Page {
 				wp_send_json_success( array( 'message' => $allowed ) );
 				break;
 
+			case 'connection_status':
+				// The connection rows, read again after a sync or a setup action.
+				wp_send_json_success( array( 'connections' => Connections::status() ) );
+				break;
+
 			case 'start_job':
 				$raw_options = isset( $_POST['options'] ) ? json_decode( wp_unslash( $_POST['options'] ), true ) : array();
 				$raw_options = is_array( $raw_options ) ? $raw_options : array();
@@ -294,6 +299,8 @@ class Admin_Page {
 				'confirm'    => Start_Confirmation::strings(),
 				// For the hint on the excluded tables box.
 				'tables'     => Start_Confirmation::local_tables(),
+				// The sandbox's connections: where the last sync left each one.
+				'connections' => Connections::status(),
 			),
 			JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
 		);
@@ -444,6 +451,14 @@ class Admin_Page {
 							</details>
 
 							<details class="sbs-acc">
+								<summary>Sandbox connections <span class="sbs-acc-hint" id="sbs-connections-hint"></span></summary>
+								<div class="sbs-acc-body">
+									<p class="description">A sync never leaves live's connections on this sandbox. Tick a connection to keep the one this sandbox has set up for itself; untick it to erase it. Whatever is ticked, the first sync that meets a connection erases it, and so does a sync that finds it is the same account as live's. To set a connection up afterwards, allow its service here, connect it, and later syncs keep it.</p>
+									<div id="sbs-connections-list"></div>
+								</div>
+							</details>
+
+							<details class="sbs-acc">
 								<summary>Sandbox safety (keep/omit) <span class="sbs-acc-hint" id="sbs-safety-hint"></span></summary>
 								<div class="sbs-acc-body">
 									<p class="description">Applied after guarded database activation, before ordinary traffic resumes. These rules neutralize production integrations and secrets; they do <strong>not</strong> rewrite users or editorial content. Each checkbox describes exactly what it changes.</p>
@@ -493,7 +508,7 @@ class Admin_Page {
 						<details>
 							<summary><strong>Sync history (last <?php echo (int) count( $history ); ?>)</strong></summary>
 							<table class="widefat striped" style="margin-top:8px;">
-								<thead><tr><th>Finished</th><th>Job</th><th>Status</th><th>Source</th><th>Tables</th><th>Dirs</th><th>Duration</th><th>Plugins</th><th>Log</th></tr></thead>
+								<thead><tr><th>Finished</th><th>Job</th><th>Status</th><th>Source</th><th>Tables</th><th>Dirs</th><th>Duration</th><th>Plugins and connections</th><th>Log</th></tr></thead>
 								<tbody>
 								<?php foreach ( $history as $report ) : ?>
 									<?php
@@ -515,7 +530,14 @@ class Admin_Page {
 											?>
 										</td>
 										<td title="<?php echo esc_attr( $duration_s . 's' ); ?>"><?php echo esc_html( Job::format_duration( $duration_s ) ); ?></td>
-										<td><?php echo isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ? esc_html( Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ), $report ) ) : '<span class="description">—</span>'; ?></td>
+										<td>
+											<?php
+											echo isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ? esc_html( Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ), $report ) ) : '<span class="description">—</span>';
+											// Only a finished sync left its outcomes in place: a failed one was rolled back.
+											$connections_summary = Job::S_DONE === ( $report['status'] ?? '' ) ? Connections::describe( $report['connections'] ?? null ) : '';
+											echo '' !== $connections_summary ? '<br><small>connections: ' . esc_html( $connections_summary ) . '</small>' : '';
+											?>
+										</td>
 										<td>
 											<?php if ( $has_log ) : ?>
 												<button type="button" class="button button-small sbs-view-log" data-job-id="<?php echo esc_attr( $report_id ); ?>">View</button>

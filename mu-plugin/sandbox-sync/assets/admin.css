@@ -42,6 +42,13 @@
 /* Safety rules */
 .sbs-rule { display: flex; gap: 8px; align-items: baseline; padding: 5px 0; }
 
+/* Sandbox connections */
+#sbs-connections-list .sbs-rule { padding: 7px 0; border-bottom: 1px solid #f0f0f1; }
+#sbs-connections-list .sbs-rule:last-child { border-bottom: none; }
+.sbs-connection-state { color: #3c434a; font-size: 12px; }
+.sbs-connection-warning { color: #b32d2e; font-size: 12px; }
+#sbs-connections-list .sbs-allow-connection { margin-top: 4px; }
+
 /* Uploads year/month picker (foldable years) */
 #sbs-uploads-list.sbs-picker { padding: 0; }
 .sbs-year { border-bottom: 1px solid #f0f0f1; }

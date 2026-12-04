@@ -818,6 +818,55 @@ class Connections {
 	}
 
 	/**
+	 * What to say next to the Manager tickbox about the hub this sandbox
+	 * points at. Pure function (unit-tested).
+	 *
+	 * @param bool   $has_default_hub Whether the site has a default hub address.
+	 * @param string $hub_origin      hub_origin(): the sandbox's own hub, or ''.
+	 * @return string The warning, or ''.
+	 */
+	public static function manager_warning( $has_default_hub, $hub_origin ) {
+		return $has_default_hub && '' === $hub_origin
+			? 'This sandbox has no hub address of its own, so Newspack Manager points at the same hub as live. Define NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE in wp-config.php.'
+			: '';
+	}
+
+	/**
+	 * Each connection as the sync options show it: where the last sync left
+	 * it, what to watch out for, and whether its service can be reached now.
+	 *
+	 * @return array[] key => [ label, help, state, warnings, open, can_open ].
+	 */
+	public static function status() {
+		$record  = self::record();
+		$values  = self::current_values();
+		$allowed = get_option( Safety::OPT_BLOCK_HTTP );
+		$status  = array();
+		foreach ( self::registry() as $key => $entry ) {
+			$origins  = self::origins( $key );
+			$warnings = array();
+			if ( 'stripe' === $key && ! empty( self::identity( 'stripe', $values )['credentials'] ) && ! self::stripe_test_mode( $values ) ) {
+				$warnings[] = 'Stripe is not in test mode on this sandbox, so a sync keeps its settings but leaves it switched off.';
+			}
+			if ( 'manager' === $key && '' !== self::manager_warning( defined( 'NEWSPACK_GOOGLE_OAUTH_PROXY' ), self::hub_origin() ) ) {
+				$warnings[] = self::manager_warning( true, '' );
+			}
+			$status[ $key ] = array(
+				'label'    => $entry['label'],
+				'help'     => $entry['help'],
+				'state'    => isset( $record[ $key ] )
+					? 'After the last sync: ' . self::reason( $record[ $key ] ) . '.'
+					: 'No sync has recorded this connection yet: the next one erases it, and later syncs keep what is then set up on this sandbox.',
+				'warnings' => $warnings,
+				// No allowlist means outbound requests are not blocked at all.
+				'open'     => ! is_array( $allowed ) || ( ! empty( $origins ) && array() === array_diff( $origins, $allowed ) ),
+				'can_open' => ! empty( $origins ),
+			);
+		}
+		return $status;
+	}
+
+	/**
 	 * A stored value as comparable text: scalars trimmed, anything else empty.
 	 *
 	 * @param mixed $value Stored value.

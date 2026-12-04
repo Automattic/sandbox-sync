@@ -593,3 +593,64 @@ $connection_history = get_option( \SandboxSync\Sync_Runner::OPT_HISTORY );
 ss_assert( ! array_key_exists( 'connections', $connection_history[1] ?? array( 'connections' => 1 ) ), 'a job that decided nothing records nothing' );
 ss_test_reset_options();
 
+ss_test_section( 'Connections: what the page shows' );
+
+ss_test_reset_options();
+$connection_status = Connections::status();
+ss_assert_same( Connections::keys(), array_keys( $connection_status ), 'the page gets every connection, in order' );
+ss_assert_same(
+	'No sync has recorded this connection yet: the next one erases it, and later syncs keep what is then set up on this sandbox.',
+	$connection_status['jetpack']['state'] ?? null,
+	'before any record, a connection says the next sync erases it'
+);
+ss_assert_same( array( 'Jetpack', array(), true ), array( $connection_status['jetpack']['label'], $connection_status['jetpack']['warnings'], $connection_status['jetpack']['open'] ), 'a sandbox that does not block outbound requests has every service open' );
+ss_assert( '' !== $connection_status['esp']['help'], 'each connection carries its help line' );
+
+update_option( Safety::OPT_BLOCK_HTTP, array( 'https://live.example', 'https://jetpack.wordpress.com', 'https://public-api.wordpress.com' ) );
+update_option(
+	Connections::OPT_STATE,
+	array(
+		'jetpack' => 'kept',
+		'stripe'  => 'kept_off',
+		'esp'     => 'erased_same_as_live',
+	)
+);
+$connection_status = Connections::status();
+ss_assert_same( 'After the last sync: kept.', $connection_status['jetpack']['state'], 'a recorded connection says how the last sync left it' );
+ss_assert_same( 'After the last sync: erased: its settings on this sandbox were the same as live\'s.', $connection_status['esp']['state'], 'with the reason' );
+ss_assert( false !== strpos( $connection_status['apple-news']['state'], 'No sync has recorded' ), 'a connection the record does not have is still to be erased once' );
+ss_assert_same( array( true, false, false ), array( $connection_status['jetpack']['open'], $connection_status['apple-news']['open'], $connection_status['manager']['open'] ), 'a service is open when the allowlist has all of it' );
+ss_assert_same( array( true, false ), array( $connection_status['apple-news']['can_open'], $connection_status['manager']['can_open'] ), 'a connection without a known service cannot be opened' );
+
+update_option(
+	'woocommerce_stripe_settings',
+	array(
+		'testmode'   => 'no',
+		'secret_key' => 'sk_live_own',
+	)
+);
+ss_assert_same(
+	array( 'Stripe is not in test mode on this sandbox, so a sync keeps its settings but leaves it switched off.' ),
+	Connections::status()['stripe']['warnings'],
+	'Stripe outside test mode carries a warning'
+);
+update_option(
+	'woocommerce_stripe_settings',
+	array(
+		'testmode'        => 'yes',
+		'test_secret_key' => 'sk_test_own',
+	)
+);
+ss_assert_same( array(), Connections::status()['stripe']['warnings'], 'Stripe in test mode does not' );
+update_option( 'woocommerce_stripe_settings', array( 'testmode' => 'no' ) );
+ss_assert_same( array(), Connections::status()['stripe']['warnings'], 'nor do Stripe settings without any key' );
+ss_test_reset_options();
+
+ss_assert_same(
+	'This sandbox has no hub address of its own, so Newspack Manager points at the same hub as live. Define NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE in wp-config.php.',
+	Connections::manager_warning( true, '' ),
+	'a sandbox on the default hub is warned'
+);
+ss_assert_same( '', Connections::manager_warning( true, 'https://hub.example' ), 'a sandbox with a hub of its own is not' );
+ss_assert_same( '', Connections::manager_warning( false, '' ), 'nor is a site without any hub' );
+
