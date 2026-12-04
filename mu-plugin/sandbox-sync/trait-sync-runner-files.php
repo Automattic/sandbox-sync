@@ -1569,6 +1569,20 @@ trait Sync_Runner_Files {
 				'message' => sprintf( 'Validated uploads/ in place and quarantined %d extraneous file(s) without copying the active tree.', $validated ),
 			);
 		}
+		// The worker died part-way through the swap below. The stage is no
+		// longer whole and the rollback copy holds entries that exist nowhere
+		// else, so neither may be validated or cleared: put the entries back.
+		if ( ! empty( $state['swap_started'] ) ) {
+			$recovered = self::recover_interrupted_swap( $state );
+			unset( $job['working_dirs'][ $dir ]['swap_started'] );
+			Job::save( $job );
+			return new \WP_Error(
+				'swap_interrupted',
+				is_wp_error( $recovered )
+					? "The sync was interrupted while {$dir}/ was being swapped, and putting the previous entries back failed ({$recovered->get_error_message()}). Those not yet restored are kept in {$backup}."
+					: "The sync was interrupted while {$dir}/ was being swapped. The previous entries were put back. Run the sync again."
+			);
+		}
 		$validated = self::validate_staged_dir( $job, $dir, $stage, $target );
 		if ( is_wp_error( $validated ) ) {
 			return $validated;
@@ -1583,8 +1597,12 @@ trait Sync_Runner_Files {
 		$promoted                                = self::real_entries( $stage );
 		$job['working_dirs'][ $dir ]['left']     = $left['leave'];
 		$job['working_dirs'][ $dir ]['promoted'] = $promoted;
-		$checkpoint                              = self::checkpoint( $job );
+		// Noted before the first move and cleared once the swap has finished
+		// or undone itself: a job that still carries it was cut off mid-swap.
+		$job['working_dirs'][ $dir ]['swap_started'] = true;
+		$checkpoint                                  = self::checkpoint( $job );
 		if ( is_wp_error( $checkpoint ) ) {
+			unset( $job['working_dirs'][ $dir ]['swap_started'] );
 			return $checkpoint;
 		}
 
@@ -1597,6 +1615,9 @@ trait Sync_Runner_Files {
 		if ( in_array( $dir, $content_dirs, true ) ) {
 			$swapped = self::activate_dir_by_contents( $target, $stage, $backup, $left['leave'], $promoted );
 			if ( is_wp_error( $swapped ) ) {
+				// The swap undid itself; a rollback must not undo it again.
+				unset( $job['working_dirs'][ $dir ]['swap_started'] );
+				Job::save( $job );
 				return $swapped;
 			}
 			if ( ! empty( $left['late'] ) ) {
@@ -1605,6 +1626,7 @@ trait Sync_Runner_Files {
 			$job['working_dirs'][ $dir ]['activated']    = true;
 			$job['working_dirs'][ $dir ]['had_target']   = $had_target;
 			$job['working_dirs'][ $dir ]['content_swap'] = true;
+			unset( $job['working_dirs'][ $dir ]['swap_started'] );
 			Job::save( $job );
 			self::invalidate_opcache_tree( $target );
 			return array( 'message' => "Activated validated {$dir}/ by swapping directory contents (host forbids renaming the {$dir}/ directory itself); rollback copy retained until the job finalizes." );
@@ -1614,6 +1636,8 @@ trait Sync_Runner_Files {
 		// milliseconds. Stage/backup are hidden siblings of the target so the
 		// rename cannot cross mounts the way a nested .sandbox-sync-work path can.
 		if ( $had_target && ! @rename( $target, $backup ) ) {
+			unset( $job['working_dirs'][ $dir ]['swap_started'] );
+			Job::save( $job );
 			$detail = self::rename_failure_detail( $target, $backup );
 			return new \WP_Error( 'file_activate', "Cannot move active {$dir} directory into its rollback location.{$detail}" );
 		}
@@ -1621,18 +1645,57 @@ trait Sync_Runner_Files {
 			if ( $had_target ) {
 				@rename( $backup, $target );
 			}
+			unset( $job['working_dirs'][ $dir ]['swap_started'] );
+			Job::save( $job );
 			$detail = self::rename_failure_detail( $stage, $target );
 			return new \WP_Error( 'file_activate', "Cannot activate staged {$dir} directory; the original was restored.{$detail}" );
 		}
 
 		$job['working_dirs'][ $dir ]['activated']  = true;
 		$job['working_dirs'][ $dir ]['had_target'] = $had_target;
+		unset( $job['working_dirs'][ $dir ]['swap_started'] );
 		Job::save( $job );
 		if ( in_array( $dir, array( 'plugins', 'mu-plugins', 'themes' ), true ) ) {
 			self::invalidate_opcache_tree( $target );
 		}
 
 		return array( 'message' => "Activated validated {$dir}/ files; rollback copy retained until the job finalizes." );
+	}
+
+	/**
+	 * Puts a directory back as it was before a swap the worker did not live
+	 * to finish. What the swap had brought in by then is read off the stage:
+	 * a promoted entry that is no longer there was moved into the directory,
+	 * and one that still is was not, so the entry of that name in the
+	 * directory is the sandbox's own and stays.
+	 *
+	 * @param array $state The directory's work state, with `swap_started` set.
+	 * @return true|\WP_Error
+	 */
+	private static function recover_interrupted_swap( $state ) {
+		$target = $state['target'];
+		$stage  = $state['stage'];
+		$backup = $state['backup'];
+		if ( isset( $state['promoted'] ) && is_array( $state['promoted'] ) && in_array( basename( $target ), array( 'plugins', 'mu-plugins', 'themes' ), true ) ) {
+			if ( ! is_dir( $backup ) ) {
+				return true; // Cut off before anything moved.
+			}
+			$brought_in = array_values( array_diff( $state['promoted'], self::real_entries( $stage ) ) );
+			return self::undo_content_swap( $target, $backup, isset( $state['left'] ) ? (array) $state['left'] : array(), $brought_in );
+		}
+		// Whole-directory renames: the rollback copy exists only once the
+		// active directory was moved away, and the stage is gone only once it
+		// took that directory's place.
+		if ( ! is_dir( $backup ) ) {
+			return true;
+		}
+		if ( ! file_exists( $stage ) && file_exists( $target ) && ! self::delete_recursive( $target ) ) {
+			return new \WP_Error( 'file_activate', "Cannot remove the partly activated {$target}." );
+		}
+		if ( ! file_exists( $target ) && ! @rename( $backup, $target ) ) {
+			return new \WP_Error( 'file_activate', "Cannot move {$backup} back to {$target}." );
+		}
+		return true;
 	}
 
 	/**
@@ -2807,6 +2870,19 @@ trait Sync_Runner_Files {
 				if ( ! empty( $state['activated'] ) || $restored > 0 ) {
 					++$rolled;
 				}
+				continue;
+			}
+			if ( empty( $state['activated'] ) && ! empty( $state['swap_started'] ) ) {
+				// Cut off mid-swap and never resumed (cancelled or abandoned).
+				$recovered = self::recover_interrupted_swap( $state );
+				if ( is_wp_error( $recovered ) ) {
+					$kept_at = is_dir( $state['backup'] ) ? " Entries not yet restored are kept in {$state['backup']}." : '';
+					Job::log( $job, "ROLLBACK OF {$dir}/ INCOMPLETE: {$recovered->get_error_message()}{$kept_at}" );
+				}
+				if ( file_exists( $state['stage'] ) ) {
+					self::delete_recursive( $state['stage'] );
+				}
+				++$rolled;
 				continue;
 			}
 			if ( ! empty( $state['activated'] ) ) {

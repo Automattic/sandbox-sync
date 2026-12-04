@@ -652,3 +652,82 @@ ss_assert_same(
 	'an empty restriction walks nothing'
 );
 ss_test_rmrf( $only_root );
+
+ss_test_section( 'Files: a swap the worker did not finish is put back' );
+
+$recover = new ReflectionMethod( Sync_Runner::class, 'recover_interrupted_swap' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$recover->setAccessible( true );
+}
+$cut_tree = static function ( $paths ) {
+	foreach ( $paths as $path => $contents ) {
+		if ( ! is_dir( dirname( $path ) ) ) {
+			mkdir( dirname( $path ), 0755, true );
+		}
+		file_put_contents( $path, $contents );
+	}
+};
+
+// Cut off while the staged entries were moving in: "a" has arrived, "b" and
+// the new "c" are still staged, and both originals sit in the rollback copy.
+$cut_root  = sys_get_temp_dir() . '/ss-cut-test-' . bin2hex( random_bytes( 4 ) );
+$cut_state = array(
+	'target'       => $cut_root . '/plugins',
+	'stage'        => $cut_root . '/stage',
+	'backup'       => $cut_root . '/backup',
+	'left'         => array( 'kept' ),
+	'promoted'     => array( 'a', 'b', 'c' ),
+	'swap_started' => true,
+);
+$cut_tree(
+	array(
+		$cut_root . '/plugins/a/a.php'       => 'new-a',
+		$cut_root . '/plugins/kept/kept.php' => 'kept',
+		$cut_root . '/stage/b/b.php'         => 'new-b',
+		$cut_root . '/stage/c/c.php'         => 'new-c',
+		$cut_root . '/backup/a/a.php'        => 'old-a',
+		$cut_root . '/backup/b/b.php'        => 'old-b',
+	)
+);
+ss_assert_same( true, $recover->invokeArgs( null, array( $cut_state ) ), 'a swap cut off while entries moved in is put back' );
+ss_assert_same( 'old-a', file_get_contents( $cut_root . '/plugins/a/a.php' ), 'the entry already brought in gives way to the original' );
+ss_assert_same( 'old-b', file_get_contents( $cut_root . '/plugins/b/b.php' ), 'an original not yet replaced returns from the rollback copy' );
+ss_assert_same( 'kept', file_get_contents( $cut_root . '/plugins/kept/kept.php' ), 'an entry the swap left in place is untouched' );
+ss_assert( ! file_exists( $cut_root . '/plugins/c' ), 'nothing new from live is left behind' );
+ss_assert( ! is_dir( $cut_root . '/backup' ), 'the rollback copy is removed once everything is back' );
+
+// The same state reached through a rollback, for a job that never resumed.
+$cut_root2 = sys_get_temp_dir() . '/ss-cut-test-' . bin2hex( random_bytes( 4 ) );
+$cut_tree(
+	array(
+		$cut_root2 . '/plugins/b/b.php' => 'old-b',
+		$cut_root2 . '/stage/a/a.php'   => 'new-a',
+		$cut_root2 . '/stage/b/b.php'   => 'new-b',
+		$cut_root2 . '/backup/a/a.php'  => 'old-a',
+	)
+);
+$cut_job = array(
+	'id'           => 'unitcutswap',
+	'working_dirs' => array(
+		'plugins' => array(
+			'target'       => $cut_root2 . '/plugins',
+			'stage'        => $cut_root2 . '/stage',
+			'backup'       => $cut_root2 . '/backup',
+			'left'         => array(),
+			'promoted'     => array( 'a', 'b' ),
+			'swap_started' => true,
+		),
+	),
+);
+$rollback_content->invokeArgs( null, array( &$cut_job ) );
+ss_assert_same( 'old-a', file_get_contents( $cut_root2 . '/plugins/a/a.php' ), 'rollback returns an original that was moved away before the cut' );
+ss_assert_same( 'old-b', file_get_contents( $cut_root2 . '/plugins/b/b.php' ), 'rollback keeps an original that had not been moved away yet' );
+ss_assert( ! is_dir( $cut_root2 . '/stage' ) && ! is_dir( $cut_root2 . '/backup' ), 'rollback clears the stage and the rollback copy' );
+
+foreach ( array( $cut_root, $cut_root2 ) as $cut_dir ) {
+	$cut_items = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $cut_dir, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::CHILD_FIRST );
+	foreach ( $cut_items as $cut_item ) {
+		$cut_item->isDir() ? rmdir( $cut_item->getPathname() ) : unlink( $cut_item->getPathname() );
+	}
+	rmdir( $cut_dir );
+}
