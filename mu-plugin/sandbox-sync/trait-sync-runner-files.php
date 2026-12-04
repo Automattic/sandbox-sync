@@ -2269,12 +2269,27 @@ trait Sync_Runner_Files {
 	}
 
 	/**
+	 * Whether a failed request for live's layout stops a sync that does not
+	 * plan plugins/. A request that got no answer always does. An unusable
+	 * answer does when no earlier sync is recorded: live's layout is then
+	 * the only way to recognise a build over a package live runs as a
+	 * symlink, and going on would deactivate it.
+	 *
+	 * @param \WP_Error $error Error the client returned.
+	 * @return bool
+	 */
+	private static function activation_carry_must_stop( $error ) {
+		return ! self::live_answered_unusably( $error ) || ! is_array( get_option( self::OPT_SYNCED_PLUGINS ) );
+	}
+
+	/**
 	 * Decides, for a sync that does not plan plugins/, which plugins keep
 	 * their activation across the database swap: the same rule as the plan
 	 * step, with live's reported layout standing in for its file manifest.
-	 * That layout refines the answer and nothing more, so a database sync
-	 * does not fail because live could not give it: the sandbox's own record
-	 * then decides.
+	 * Where an earlier sync is recorded, that layout refines the answer and
+	 * nothing more, so a database sync does not fail because live could not
+	 * give it: the sandbox's own record then decides. Without a record the
+	 * caller stops instead, see activation_carry_must_stop().
 	 *
 	 * @param array           $job        Job; updated, and logged to when live did not report its layout.
 	 * @param array|\WP_Error $live_tops  Result of live_tops().

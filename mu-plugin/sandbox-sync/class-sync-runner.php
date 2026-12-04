@@ -1090,13 +1090,21 @@ class Sync_Runner {
 		// A sync that does not plan plugins/ still replaces the activation
 		// list, so it needs the same answer about which plugins live lacks.
 		// It asks only when that answer can change something. When live
-		// answers with an error, the sync goes on without it; a request that
-		// got no answer stops the step, like any other request here.
+		// answers with an error, the sync goes on without it as long as the
+		// sandbox's own record can decide. Without a record it stops: going
+		// on would switch off a branch build that the same sync keeps active
+		// whenever live answers. A request that got no answer stops the step
+		// too, like any other request here.
 		$carry_candidates = isset( $job['kept_plugins'] ) ? array() : self::activation_carry_candidates( $job );
 		if ( array() !== $carry_candidates ) {
 			$live_tops = self::live_tops( $job );
-			if ( is_wp_error( $live_tops ) && ! self::live_answered_unusably( $live_tops ) ) {
-				return $live_tops;
+			if ( is_wp_error( $live_tops ) && self::activation_carry_must_stop( $live_tops ) ) {
+				return self::live_answered_unusably( $live_tops )
+					? new \WP_Error(
+						$live_tops->get_error_code(),
+						sprintf( 'Live could not list its plugins (%s). No earlier sync is recorded on this sandbox, so without that list the sync cannot tell which of the sandbox\'s own plugins to keep active. Run the sync again.', $live_tops->get_error_message() )
+					)
+					: $live_tops;
 			}
 			$checkpoint = self::checkpoint( $job );
 			if ( is_wp_error( $checkpoint ) ) {

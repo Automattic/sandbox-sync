@@ -1060,7 +1060,20 @@ ss_assert( false !== strpos( implode( "\n", array_column( $carry_blind['log'], 1
 delete_option( Sync_Runner::OPT_SYNCED_PLUGINS );
 $carry_blind_first = ss_kept_test_job( null );
 $plan_carry->invokeArgs( null, array( &$carry_blind_first, new WP_Error( 'http_500', 'HTTP 500 from the source' ), $carry_names ) );
-ss_assert_same( array(), $carry_blind_first['activation_kept'], 'with neither a record nor live\'s layout nothing is carried' );
+ss_assert_same( array(), $carry_blind_first['activation_kept'], 'with neither a record nor live\'s layout nothing could be carried' );
+
+// Which is why the sync does not get that far: with no record, an unusable
+// answer stops the step, since going on would switch a branch build off.
+$carry_must_stop = new ReflectionMethod( Sync_Runner::class, 'activation_carry_must_stop' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$carry_must_stop->setAccessible( true );
+}
+ss_assert_same( true, $carry_must_stop->invoke( null, new WP_Error( 'http_503', 'x' ) ), 'no record: an error status from live stops the sync' );
+ss_assert_same( true, $carry_must_stop->invoke( null, new WP_Error( 'curl', 'x' ) ), 'no record: a request that got no answer stops the sync' );
+update_option( Sync_Runner::OPT_SYNCED_PLUGINS, array( 'akismet', 'newspack-newsletters' ) );
+ss_assert_same( false, $carry_must_stop->invoke( null, new WP_Error( 'http_503', 'x' ) ), 'with a record, an error status from live does not stop the sync: the record decides' );
+ss_assert_same( true, $carry_must_stop->invoke( null, new WP_Error( 'curl', 'x' ) ), 'with a record, a request that got no answer still stops the sync' );
+delete_option( Sync_Runner::OPT_SYNCED_PLUGINS );
 
 // Only an answer that cannot be used is passed over. A request that got no
 // answer leaves the connection in doubt, and stops the step like any other.
