@@ -239,6 +239,9 @@ function loadSourceMeta() {
 		}
 
 		renderUploads( res.data.uploads );
+		keptPreview = res.data.kept || keptPreview;
+		keptPickedPreview = res.data.kept_plugins_picked || keptPickedPreview;
+		firstSyncRemovals = res.data.first_sync_removals || firstSyncRemovals;
 
 		const plugins = res.data.plugins || [];
 		pluginsList.innerHTML = plugins.length ? plugins.map( ( p ) => {
@@ -265,6 +268,32 @@ function loadSourceMeta() {
 	} ).catch( ( err ) => {
 		pluginsList.textContent = 'Could not load from live: ' + err.message;
 	} );
+}
+
+// Plugins and themes only this sandbox has: what the next sync leaves in
+// place, and what it still removes while no earlier sync is recorded.
+// Previewed with the source meta. Until that request answers, nothing is
+// promised as kept, and a first sync is announced without names.
+// The server decides both lists; this script only picks one and words it.
+let keptPreview = { plugins: [], themes: [] };
+let keptPickedPreview = { plugins: [], themes: [] };
+let firstSyncRemovals = config.firstSync || { plugins: [], themes: [] };
+
+function keptSummary( dirs, pluginSelection ) {
+	const names = ( list, dir ) => ( dirs.includes( dir ) && Array.isArray( list[ dir ] ) ? list[ dir ] : [] );
+	return [ 'plugins', 'themes' ].map( ( dir ) => {
+		// A per-plugin selection leaves every sandbox-only plugin out of the
+		// run, so it removes none, first sync or not.
+		const spared = 'plugins' === dir && pluginSelection;
+		const kept = names( spared ? keptPickedPreview : keptPreview, dir );
+		const removed = spared ? [] : names( firstSyncRemovals, dir );
+		// Null: live's directory could not be listed, so whether there are
+		// such entries, and which, is not known.
+		const unnamed = ! spared && dirs.includes( dir ) && null === firstSyncRemovals[ dir ];
+		return ( kept.length ? '• sandbox-only ' + dir + ' kept: ' + kept.join( ', ' ) + '\n' : '' )
+			+ ( removed.length ? '• sandbox-only ' + dir + ' removed (no earlier sync recorded): ' + removed.join( ', ' ) + '\n' : '' )
+			+ ( unnamed ? '• any sandbox-only ' + dir + ' are removed (no earlier sync recorded; live\'s ' + dir + ' could not be listed)\n' : '' );
+	} ).join( '' );
 }
 
 document.querySelectorAll( '.sbs-check-all, .sbs-check-none' ).forEach( ( btn ) =>
@@ -462,6 +491,7 @@ onClick( 'sbs-start', () => {
 		+ ( options.db && options.excluded_tables.length ? '• ' + text.excluded + '\n' : '' )
 		+ ( dirs.length ? '• ' + text[ incremental ? 'files_incremental' : 'files_full' ].replace( '%s', dirs.join( ', ' ) ) + '\n' : '' )
 		+ ( dirs.includes( 'plugins' ) && options.plugins ? '• plugins limited to: ' + options.plugins.length + ' selected\n' : '' )
+		+ keptSummary( dirs, options.plugins )
 		+ ( uploadsSelected && options.uploads_scope ? '• uploads limited to: ' + ( options.uploads_scope.length ? options.uploads_scope.join( ', ' ) : 'nothing' ) + '\n' : '' )
 		+ ( uploadsIgnored ? '• ' + text.uploads_ignored + '\n' : '' )
 		+ ( constants.length ? '• wp-config constants replicated: ' + constants.join( ', ' ) + '\n' : '' )
