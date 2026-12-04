@@ -348,6 +348,13 @@ document.querySelectorAll( '.sbs-check-all, .sbs-check-none' ).forEach( ( btn ) 
 );
 
 document.addEventListener( 'change', ( event ) => {
+	// Plugin files that share a directory are one entry to the sync, so
+	// their boxes move together: the directory is either synced or not.
+	if ( event.target.matches( '.sbs-plugin' ) ) {
+		document.querySelectorAll( '.sbs-plugin' ).forEach( ( box ) => {
+			if ( box.value === event.target.value ) { box.checked = event.target.checked; }
+		} );
+	}
 	if ( event.target.matches( '.sbs-plugin, .sbs-constant, .sbs-safety, .sbs-uploads-month, #sbs-uploads-other' ) ) { updateHints(); }
 } );
 const excludedEl = document.getElementById( 'sbs-opt-excluded' );
