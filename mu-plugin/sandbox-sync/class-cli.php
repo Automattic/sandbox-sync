@@ -179,6 +179,23 @@ class CLI {
 			$options['config_constants'] = array_map( 'trim', explode( ',', $assoc_args['constants'] ) );
 		}
 
+		// The one case in which a sync still removes plugins and themes that
+		// only this sandbox has: no earlier sync is recorded. Said here, ahead
+		// of the prompt, so that a dry run and a --yes run are told as well.
+		// A site that may not sync is refused first, without contacting live
+		// or warning about removals that will not happen. A dry run mutates
+		// nothing, so it carries on, minus the warning.
+		$refusal = Sync_Runner::sync_refusal();
+		if ( is_wp_error( $refusal ) && empty( $assoc_args['dry-run'] ) ) {
+			\WP_CLI::error( $refusal->get_error_message() );
+		}
+		$first_sync_dirs = is_wp_error( $refusal ) ? array() : Sync_Runner::first_sync_dirs( $options );
+		if ( ! empty( $first_sync_dirs ) ) {
+			foreach ( Sync_Runner::first_sync_removal_lines( Client::get_json( 'plugins' ), $first_sync_dirs ) as $line ) {
+				\WP_CLI::warning( $line );
+			}
+		}
+
 		if ( ! empty( $assoc_args['dry-run'] ) ) {
 			$session = Client::begin_transfer_session( $options );
 			if ( is_wp_error( $session ) ) {
