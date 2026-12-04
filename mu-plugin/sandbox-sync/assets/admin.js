@@ -442,6 +442,24 @@ function startPolling() {
 	}, 2000 );
 }
 
+// What a sync does with the excluded tables box: mirrors
+// Start_Confirmation::resolve_excluded(), which start_job() applies.
+function resolveExcluded( lines ) {
+	const local = config.tables || { tables: [], prefix: '' };
+	const prefix = String( local.prefix || '' ).toLowerCase();
+	const resolved = { kept: [], unknown: [], ignored: [] };
+	const add = ( group, value ) => { if ( ! resolved[ group ].includes( value ) ) { resolved[ group ].push( value ); } };
+	lines.join( '\n' ).split( /[\s,]+/ ).filter( Boolean ).forEach( ( entry ) => {
+		let name = entry.toLowerCase();
+		if ( ! /^[a-z0-9_]+$/.test( name ) ) { return add( 'ignored', entry ); }
+		if ( ! local.tables.includes( name ) && prefix && name.startsWith( prefix ) && local.tables.includes( name.slice( prefix.length ) ) ) {
+			name = name.slice( prefix.length );
+		}
+		add( local.tables.includes( name ) ? 'kept' : 'unknown', name );
+	} );
+	return resolved;
+}
+
 onClick( 'sbs-start', () => {
 	const dirs = Array.from( document.querySelectorAll( '.sbs-opt-dir:checked' ) ).map( ( el ) => el.value );
 	const safety = Array.from( document.querySelectorAll( '.sbs-safety:checked' ) ).map( ( el ) => el.value );
@@ -481,6 +499,7 @@ onClick( 'sbs-start', () => {
 	const text = config.confirm;
 	if ( ! text ) { return notice( 'The plugin was just updated and this page is not consistent yet. Wait a moment, reload, and start the sync again.', false ); }
 	const incremental = options.incremental;
+	const excluded = resolveExcluded( options.excluded_tables );
 	// Rescan and adopt are read only when uploads are change-tracked.
 	const uploadsSelected = dirs.includes( 'uploads' );
 	const uploadsIgnored = uploadsSelected && ( options.uploads_full_audit || options.uploads_adopt ) && ! ( incremental && options.uploads_fast );
@@ -488,7 +507,7 @@ onClick( 'sbs-start', () => {
 	const safetyOff = Array.from( document.querySelectorAll( '.sbs-safety' ) ).filter( ( el ) => el.defaultChecked && ! el.checked ).map( ( el ) => el.value );
 	const summary = text.intro + '\n\n'
 		+ ( options.db ? '• ' + text[ incremental ? 'db_incremental' : 'db_full' ] + '\n' : '' )
-		+ ( options.db && options.excluded_tables.length ? '• ' + text.excluded + '\n' : '' )
+		+ ( options.db ? [ [ 'kept', 'excluded' ], [ 'unknown', 'excluded_unknown' ], [ 'ignored', 'excluded_ignored' ] ].map( ( [ group, key ] ) => ( excluded[ group ].length && text[ key ] ? '• ' + text[ key ].replace( '%s', excluded[ group ].join( ', ' ) ) + '\n' : '' ) ).join( '' ) : '' )
 		+ ( dirs.length ? '• ' + text[ incremental ? 'files_incremental' : 'files_full' ].replace( '%s', dirs.join( ', ' ) ) + '\n' : '' )
 		+ ( dirs.includes( 'plugins' ) && options.plugins ? '• plugins limited to: ' + options.plugins.length + ' selected\n' : '' )
 		+ keptSummary( dirs, options.plugins )

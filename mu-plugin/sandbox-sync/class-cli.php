@@ -222,6 +222,19 @@ class CLI {
 			\WP_CLI::error( 'Nothing selected: enable the database and/or at least one directory.' );
 		}
 
+		// A --yes run reads no confirmation, so entries that exclude nothing
+		// here are said either way.
+		if ( ! empty( $options['db'] ) && ! empty( $assoc_args['yes'] ) ) {
+			$confirm      = Start_Confirmation::strings();
+			$local_tables = Start_Confirmation::local_tables();
+			$excluded     = Start_Confirmation::resolve_excluded( $options['excluded_tables'], $local_tables['tables'], $local_tables['prefix'] );
+			foreach ( array( 'unknown', 'ignored' ) as $group ) {
+				if ( ! empty( $excluded[ $group ] ) ) {
+					\WP_CLI::warning( ucfirst( sprintf( $confirm[ 'excluded_' . $group ], implode( ', ', $excluded[ $group ] ) ) ) . '.' );
+				}
+			}
+		}
+
 		if ( empty( $assoc_args['yes'] ) ) {
 			$confirm = Start_Confirmation::strings();
 			\WP_CLI::log( $confirm['intro'] );

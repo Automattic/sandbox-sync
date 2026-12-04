@@ -32,7 +32,9 @@ class Start_Confirmation {
 			// A first sync has no recorded checksums and replaces everything.
 			'db_incremental'    => 'database: tables changed on either site are replaced (all of them the first time); the rest are skipped',
 			'db_full'           => 'database: every table is replaced',
-			'excluded'          => 'excluded tables are kept',
+			'excluded'          => 'excluded tables are kept: %s',
+			'excluded_unknown'  => 'excluded, but not tables on this sandbox (check the spelling): %s',
+			'excluded_ignored'  => 'not table names, ignored: %s',
 			'files_incremental' => '%s: files that differ from live are replaced, files not on live are removed',
 			'files_full'        => '%s: every file is downloaded again, files not on live are removed',
 			'uploads_ignored'   => 'uploads: rescan and adopt have no effect on this run',
@@ -46,10 +48,11 @@ class Start_Confirmation {
 	 * The lines that depend on the mode and on what is selected, in display
 	 * order: database, files.
 	 *
-	 * @param array $options Sync options: db, dirs, incremental, excluded_tables, uploads_fast, uploads_full_audit, uploads_adopt.
+	 * @param array      $options Sync options: db, dirs, incremental, excluded_tables, uploads_fast, uploads_full_audit, uploads_adopt.
+	 * @param array|null $local   This sandbox's tables, as local_tables() returns them. Null reads them now.
 	 * @return string[]
 	 */
-	public static function mode_lines( $options ) {
+	public static function mode_lines( $options, $local = null ) {
 		$strings     = self::strings();
 		$incremental = ! empty( $options['incremental'] );
 		$dirs        = isset( $options['dirs'] ) ? array_values( (array) $options['dirs'] ) : array();
@@ -57,8 +60,12 @@ class Start_Confirmation {
 
 		if ( ! empty( $options['db'] ) ) {
 			$lines[] = $strings[ $incremental ? 'db_incremental' : 'db_full' ];
-			if ( ! empty( $options['excluded_tables'] ) ) {
-				$lines[] = $strings['excluded'];
+			$local    = is_array( $local ) ? $local : self::local_tables();
+			$excluded = self::resolve_excluded( isset( $options['excluded_tables'] ) ? $options['excluded_tables'] : array(), $local['tables'], $local['prefix'] );
+			foreach ( array( 'kept', 'unknown', 'ignored' ) as $group ) {
+				if ( ! empty( $excluded[ $group ] ) ) {
+					$lines[] = sprintf( $strings[ 'kept' === $group ? 'excluded' : 'excluded_' . $group ], implode( ', ', $excluded[ $group ] ) );
+				}
 			}
 		}
 
@@ -77,6 +84,73 @@ class Start_Confirmation {
 		}
 
 		return $lines;
+	}
+
+	/**
+	 * Sorts what was typed as excluded tables into what a sync does with it.
+	 * start_job() excludes 'kept' and 'unknown' and drops 'ignored'; the
+	 * confirmation says which is which. The admin script mirrors this in
+	 * resolveExcluded().
+	 *
+	 * An entry is a table name without the prefix. Several may share a line,
+	 * separated by commas or spaces. One typed with the prefix is taken as
+	 * the table it names, unless a table really has that name after the
+	 * prefix.
+	 *
+	 * @param mixed    $raw    Entries as typed: a list of lines or names.
+	 * @param string[] $tables This sandbox's table names without the prefix, lower-case.
+	 * @param string   $prefix This sandbox's table prefix.
+	 * @return array{kept:string[],unknown:string[],ignored:string[]} kept: tables on this sandbox. unknown:
+	 *               valid names that are not, so only live can have them. ignored: not table names.
+	 */
+	public static function resolve_excluded( $raw, $tables, $prefix ) {
+		$resolved = array(
+			'kept'    => array(),
+			'unknown' => array(),
+			'ignored' => array(),
+		);
+		$prefix   = strtolower( (string) $prefix );
+		foreach ( is_array( $raw ) ? $raw : array() as $line ) {
+			foreach ( preg_split( '/[\s,]+/', is_scalar( $line ) ? (string) $line : '', -1, PREG_SPLIT_NO_EMPTY ) as $entry ) {
+				$name = strtolower( $entry );
+				if ( ! preg_match( '/^[a-z0-9_]+$/', $name ) ) {
+					$resolved['ignored'][] = $entry;
+					continue;
+				}
+				if ( ! in_array( $name, $tables, true ) && '' !== $prefix && 0 === strpos( $name, $prefix ) && in_array( substr( $name, strlen( $prefix ) ), $tables, true ) ) {
+					$name = substr( $name, strlen( $prefix ) );
+				}
+				$resolved[ in_array( $name, $tables, true ) ? 'kept' : 'unknown' ][] = $name;
+			}
+		}
+		return array_map(
+			static function ( $names ) {
+				return array_values( array_unique( $names ) );
+			},
+			$resolved
+		);
+	}
+
+	/**
+	 * This sandbox's tables, for resolve_excluded(): names without the
+	 * prefix, the way an excluded table is written and matched.
+	 *
+	 * @return array{tables:string[],prefix:string}
+	 */
+	public static function local_tables() {
+		global $wpdb;
+		$prefix = isset( $wpdb->prefix ) ? (string) $wpdb->prefix : '';
+		$tables = array();
+		if ( is_object( $wpdb ) && method_exists( $wpdb, 'get_col' ) ) {
+			foreach ( (array) $wpdb->get_col( 'SHOW TABLES' ) as $table ) {
+				$table    = (string) $table;
+				$tables[] = strtolower( '' !== $prefix && 0 === strpos( $table, $prefix ) ? substr( $table, strlen( $prefix ) ) : $table );
+			}
+		}
+		return array(
+			'tables' => $tables,
+			'prefix' => $prefix,
+		);
 	}
 
 	/**

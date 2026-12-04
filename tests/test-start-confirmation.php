@@ -64,14 +64,48 @@ ss_assert_same(
 
 ss_test_section( 'Start confirmation: lines that only show when they apply' );
 
+$confirm_local = array(
+	'tables' => array( 'actionscheduler_logs', 'comments', 'posts' ),
+	'prefix' => 'wp_',
+);
+
 ss_assert_same(
 	array(
 		$confirm_strings['db_incremental'] ?? null,
-		$confirm_strings['excluded'] ?? null,
+		str_replace( '%s', 'actionscheduler_logs', $confirm_strings['excluded'] ?? '' ),
 		str_replace( '%s', $confirm_all_dirs, $confirm_strings['files_incremental'] ?? '' ),
 	),
-	Start_Confirmation::mode_lines( array_merge( $confirm_options, array( 'excluded_tables' => array( 'actionscheduler_logs' ) ) ) ),
-	'excluded tables add one line right after the database line'
+	Start_Confirmation::mode_lines( array_merge( $confirm_options, array( 'excluded_tables' => array( 'actionscheduler_logs' ) ) ), $confirm_local ),
+	'excluded tables add one line right after the database line, naming them'
+);
+ss_assert_same(
+	array(
+		$confirm_strings['db_incremental'] ?? null,
+		str_replace( '%s', 'comments, posts', $confirm_strings['excluded'] ?? '' ),
+		str_replace( '%s', 'comentts', $confirm_strings['excluded_unknown'] ?? '' ),
+		str_replace( '%s', 'wp-options', $confirm_strings['excluded_ignored'] ?? '' ),
+		str_replace( '%s', $confirm_all_dirs, $confirm_strings['files_incremental'] ?? '' ),
+	),
+	Start_Confirmation::mode_lines( array_merge( $confirm_options, array( 'excluded_tables' => array( 'wp_comments, Posts', 'comentts', 'wp-options', 'comments' ) ) ), $confirm_local ),
+	'the confirmation says which entries are tables here, which are not, and which are no table names'
+);
+ss_assert_same(
+	array(
+		'kept'    => array( 'comments', 'wp_stats' ),
+		'unknown' => array( 'wp_missing' ),
+		'ignored' => array(),
+	),
+	Start_Confirmation::resolve_excluded( array( 'wp_comments', 'wp_stats', 'wp_missing' ), array( 'comments', 'stats', 'wp_stats' ), 'wp_' ),
+	'a name typed with the prefix is the table it names, unless a table has that very name after the prefix'
+);
+ss_assert_same(
+	array(
+		'kept'    => array(),
+		'unknown' => array(),
+		'ignored' => array(),
+	),
+	Start_Confirmation::resolve_excluded( 'comments', array( 'comments' ), 'wp_' ),
+	'anything but a list of entries excludes nothing'
 );
 ss_assert_same(
 	array( str_replace( '%s', $confirm_all_dirs, $confirm_strings['files_incremental'] ?? '' ) ),
@@ -205,10 +239,10 @@ ss_assert( count( $confirm_strings ) > 0, 'the sentence table is not empty' );
 foreach ( $confirm_strings as $confirm_key => $confirm_text ) {
 	ss_assert( is_string( $confirm_text ) && '' !== $confirm_text, "the {$confirm_key} sentence is a non-empty string" );
 	ss_assert( 1 !== preg_match( '/\b[A-Z]{2,}\b/', (string) $confirm_text ), "the {$confirm_key} sentence has no all-caps word" );
-	// The admin script fills one list into each of these three sentences and
+	// The admin script fills one list into each of these sentences and
 	// nothing anywhere else.
 	ss_assert_same(
-		in_array( $confirm_key, array( 'files_incremental', 'files_full', 'safety_off' ), true ) ? 1 : 0,
+		in_array( $confirm_key, array( 'files_incremental', 'files_full', 'safety_off', 'excluded', 'excluded_unknown', 'excluded_ignored' ), true ) ? 1 : 0,
 		substr_count( (string) $confirm_text, '%' ),
 		"the {$confirm_key} sentence has exactly the placeholders the admin script fills"
 	);
