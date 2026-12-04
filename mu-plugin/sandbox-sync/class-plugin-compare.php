@@ -137,7 +137,8 @@ class Plugin_Compare {
 	 * Adds this sandbox's state to the plugin rows the live site returned.
 	 *
 	 * The result is still live's list, in live's order: a plugin that exists
-	 * only on the sandbox adds no row. Each row gains:
+	 * only on the sandbox adds no row, and the backup link of a branch build
+	 * on live is left out. Each row gains:
 	 *  - sandbox_version  string, or null when the sandbox does not have it
 	 *  - differs          both sides have it and the versions are not equal
 	 *  - sandbox_symlink  its top-level entry is a symlink here, so the sync
@@ -154,6 +155,20 @@ class Plugin_Compare {
 	public static function annotate( array $live, array $local, array $links ) {
 		$live_per_top  = array();
 		$local_per_top = array();
+		// Live's get_plugins() follows a backup link too, and would show a
+		// branch build there as two plugins. Live reports which entries are
+		// symlinks, so the same rule as local_plugins() applies to its rows.
+		$live_links = array();
+		foreach ( $live as $row ) {
+			if ( self::is_plugin_row( $row ) && ! empty( $row['symlink'] ) ) {
+				$live_links[ $row['top'] ] = array( 'symlink' => true );
+			}
+		}
+		foreach ( $live as $index => $row ) {
+			if ( self::is_plugin_row( $row ) && self::is_backup_link( $row['top'], $live_links ) ) {
+				unset( $live[ $index ] );
+			}
+		}
 		foreach ( $live as $row ) {
 			if ( self::is_plugin_row( $row ) ) {
 				$live_per_top[ $row['top'] ] = isset( $live_per_top[ $row['top'] ] ) ? $live_per_top[ $row['top'] ] + 1 : 1;

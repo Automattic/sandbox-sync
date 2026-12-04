@@ -293,6 +293,24 @@ ss_assert_same(
 	'no rows, no counts'
 );
 
+// A branch build on live: its get_plugins() lists the release a second time
+// through the backup link. That copy is no row here, wherever it sorts.
+$pc_live_branch = Plugin_Compare::annotate(
+	array(
+		ss_pc_live_row( 'demo-build--symlink/demo-build.php', '1.0', true ),
+		ss_pc_live_row( 'demo-build/demo-build.php', '2.0-branch' ),
+		ss_pc_live_row( 'odd--symlink/odd.php', '1.0' ),
+	),
+	array( 'demo-build/demo-build.php' => ss_pc_local_row( 'demo-build/demo-build.php', '1.0' ) ),
+	array()
+);
+ss_assert_same(
+	array( 'demo-build/demo-build.php', 'odd--symlink/odd.php' ),
+	array_column( $pc_live_branch, 'file' ),
+	'the backup link of a branch build on live is left out; a real directory with that suffix stays'
+);
+ss_assert_same( '1.0', $pc_live_branch[0]['sandbox_version'] ?? null, 'the branch build still matches the sandbox copy, as the only plugin in its directory' );
+
 // The counts follow the picker's rows, one per plugin file: two plugins that
 // share a directory are two rows, and both change when it is synced.
 $pc_shared = Plugin_Compare::annotate(
