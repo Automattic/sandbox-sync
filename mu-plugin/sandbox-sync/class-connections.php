@@ -446,6 +446,126 @@ class Connections {
 		return self::KEPT === $outcome || self::KEPT_OFF === $outcome;
 	}
 
+	// -- Values ---------------------------------------------------------------------
+
+	const APPLE_NEWS_API_FIELDS = array( 'api_key', 'api_secret', 'api_channel', 'api_config_file', 'api_config_file_input' );
+
+	/**
+	 * What an erased option becomes. The erase is complete on purpose: once a
+	 * connection has been erased, anything found in its options was entered
+	 * on the sandbox, and that is what lets a later sync keep it.
+	 *
+	 * @param string $key   Connection key.
+	 * @param string $name  Option name, one of the connection's.
+	 * @param mixed  $value Its current value.
+	 * @return mixed Null to delete the option, else the value to store.
+	 */
+	public static function erased_value( $key, $name, $value ) {
+		if ( 'jetpack' === $key || 'manager' === $key ) {
+			return null;
+		}
+		if ( 'apple-news' === $key && 'apple_news_settings' === $name && is_array( $value ) ) {
+			foreach ( self::APPLE_NEWS_API_FIELDS as $field ) {
+				if ( array_key_exists( $field, $value ) ) {
+					$value[ $field ] = '';
+				}
+			}
+			return $value;
+		}
+		if ( 'stripe' === $key && 'woocommerce_stripe_settings' === $name && is_array( $value ) ) {
+			$value             = self::without_stripe_credentials( $value, true );
+			$value['testmode'] = 'yes';
+			if ( array_key_exists( 'enabled', $value ) ) {
+				$value['enabled'] = '';
+			}
+			return $value;
+		}
+		if ( 'esp' === $key ) {
+			if ( in_array( $name, Safety::NEWSLETTER_OPTIONS_TO_DELETE, true ) ) {
+				return null;
+			}
+			if ( 'newspack_newsletters_service_provider' === $name ) {
+				return 'manual';
+			}
+		}
+		return is_array( $value ) ? array() : '';
+	}
+
+	/**
+	 * What a kept option becomes. Only Stripe kept in test mode changes: its
+	 * live-mode credentials are emptied, so that switching test mode off on
+	 * the sandbox afterwards cannot reach a real account. Kept outside test
+	 * mode, nothing is touched: those settings are switched off, not used.
+	 *
+	 * @param string $key     Connection key.
+	 * @param string $outcome The connection's outcome.
+	 * @param string $name    Option name.
+	 * @param mixed  $value   Its value on the sandbox.
+	 * @return mixed The value to keep.
+	 */
+	public static function kept_value( $key, $outcome, $name, $value ) {
+		if ( 'stripe' === $key && self::KEPT === $outcome && 'woocommerce_stripe_settings' === $name && is_array( $value ) ) {
+			return self::without_stripe_credentials( $value, false );
+		}
+		return $value;
+	}
+
+	/**
+	 * Stripe gateway settings without their credentials. A credential is
+	 * recognised by its name, so one a later plugin release adds is covered.
+	 *
+	 * @param array $settings  woocommerce_stripe_settings.
+	 * @param bool  $test_mode Empty the test-mode credentials as well.
+	 * @return array
+	 */
+	private static function without_stripe_credentials( $settings, $test_mode ) {
+		foreach ( $settings as $field => $value ) {
+			$field = (string) $field;
+			if ( ! $test_mode && 0 === strpos( $field, 'test_' ) ) {
+				continue;
+			}
+			if ( 1 === preg_match( '/(_key|_secret|_token)$/', $field ) ) {
+				$settings[ $field ] = '';
+			} elseif ( 'webhook_data' === $field || 'test_webhook_data' === $field ) {
+				$settings[ $field ] = array();
+			}
+		}
+		return $settings;
+	}
+
+	/**
+	 * A kept Jetpack connection without the user tokens that no longer belong
+	 * to the same person. Tokens are bound to user IDs, and the users table
+	 * comes from live: an ID that is someone else after the swap would hand
+	 * that person another user's WordPress.com token. The site connection
+	 * itself does not depend on any user and is kept.
+	 *
+	 * @param mixed $options         jetpack_options.
+	 * @param mixed $private_options jetpack_private_options.
+	 * @param int[] $same_person_ids User IDs with the same login before and after the swap.
+	 * @return array{options:mixed,private:mixed,dropped:int}
+	 */
+	public static function filter_jetpack_tokens( $options, $private_options, $same_person_ids ) {
+		$dropped = 0;
+		$same    = array_map( 'intval', (array) $same_person_ids );
+		if ( is_array( $private_options ) && isset( $private_options['user_tokens'] ) && is_array( $private_options['user_tokens'] ) ) {
+			foreach ( array_keys( $private_options['user_tokens'] ) as $user_id ) {
+				if ( ! in_array( (int) $user_id, $same, true ) ) {
+					unset( $private_options['user_tokens'][ $user_id ] );
+					++$dropped;
+				}
+			}
+		}
+		if ( is_array( $options ) && isset( $options['master_user'] ) && ! in_array( (int) $options['master_user'], $same, true ) ) {
+			unset( $options['master_user'] );
+		}
+		return array(
+			'options' => $options,
+			'private' => $private_options,
+			'dropped' => $dropped,
+		);
+	}
+
 	/**
 	 * A stored value as comparable text: scalars trimmed, anything else empty.
 	 *

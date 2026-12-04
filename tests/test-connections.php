@@ -290,3 +290,117 @@ ss_test_reset_options();
 foreach ( Connections::keys() as $connection_key ) {
 	ss_assert( array() !== Connections::identity_names( $connection_key ), "the {$connection_key} connection names the options its outcome is decided from" );
 }
+
+ss_test_section( 'Connections: erased and kept values' );
+
+ss_assert_same( null, Connections::erased_value( 'jetpack', 'jetpack_private_options', array( 'blog_token' => 'a.b' ) ), 'an erased Jetpack option is deleted' );
+ss_assert_same( null, Connections::erased_value( 'jetpack', 'jetpack_secrets', array( 'x' => 'y' ) ), 'Jetpack\'s registration secrets are deleted too' );
+ss_assert_same( null, Connections::erased_value( 'manager', 'newspack_manager_api_key', 'key' ), 'an erased hub key is deleted' );
+
+$apple_erased = Connections::erased_value(
+	'apple-news',
+	'apple_news_settings',
+	array(
+		'api_key'               => 'k',
+		'api_secret'            => 's',
+		'api_channel'           => 'c',
+		'api_config_file'       => 'file',
+		'api_config_file_input' => 'pasted',
+		'api_autosync'          => 'yes',
+		'body_font'             => 'Georgia',
+	)
+);
+ss_assert_same(
+	array(
+		'api_key'               => '',
+		'api_secret'            => '',
+		'api_channel'           => '',
+		'api_config_file'       => '',
+		'api_config_file_input' => '',
+		'api_autosync'          => 'yes',
+		'body_font'             => 'Georgia',
+	),
+	$apple_erased,
+	'erased Apple News settings lose the channel, key, secret and configuration file, and keep the rest'
+);
+ss_assert_same( '', Connections::erased_value( 'apple-news', 'apple_news_settings', 'not-an-array' ), 'Apple News settings that are no array are emptied' );
+
+$stripe_full   = array(
+	'enabled'              => 'yes',
+	'testmode'             => 'no',
+	'title'                => 'Card',
+	'publishable_key'      => 'pk_live_1',
+	'secret_key'           => 'sk_live_1',
+	'webhook_secret'       => 'whsec_live',
+	'refresh_token'        => 'rt_live',
+	'webhook_data'         => array(
+		'id'     => 'we_1',
+		'secret' => 'whsec_live',
+	),
+	'test_publishable_key' => 'pk_test_1',
+	'test_secret_key'      => 'sk_test_1',
+	'test_webhook_secret'  => 'whsec_test',
+	'test_refresh_token'   => 'rt_test',
+	'test_webhook_data'    => array(
+		'id'     => 'we_2',
+		'secret' => 'whsec_test',
+	),
+	'future_api_key'       => 'unknown-to-this-release',
+);
+$stripe_erased = Connections::erased_value( 'stripe', 'woocommerce_stripe_settings', $stripe_full );
+ss_assert_same( 'yes', $stripe_erased['testmode'] ?? null, 'erased Stripe settings are forced into test mode' );
+ss_assert_same( '', $stripe_erased['enabled'] ?? null, 'the erased gateway is disabled' );
+ss_assert_same( 'Card', $stripe_erased['title'] ?? null, 'settings that are no credentials stay' );
+ss_assert_same( array(), $stripe_erased['webhook_data'] ?? null, 'stored webhook data is emptied' );
+ss_assert_same( array(), $stripe_erased['test_webhook_data'] ?? null, 'test-mode webhook data too' );
+$stripe_left = array();
+foreach ( (array) $stripe_erased as $stripe_field => $stripe_value ) {
+	if ( 1 === preg_match( '/(_key|_secret|_token)$/', $stripe_field ) && '' !== $stripe_value ) {
+		$stripe_left[] = $stripe_field;
+	}
+}
+ss_assert_same( array(), $stripe_left, 'no key, secret or token survives an erase, in either mode, including ones this release does not know' );
+ss_assert_same( array(), Connections::erased_value( 'stripe', 'woocommerce_stripe_api_settings', array( 'secret_key' => 'x' ) ), 'the legacy Stripe options are emptied whole' );
+ss_assert_same( '', Connections::erased_value( 'stripe', 'woocommerce_stripe_settings', 'a-string' ), 'Stripe settings that are no array are emptied' );
+
+ss_assert_same( null, Connections::erased_value( 'esp', 'newspack_mailchimp_api_key', 'key-us1' ), 'ESP keys the newsletter rule deleted are still deleted' );
+ss_assert_same( 'manual', Connections::erased_value( 'esp', 'newspack_newsletters_service_provider', 'mailchimp' ), 'the erased provider becomes manual' );
+ss_assert_same( '', Connections::erased_value( 'esp', 'newspack_integration_settings_beehiiv_api_key', 'key' ), 'other ESP options are emptied' );
+ss_assert_same( array(), Connections::erased_value( 'esp', 'newspack_newsletters_lists', array( 'a' ) ), 'ESP options that are arrays become empty arrays' );
+
+$stripe_kept = Connections::kept_value( 'stripe', 'kept', 'woocommerce_stripe_settings', $stripe_full );
+ss_assert_same( 'sk_test_1', $stripe_kept['test_secret_key'] ?? null, 'a kept Stripe connection keeps its test keys' );
+ss_assert_same( 'rt_test', $stripe_kept['test_refresh_token'] ?? null, 'and its test refresh token' );
+ss_assert_same( array( '', '', '', '' ), array( $stripe_kept['publishable_key'], $stripe_kept['secret_key'], $stripe_kept['webhook_secret'], $stripe_kept['refresh_token'] ), 'its live-mode keys are emptied: switching test mode off must not reach a real account' );
+ss_assert_same( array(), $stripe_kept['webhook_data'] ?? null, 'live-mode webhook data is emptied' );
+ss_assert_same( $stripe_full['test_webhook_data'], $stripe_kept['test_webhook_data'] ?? null, 'test-mode webhook data is kept' );
+ss_assert_same( 'no', $stripe_kept['testmode'] ?? null, 'keeping does not change the mode' );
+ss_assert_same( $stripe_full, Connections::kept_value( 'stripe', 'kept_off', 'woocommerce_stripe_settings', $stripe_full ), 'Stripe kept outside test mode is left exactly as it is' );
+ss_assert_same( array( 'api_key' => 'k' ), Connections::kept_value( 'apple-news', 'kept', 'apple_news_settings', array( 'api_key' => 'k' ) ), 'other kept connections are left exactly as they are' );
+ss_assert_same( 'a-string', Connections::kept_value( 'stripe', 'kept', 'woocommerce_stripe_settings', 'a-string' ), 'kept Stripe settings that are no array are left alone' );
+
+$jetpack_filtered = Connections::filter_jetpack_tokens(
+	array(
+		'id'          => 222,
+		'master_user' => 7,
+	),
+	array(
+		'blog_token'  => 'site.token',
+		'user_tokens' => array(
+			7  => 'a.b.7',
+			12 => 'c.d.12',
+		),
+	),
+	array( 12 )
+);
+ss_assert_same( array( 12 => 'c.d.12' ), $jetpack_filtered['private']['user_tokens'] ?? null, 'a user token survives only when its ID is still the same person' );
+ss_assert_same( 'site.token', $jetpack_filtered['private']['blog_token'] ?? null, 'the site token is kept either way' );
+ss_assert( ! array_key_exists( 'master_user', $jetpack_filtered['options'] ), 'a connection owner whose token was dropped is no longer the owner' );
+ss_assert_same( 222, $jetpack_filtered['options']['id'] ?? null, 'the site ID is kept' );
+ss_assert_same( 1, $jetpack_filtered['dropped'], 'the dropped tokens are counted' );
+
+$jetpack_untouched = Connections::filter_jetpack_tokens( array( 'master_user' => '7' ), array( 'user_tokens' => array( 7 => 'a.b.7' ) ), array( 7 ) );
+ss_assert_same( '7', $jetpack_untouched['options']['master_user'] ?? null, 'an owner who is still the same person stays the owner' );
+ss_assert_same( 0, $jetpack_untouched['dropped'], 'nothing is dropped when everyone is the same person' );
+$jetpack_odd = Connections::filter_jetpack_tokens( false, 'not-an-array', array( 1 ) );
+ss_assert_same( array( false, 'not-an-array', 0 ), array( $jetpack_odd['options'], $jetpack_odd['private'], $jetpack_odd['dropped'] ), 'Jetpack options that are no arrays are returned as they came' );
