@@ -223,6 +223,11 @@ sort( $scanned );
 ss_assert_same( array( 'linked-target/inside.txt', 'sub/deep/leaf.txt', 'sub/mid.txt', 'top.txt' ), $scanned, 'scan lists files, skips symlinks and symlinked dirs' );
 ss_assert_same( 13, Files::tree_bytes( $root ), 'tree byte preflight totals regular files without following symlinks' );
 ss_assert_same( array( 'link.txt', 'linkdir' ), Files::symlink_paths( $root ), 'symlink paths are collected for protection' );
+symlink( $root . '/top.txt', $root . '/sub/deep/nested-link.txt' );
+ss_assert_same( array( 'link.txt', 'linkdir', 'sub/deep/nested-link.txt' ), Files::symlink_paths( $root ), 'nested symlink paths are collected too' );
+ss_assert_same( array( 'linkdir' ), Files::symlink_paths( $root, array( 'linkdir', 'top.txt' ) ), 'limited to some top-level entries, links elsewhere are not searched for' );
+ss_assert_same( array( 'sub/deep/nested-link.txt' ), Files::symlink_paths( $root, array( 'sub' ) ), 'a link nested in a listed entry is still found' );
+unlink( $root . '/sub/deep/nested-link.txt' );
 ss_assert_same(
 	array( 'safe/file.php' ),
 	array_column(
@@ -564,3 +569,165 @@ ss_assert_same( null, $discard_guard->invoke( null, $guard_root . '/missing-stag
 @unlink( $guard_root . '/outside-index.php' );
 @rmdir( $guard_stage );
 @rmdir( $guard_root );
+
+ss_test_section( 'Files: top-level layout of a code directory' );
+
+$tops_root = sys_get_temp_dir() . '/ss-tops-' . bin2hex( random_bytes( 4 ) );
+mkdir( $tops_root . '/plugins/beta', 0755, true );
+mkdir( $tops_root . '/plugins/alpha', 0755, true );
+mkdir( $tops_root . '/plugins/123', 0755, true );
+mkdir( $tops_root . '/elsewhere', 0755, true );
+file_put_contents( $tops_root . '/plugins/hello.php', '<?php' );
+file_put_contents( $tops_root . '/plugins/.DS_Store', 'x' );
+symlink( $tops_root . '/elsewhere', $tops_root . '/plugins/linked' );
+symlink( $tops_root . '/plugins/hello.php', $tops_root . '/plugins/linked-file.php' );
+symlink( $tops_root . '/plugins', $tops_root . '/plugins-link' );
+
+ss_assert_same(
+	array(
+		'dirs'  => array( '123', 'alpha', 'beta' ),
+		'files' => array( '.DS_Store', 'hello.php' ),
+		'links' => array( 'linked', 'linked-file.php' ),
+	),
+	Files::top_level_listing( $tops_root . '/plugins' ),
+	'listing separates real directories, regular files and symlinks, each sorted by name'
+);
+$empty_listing = array(
+	'dirs'  => array(),
+	'files' => array(),
+	'links' => array(),
+);
+ss_assert_same( $empty_listing, Files::top_level_listing( $tops_root . '/missing' ), 'a missing directory lists nothing' );
+ss_assert_same( $empty_listing, Files::top_level_listing( $tops_root . '/plugins-link' ), 'a symlinked base directory is never followed' );
+ss_test_rmrf( $tops_root );
+
+ss_assert_same(
+	array( '123', 'akismet', 'classic-widgets', 'hello.php', 'stop-emails' ),
+	Files::top_level_names(
+		new ArrayIterator(
+			array_merge(
+				$plugin_files,
+				array(
+					array( 's' => 1 ),
+					array(
+						'p' => '123/x.php',
+						's' => 1,
+						'm' => 1,
+					),
+					array(
+						'p' => 'akismet/late.php',
+						's' => 1,
+						'm' => 1,
+					),
+				)
+			)
+		)
+	),
+	'manifest tops are unique and sorted, numeric names stay strings, entries without a path are skipped'
+);
+
+ss_test_section( 'Files: walking only some top-level entries' );
+
+$only_root = sys_get_temp_dir() . '/ss-walk-only-' . bin2hex( random_bytes( 4 ) );
+mkdir( $only_root . '/akismet/inc', 0755, true );
+mkdir( $only_root . '/dev-tool', 0755, true );
+file_put_contents( $only_root . '/akismet/akismet.php', '<?php' );
+file_put_contents( $only_root . '/akismet/inc/dev-tool', 'nested name, not a top-level entry' );
+file_put_contents( $only_root . '/dev-tool/dev-tool.php', '<?php' );
+file_put_contents( $only_root . '/hello.php', '<?php' );
+
+ss_assert_same(
+	array( 'akismet/akismet.php', 'akismet/inc/dev-tool', 'dev-tool/dev-tool.php', 'hello.php' ),
+	array_column( iterator_to_array( Files::walk( $only_root ), false ), 'p' ),
+	'without a restriction every file is walked'
+);
+ss_assert_same(
+	array( 'akismet/akismet.php', 'akismet/inc/dev-tool', 'hello.php' ),
+	array_column( iterator_to_array( Files::walk( $only_root, false, '', array( 'akismet', 'hello.php', 'missing' ) ), false ), 'p' ),
+	'a restriction applies to top-level entries only; a nested entry of the same name is still walked'
+);
+ss_assert_same(
+	array(),
+	array_column( iterator_to_array( Files::walk( $only_root, false, '', array() ), false ), 'p' ),
+	'an empty restriction walks nothing'
+);
+ss_test_rmrf( $only_root );
+
+ss_test_section( 'Files: a swap the worker did not finish is put back' );
+
+$recover = new ReflectionMethod( Sync_Runner::class, 'recover_interrupted_swap' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$recover->setAccessible( true );
+}
+$cut_tree = static function ( $paths ) {
+	foreach ( $paths as $path => $contents ) {
+		if ( ! is_dir( dirname( $path ) ) ) {
+			mkdir( dirname( $path ), 0755, true );
+		}
+		file_put_contents( $path, $contents );
+	}
+};
+
+// Cut off while the staged entries were moving in: "a" has arrived, "b" and
+// the new "c" are still staged, and both originals sit in the rollback copy.
+$cut_root  = sys_get_temp_dir() . '/ss-cut-test-' . bin2hex( random_bytes( 4 ) );
+$cut_state = array(
+	'target'       => $cut_root . '/plugins',
+	'stage'        => $cut_root . '/stage',
+	'backup'       => $cut_root . '/backup',
+	'left'         => array( 'kept' ),
+	'promoted'     => array( 'a', 'b', 'c' ),
+	'swap_started' => true,
+);
+$cut_tree(
+	array(
+		$cut_root . '/plugins/a/a.php'       => 'new-a',
+		$cut_root . '/plugins/kept/kept.php' => 'kept',
+		$cut_root . '/stage/b/b.php'         => 'new-b',
+		$cut_root . '/stage/c/c.php'         => 'new-c',
+		$cut_root . '/backup/a/a.php'        => 'old-a',
+		$cut_root . '/backup/b/b.php'        => 'old-b',
+	)
+);
+ss_assert_same( true, $recover->invokeArgs( null, array( $cut_state ) ), 'a swap cut off while entries moved in is put back' );
+ss_assert_same( 'old-a', file_get_contents( $cut_root . '/plugins/a/a.php' ), 'the entry already brought in gives way to the original' );
+ss_assert_same( 'old-b', file_get_contents( $cut_root . '/plugins/b/b.php' ), 'an original not yet replaced returns from the rollback copy' );
+ss_assert_same( 'kept', file_get_contents( $cut_root . '/plugins/kept/kept.php' ), 'an entry the swap left in place is untouched' );
+ss_assert( ! file_exists( $cut_root . '/plugins/c' ), 'nothing new from live is left behind' );
+ss_assert( ! is_dir( $cut_root . '/backup' ), 'the rollback copy is removed once everything is back' );
+
+// The same state reached through a rollback, for a job that never resumed.
+$cut_root2 = sys_get_temp_dir() . '/ss-cut-test-' . bin2hex( random_bytes( 4 ) );
+$cut_tree(
+	array(
+		$cut_root2 . '/plugins/b/b.php' => 'old-b',
+		$cut_root2 . '/stage/a/a.php'   => 'new-a',
+		$cut_root2 . '/stage/b/b.php'   => 'new-b',
+		$cut_root2 . '/backup/a/a.php'  => 'old-a',
+	)
+);
+$cut_job = array(
+	'id'           => 'unitcutswap',
+	'working_dirs' => array(
+		'plugins' => array(
+			'target'       => $cut_root2 . '/plugins',
+			'stage'        => $cut_root2 . '/stage',
+			'backup'       => $cut_root2 . '/backup',
+			'left'         => array(),
+			'promoted'     => array( 'a', 'b' ),
+			'swap_started' => true,
+		),
+	),
+);
+$rollback_content->invokeArgs( null, array( &$cut_job ) );
+ss_assert_same( 'old-a', file_get_contents( $cut_root2 . '/plugins/a/a.php' ), 'rollback returns an original that was moved away before the cut' );
+ss_assert_same( 'old-b', file_get_contents( $cut_root2 . '/plugins/b/b.php' ), 'rollback keeps an original that had not been moved away yet' );
+ss_assert( ! is_dir( $cut_root2 . '/stage' ) && ! is_dir( $cut_root2 . '/backup' ), 'rollback clears the stage and the rollback copy' );
+
+foreach ( array( $cut_root, $cut_root2 ) as $cut_dir ) {
+	$cut_items = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $cut_dir, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::CHILD_FIRST );
+	foreach ( $cut_items as $cut_item ) {
+		$cut_item->isDir() ? rmdir( $cut_item->getPathname() ) : unlink( $cut_item->getPathname() );
+	}
+	rmdir( $cut_dir );
+}

@@ -202,16 +202,12 @@ class Plugin_Compare {
 	}
 
 	/**
-	 * Counts for the start confirmation and the job report.
+	 * Counts for the job report.
 	 *
 	 * They count plugins as the picker lists them, one per plugin file, so
 	 * the numbers match the rows marked there. Two plugins that share a
 	 * directory count as two, although the sync replaces or keeps that
 	 * directory as one entry.
-	 *
-	 * The confirmation is built in the browser from the boxes ticked at that
-	 * moment, so admin.js keeps the same count (pluginSummaryLines). Change
-	 * the two together.
 	 *
 	 * @param array[]       $rows      annotate() rows.
 	 * @param string[]|null $selection The job's 'plugins' option: top-level

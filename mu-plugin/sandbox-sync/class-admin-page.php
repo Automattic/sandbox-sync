@@ -133,6 +133,11 @@ class Admin_Page {
 						'channel'   => $compared['channel'],
 						'constants' => $constants['constants'],
 						'uploads'   => $uploads,
+						// Sandbox-only plugins and themes a sync started now would keep,
+						// and those it would still remove while no sync is recorded.
+						'kept'                => Sync_Runner::preview_kept( $plugins ),
+						'kept_plugins_picked' => Sync_Runner::preview_kept( $plugins, true ),
+						'first_sync_removals' => Sync_Runner::preview_first_sync_removals( $plugins ),
 					)
 				);
 				break;
@@ -255,8 +260,14 @@ class Admin_Page {
 		$job         = Job::get();
 		$admin_config = wp_json_encode(
 			array(
+				// What the start confirmation says about a first sync until live
+				// has answered, and if it never does: entries may go, unnamed.
+				'firstSync'  => Sync_Runner::preview_first_sync_removals( null ),
 				'nonce'      => wp_create_nonce( self::NONCE_ACTION ),
 				'initialJob' => Job::public_state( $job ),
+				'confirm'    => Start_Confirmation::strings(),
+				// For the hint on the excluded tables box.
+				'tables'     => Start_Confirmation::local_tables(),
 			),
 			JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
 		);
@@ -341,8 +352,11 @@ class Admin_Page {
 							&nbsp; <label><input type="checkbox" class="sbs-opt sbs-opt-dir" value="uploads" checked> uploads/</label>
 						</p>
 						<p>
-							<label><input type="checkbox" id="sbs-opt-incremental" checked> Incremental (only changed files/tables travel)</label>
-							&nbsp; <label><input type="checkbox" id="sbs-opt-background" checked> Run in background (keeps going if you close this tab)</label>
+							<label><input type="checkbox" id="sbs-opt-incremental" checked> Skip unchanged tables and files</label><br>
+							<span class="description">Changed tables and files are replaced with the live version, posts one at a time; sandbox edits in what is replaced are lost. Untick to replace everything selected.</span>
+						</p>
+						<p>
+							<label><input type="checkbox" id="sbs-opt-background" checked> Run in background (keeps going if you close this tab)</label>
 						</p>
 						<p>
 							<label><input type="checkbox" id="sbs-opt-uploads-audit"> Rescan all selected uploads folders (advanced)</label>
@@ -358,7 +372,7 @@ class Admin_Page {
 							<details class="sbs-acc">
 								<summary>Plugins to sync <span class="sbs-acc-hint" id="sbs-plugins-hint">all</span></summary>
 								<div class="sbs-acc-body">
-									<p class="description">Fetched from the live site. Unselected plugins are neither downloaded nor deleted on the sandbox.</p>
+									<p class="description">Fetched from the live site. Unselected plugins are neither downloaded nor deleted on the sandbox. <?php echo esc_html( is_array( get_option( Sync_Runner::OPT_SYNCED_PLUGINS ) ) ? 'Plugins that only this sandbox has are kept.' : 'No earlier sync is recorded on this sandbox yet: the next sync of all plugins still removes those live does not have, and keeps them from then on. A sync of only some plugins removes none, and keeps the ones only this sandbox has.' ); ?></p>
 									<p>
 										<button type="button" class="button button-small sbs-check-all" data-target="sbs-plugin">All</button>
 										<button type="button" class="button button-small sbs-check-none" data-target="sbs-plugin">None</button>
@@ -390,7 +404,7 @@ class Admin_Page {
 							<details class="sbs-acc">
 								<summary>Excluded tables <span class="sbs-acc-hint" id="sbs-excluded-hint">none</span></summary>
 								<div class="sbs-acc-body">
-									<p class="description">One table per line, without the prefix (e.g. <code>actionscheduler_logs</code>). Excluded tables keep their current sandbox content.</p>
+									<p class="description">One table per line, without the prefix (e.g. <code>actionscheduler_logs</code>). Excluded tables keep their current sandbox content. The summary line above names any entry that is not a table here.</p>
 									<textarea id="sbs-opt-excluded" rows="3" style="width:100%;"></textarea>
 								</div>
 							</details>
@@ -467,7 +481,13 @@ class Admin_Page {
 						<td title="<?php echo esc_attr( (string) ( $report['error'] ?? '' ) ); ?>"><?php echo esc_html( (string) ( $report['status'] ?? 'unknown' ) ); ?><?php echo ! empty( $report['error_info']['category'] ) ? '<br><small>' . esc_html( (string) $report['error_info']['category'] ) . '</small>' : ''; ?></td>
 										<td><?php echo esc_html( (string) ( $report['source'] ?? '' ) ); ?></td>
 										<td><?php echo (int) ( $report['tables_imported'] ?? 0 ); ?> imported / <?php echo (int) ( $report['tables_skipped'] ?? 0 ); ?> skipped</td>
-										<td><?php echo esc_html( implode( ', ', (array) ( $report['dirs'] ?? array() ) ) ); ?></td>
+										<td>
+											<?php
+											echo esc_html( implode( ', ', (array) ( $report['dirs'] ?? array() ) ) );
+											$kept_summary = Sync_Runner::kept_summary( $report );
+											echo '' !== $kept_summary ? '<br><small>' . esc_html( $kept_summary ) . '</small>' : '';
+											?>
+										</td>
 										<td title="<?php echo esc_attr( $duration_s . 's' ); ?>"><?php echo esc_html( Job::format_duration( $duration_s ) ); ?></td>
 										<td><?php echo isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ? esc_html( Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ) ) ) : '<span class="description">—</span>'; ?></td>
 										<td>

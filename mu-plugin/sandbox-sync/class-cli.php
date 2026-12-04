@@ -83,7 +83,8 @@ class CLI {
 	 * : Do not sync the uploads directory.
 	 *
 	 * [--full]
-	 * : Disable incremental mode (wipe + re-download everything, re-import all tables).
+	 * : Replace every selected table and directory, unchanged ones included.
+	 *   Without this flag, tables and files that did not change are skipped.
 	 *
 	 * [--audit-uploads]
 	 * : Metadata-scan every selected uploads partition. Unchanged media payloads
@@ -179,6 +180,23 @@ class CLI {
 			$options['config_constants'] = array_map( 'trim', explode( ',', $assoc_args['constants'] ) );
 		}
 
+		// The one case in which a sync still removes plugins and themes that
+		// only this sandbox has: no earlier sync is recorded. Said here, ahead
+		// of the prompt, so that a dry run and a --yes run are told as well.
+		// A site that may not sync is refused first, without contacting live
+		// or warning about removals that will not happen. A dry run mutates
+		// nothing, so it carries on, minus the warning.
+		$refusal = Sync_Runner::sync_refusal();
+		if ( is_wp_error( $refusal ) && empty( $assoc_args['dry-run'] ) ) {
+			\WP_CLI::error( $refusal->get_error_message() );
+		}
+		$first_sync_dirs = is_wp_error( $refusal ) ? array() : Sync_Runner::first_sync_dirs( $options );
+		if ( ! empty( $first_sync_dirs ) ) {
+			foreach ( Sync_Runner::first_sync_removal_lines( Client::get_json( 'plugins' ), $first_sync_dirs ) as $line ) {
+				\WP_CLI::warning( $line );
+			}
+		}
+
 		if ( ! empty( $assoc_args['dry-run'] ) ) {
 			$session = Client::begin_transfer_session( $options );
 			if ( is_wp_error( $session ) ) {
@@ -198,8 +216,37 @@ class CLI {
 			return;
 		}
 
+		// Same refusal as start_job(), given before the prompt: a confirmation
+		// that lists nothing to replace is not worth answering.
+		if ( empty( $options['db'] ) && empty( $options['dirs'] ) ) {
+			\WP_CLI::error( 'Nothing selected: enable the database and/or at least one directory.' );
+		}
+
+		// A --yes run reads no confirmation, so entries that exclude nothing
+		// here are said either way.
+		if ( ! empty( $options['db'] ) && ! empty( $assoc_args['yes'] ) ) {
+			$confirm      = Start_Confirmation::strings();
+			$local_tables = Start_Confirmation::local_tables();
+			$excluded     = Start_Confirmation::resolve_excluded( $options['excluded_tables'], $local_tables['tables'], $local_tables['prefix'] );
+			foreach ( array( 'unknown', 'ignored' ) as $group ) {
+				if ( ! empty( $excluded[ $group ] ) ) {
+					\WP_CLI::warning( ucfirst( sprintf( $confirm[ 'excluded_' . $group ], implode( ', ', $excluded[ $group ] ) ) ) . '.' );
+				}
+			}
+		}
+
 		if ( empty( $assoc_args['yes'] ) ) {
-			\WP_CLI::confirm( 'This will replace selected sandbox data/files. The live source site is never paused or frozen. Continue?' );
+			$confirm = Start_Confirmation::strings();
+			\WP_CLI::log( $confirm['intro'] );
+			foreach ( Start_Confirmation::mode_lines( $options ) as $line ) {
+				\WP_CLI::log( '  - ' . $line );
+			}
+			\WP_CLI::log( '  - the live source site is never paused or frozen' );
+			$safety = Start_Confirmation::safety_line( $options );
+			if ( null !== $safety ) {
+				\WP_CLI::log( '  - ' . $safety );
+			}
+			\WP_CLI::confirm( $confirm['outro'] );
 		}
 
 		// CLI drives the job inline; no cron worker needed.
