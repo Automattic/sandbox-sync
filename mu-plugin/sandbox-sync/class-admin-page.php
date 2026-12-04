@@ -261,7 +261,7 @@ class Admin_Page {
 				'nonce'      => wp_create_nonce( self::NONCE_ACTION ),
 				'initialJob' => Job::public_state( $job ),
 				'confirm'    => Start_Confirmation::strings(),
-				// For the confirmation's reading of the excluded tables box.
+				// For the hint on the excluded tables box.
 				'tables'     => Start_Confirmation::local_tables(),
 			),
 			JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
@@ -399,7 +399,7 @@ class Admin_Page {
 							<details class="sbs-acc">
 								<summary>Excluded tables <span class="sbs-acc-hint" id="sbs-excluded-hint">none</span></summary>
 								<div class="sbs-acc-body">
-									<p class="description">One table per line, without the prefix (e.g. <code>actionscheduler_logs</code>). Excluded tables keep their current sandbox content. The confirmation names the entries that are not tables here.</p>
+									<p class="description">One table per line, without the prefix (e.g. <code>actionscheduler_logs</code>). Excluded tables keep their current sandbox content. The summary line above names any entry that is not a table here.</p>
 									<textarea id="sbs-opt-excluded" rows="3" style="width:100%;"></textarea>
 								</div>
 							</details>

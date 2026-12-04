@@ -25,7 +25,7 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 - One-time pairing codes (expire, single-use); source stores bearer **hashes** only; sandbox seals its token locally.
 - Per-sandbox revoke; token expiry and failure rate limits.
 - Explicit **sandbox flag** required before overwrite; sites that still have paired sandboxes refuse to be synced into.
-- Start confirmation, in the UI and the CLI, that says what the chosen mode will replace; refuses syncing a site onto itself.
+- Start confirmation: a short notice in the UI naming what is replaced, and a prompt in the CLI that lists what the chosen mode will replace; refuses syncing a site onto itself.
 
 ### Sync engine
 
@@ -86,7 +86,7 @@ While the activation guard is up, the frontend returns 503; this admin screen an
 
 ## CLI (`wp sandbox-sync`)
 
-Run on the appropriate site (`--path=`). Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default).
+Run on the appropriate site (`--path=`). Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default), with any plugin selection, uploads scope, excluded tables and replicated constants.
 
 | Command | Role | Purpose |
 |---------|------|---------|

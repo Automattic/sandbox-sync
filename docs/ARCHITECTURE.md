@@ -59,7 +59,7 @@ Pairing and sync share the same install so protocol, safety, and version stay al
 
 1. An admin must explicitly mark the site as a sandbox.
 2. A site that still has paired sandboxes refuses to be overwritten.
-3. The start confirmation (UI and CLI) says what the chosen mode will replace, and the self-URL check refuses a site syncing onto itself.
+3. The start confirmation says what will be replaced, and the self-URL check refuses a site syncing onto itself. In the UI it is a short notice: what is replaced, a first sync's removals, and a warning when no safety rule applies. Everything else is on the form behind it. The CLI prompt has no form to point at and lists what the chosen mode replaces, skips and keeps.
 
 ### Job = durable step queue + fenced lease
 

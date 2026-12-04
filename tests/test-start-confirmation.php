@@ -233,6 +233,42 @@ ss_assert_same(
 	'a mistyped key does not count as a selected rule'
 );
 
+ss_assert_same(
+	array(
+		str_replace( '%s', $confirm_all_dirs, $confirm_strings['files_incremental'] ?? '' ),
+		str_replace( '%s', 'akismet, jetpack', $confirm_strings['plugins_limited'] ?? '' ),
+		str_replace( '%s', 'nothing', $confirm_strings['uploads_limited'] ?? '' ),
+		str_replace( '%s', 'WP_CACHE', $confirm_strings['constants'] ?? '' ),
+	),
+	Start_Confirmation::mode_lines(
+		array_merge(
+			$confirm_options,
+			array(
+				'db'               => false,
+				'plugins'          => array( 'akismet', 'jetpack' ),
+				'uploads_scope'    => array(),
+				'config_constants' => array( 'WP_CACHE' ),
+			)
+		)
+	),
+	'the command line names a plugin selection, an uploads scope and the replicated constants'
+);
+ss_assert_same(
+	array( str_replace( '%s', 'mu-plugins', $confirm_strings['files_incremental'] ?? '' ) ),
+	Start_Confirmation::mode_lines(
+		array_merge(
+			$confirm_options,
+			array(
+				'db'            => false,
+				'dirs'          => array( 'mu-plugins' ),
+				'plugins'       => array( 'akismet' ),
+				'uploads_scope' => array( '2024' ),
+			)
+		)
+	),
+	'a selection in a directory that is not synced is not mentioned'
+);
+
 ss_test_section( 'Start confirmation: wording contract' );
 
 ss_assert( count( $confirm_strings ) > 0, 'the sentence table is not empty' );
@@ -242,7 +278,7 @@ foreach ( $confirm_strings as $confirm_key => $confirm_text ) {
 	// The admin script fills one list into each of these sentences and
 	// nothing anywhere else.
 	ss_assert_same(
-		in_array( $confirm_key, array( 'files_incremental', 'files_full', 'safety_off', 'excluded', 'excluded_unknown', 'excluded_ignored' ), true ) ? 1 : 0,
+		in_array( $confirm_key, array( 'notice', 'files_incremental', 'files_full', 'plugins_limited', 'uploads_limited', 'constants', 'safety_off', 'excluded', 'excluded_unknown', 'excluded_ignored' ), true ) ? 1 : 0,
 		substr_count( (string) $confirm_text, '%' ),
 		"the {$confirm_key} sentence has exactly the placeholders the admin script fills"
 	);

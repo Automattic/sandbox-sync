@@ -1,11 +1,12 @@
 <?php
 /**
- * Wording of the confirmation shown before a sync starts: what the chosen mode
- * replaces, skips and removes. The admin page and the CLI both take these
- * sentences from here.
+ * Wording of the confirmation shown before a sync starts. The admin page and
+ * the CLI both take their sentences from here.
  *
- * Kept short on purpose: a long confirmation is one people stop reading. It
- * says what a run replaces and removes, and leaves how to the README.
+ * wp-admin shows a short notice: what is replaced, and nothing the form
+ * already shows. A long confirmation is one people stop reading, and a
+ * frightening one. The command line has no form to look at, so its prompt
+ * lists what the chosen mode replaces, skips and removes.
  */
 
 namespace SandboxSync;
@@ -16,16 +17,23 @@ class Start_Confirmation {
 
 	/**
 	 * The sentences, by key. The admin script receives this table as
-	 * SandboxSyncAdmin.confirm and must pick the same keys, under the same
-	 * conditions, as mode_lines() and safety_line().
+	 * SandboxSyncAdmin.confirm and builds its notice from question, notice,
+	 * database and safety_none. The rest is for mode_lines() and
+	 * safety_line(), which the command line prints.
 	 *
-	 * Lines are list items: lower-case first, no closing period. A %s takes a
-	 * comma-separated list: directories, or safety rule keys.
+	 * Command-line lines are list items: lower-case first, no closing period.
+	 * A %s takes a list: what is replaced, table names, or safety rule keys.
 	 *
 	 * @return array<string, string>
 	 */
 	public static function strings() {
 		return array(
+			// wp-admin: a short notice. Its %s takes what is replaced, "the
+			// database" first, then the directories.
+			'question'          => 'Sync this sandbox from live?',
+			'notice'            => 'This replaces %s with the copy from live. Sandbox changes there will be lost.',
+			'database'          => 'the database',
+			// Command line: the detail, as list items.
 			'intro'             => 'This will sync this sandbox from live:',
 			// "On either site": a table is skipped only when its checksum is
 			// unchanged on both sides, so one edited only here is replaced too.
@@ -37,7 +45,10 @@ class Start_Confirmation {
 			'excluded_ignored'  => 'not table names, ignored: %s',
 			'files_incremental' => '%s: files that differ from live are replaced, files not on live are removed',
 			'files_full'        => '%s: every file is downloaded again, files not on live are removed',
+			'plugins_limited'   => 'plugins limited to: %s',
+			'uploads_limited'   => 'uploads limited to: %s',
 			'uploads_ignored'   => 'uploads: rescan and adopt have no effect on this run',
+			'constants'         => 'wp-config constants replicated: %s',
 			'safety_off'        => 'safety rules off: %s',
 			'safety_none'       => 'no safety rules: production credentials will stay live!',
 			'outro'             => 'Sandbox changes in what is replaced will be lost. Continue?',
@@ -45,10 +56,11 @@ class Start_Confirmation {
 	}
 
 	/**
-	 * The lines that depend on the mode and on what is selected, in display
-	 * order: database, files.
+	 * The command line's lines, which depend on the mode and on what is
+	 * selected, in display order: database, files, constants.
 	 *
-	 * @param array      $options Sync options: db, dirs, incremental, excluded_tables, uploads_fast, uploads_full_audit, uploads_adopt.
+	 * @param array      $options Sync options: db, dirs, incremental, excluded_tables, plugins, uploads_scope,
+	 *                            uploads_fast, uploads_full_audit, uploads_adopt, config_constants.
 	 * @param array|null $local   This sandbox's tables, as local_tables() returns them. Null reads them now.
 	 * @return string[]
 	 */
@@ -72,6 +84,12 @@ class Start_Confirmation {
 		if ( ! empty( $dirs ) ) {
 			$lines[] = sprintf( $strings[ $incremental ? 'files_incremental' : 'files_full' ], implode( ', ', $dirs ) );
 		}
+		if ( in_array( 'plugins', $dirs, true ) && isset( $options['plugins'] ) && is_array( $options['plugins'] ) ) {
+			$lines[] = sprintf( $strings['plugins_limited'], empty( $options['plugins'] ) ? 'nothing' : implode( ', ', $options['plugins'] ) );
+		}
+		if ( in_array( 'uploads', $dirs, true ) && isset( $options['uploads_scope'] ) && is_array( $options['uploads_scope'] ) ) {
+			$lines[] = sprintf( $strings['uploads_limited'], empty( $options['uploads_scope'] ) ? 'nothing' : implode( ', ', $options['uploads_scope'] ) );
+		}
 
 		// Rescan and adopt are read only when uploads are change-tracked: an
 		// incremental run with uploads_fast left on. Any other run downloads
@@ -81,6 +99,10 @@ class Start_Confirmation {
 		$asked   = ! empty( $options['uploads_full_audit'] ) || ! empty( $options['uploads_adopt'] );
 		if ( in_array( 'uploads', $dirs, true ) && $asked && ! $tracked ) {
 			$lines[] = $strings['uploads_ignored'];
+		}
+
+		if ( ! empty( $options['config_constants'] ) && is_array( $options['config_constants'] ) ) {
+			$lines[] = sprintf( $strings['constants'], implode( ', ', $options['config_constants'] ) );
 		}
 
 		return $lines;
