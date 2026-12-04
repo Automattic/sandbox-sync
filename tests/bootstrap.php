@@ -274,6 +274,7 @@ require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-plugin-compare.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-uploads-state.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-source-state.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-safety.php';
+require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-connections.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-job.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-source-endpoints.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-client.php';

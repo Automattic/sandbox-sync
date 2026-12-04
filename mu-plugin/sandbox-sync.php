@@ -44,6 +44,7 @@ require_once SANDBOX_SYNC_DIR . '/class-source-endpoints.php';
 require_once SANDBOX_SYNC_DIR . '/class-client.php';
 require_once SANDBOX_SYNC_DIR . '/class-search-replace.php';
 require_once SANDBOX_SYNC_DIR . '/class-safety.php';
+require_once SANDBOX_SYNC_DIR . '/class-connections.php';
 require_once SANDBOX_SYNC_DIR . '/class-job.php';
 require_once SANDBOX_SYNC_DIR . '/trait-sync-runner-database.php';
 require_once SANDBOX_SYNC_DIR . '/trait-sync-runner-files.php';
