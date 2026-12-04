@@ -12,7 +12,7 @@
 #   setup         before a later sync: the sandbox gets connections of its own
 #   verify-kept   after any later sync
 #   paste-live    before a sync without the database: a key of the source is
-#                 put on the sandbox
+#                 put on the sandbox, and its Stripe leaves test mode
 #   verify-pasted after that sync
 
 set -euo pipefail
@@ -226,6 +226,8 @@ case "$PHASE" in
 		# Someone puts a key of the source on the sandbox. A sync without the
 		# database brings no options of the source to compare with.
 		set_text "$SANDBOX" newspack_integration_settings_beehiiv_api_key 'live-beehiiv-key'
+		# And switches the sandbox's own Stripe account out of test mode.
+		set_json "$SANDBOX" woocommerce_stripe_settings '{"enabled":"yes","testmode":"no","title":"Card","publishable_key":"pk_live_sandbox","secret_key":"sk_live_sandbox","test_publishable_key":"pk_test_sandbox","test_secret_key":"sk_test_sandbox"}'
 		;;
 
 	verify-pasted)
@@ -234,6 +236,11 @@ case "$PHASE" in
 		expect 'a key of the source should be erased by a sync that brings no options' "$SANDBOX" newspack_integration_settings_beehiiv_api_key "'' === \$v"
 		expect 'the rest of that connection goes with it' "$SANDBOX" newspack_newsletters_active_campaign_key 'null === $v'
 		expect 'its service should be closed again' "$SANDBOX" sandbox_sync_block_http "array() === preg_grep( '/api-us1|beehiiv/', \$v ) && in_array( 'https://jetpack.wordpress.com', \$v, true )"
+
+		record_is stripe kept_off
+		expect 'Stripe outside test mode should keep every key and have its gateway disabled' "$SANDBOX" woocommerce_stripe_settings "'no' === \$v['testmode'] && '' === \$v['enabled'] && 'sk_live_sandbox' === \$v['secret_key'] && 'pk_live_sandbox' === \$v['publishable_key'] && 'sk_test_sandbox' === \$v['test_secret_key']"
+		expect 'Stripe outside test mode should not be reachable' "$SANDBOX" sandbox_sync_block_http "! in_array( 'https://api.stripe.com', \$v, true )"
+		! wp plugin is-active woocommerce-gateway-stripe --path="$SANDBOX" || fail 'the gateway of a Stripe connection kept outside test mode should be deactivated'
 		;;
 
 	*)

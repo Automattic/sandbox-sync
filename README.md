@@ -249,6 +249,7 @@ docs/               Architecture, compatibility, threat model, recovery
 - For the newsletter ESP, a second API key on live's own account is not recognised as live's unless the provider stores an account identifier beside it. Use a test account.
 - A kept ESP account receives the reader data the sandbox syncs to it, and whatever automations that account has run on it. The sandbox's database is a copy of live's.
 - The record of connections belongs to the host it was written on. A copy of a sandbox's database on another host starts over: its first sync erases them once.
+- A sandbox that has never synced the database has nothing of live's to compare with. Its syncs without the database still erase each connection once, then keep whatever is set up afterwards. The first sync that includes the database compares it with live's.
 - Stripe covers WooCommerce Stripe Gateway with API keys entered by hand. A connection that refreshes its keys through the WooCommerce connect server stops working when they expire, because that server stays blocked. Other Stripe integrations are not kept.
 - Posts synced from live carry the Apple News article IDs of live's channel.
 - The outbound HTTP block covers the WordPress HTTP API. A plugin that talks to its service through its own HTTP client is not held back by it, kept connection or not.
