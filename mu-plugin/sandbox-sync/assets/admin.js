@@ -117,8 +117,12 @@ function updateHints() {
 	syncYearBoxes();
 	const constChecked = document.querySelectorAll( '.sbs-constant:checked' ).length;
 	document.getElementById( 'sbs-constants-hint' ).textContent = constChecked ? constChecked + ' selected' : 'none';
-	const excluded = document.getElementById( 'sbs-opt-excluded' ).value.split( '\n' ).map( ( s ) => s.trim() ).filter( Boolean );
-	document.getElementById( 'sbs-excluded-hint' ).textContent = excluded.length ? excluded.length + ' table(s)' : 'none';
+	// Said here, where the names are typed, and not in the start notice.
+	const excluded = resolveExcluded( document.getElementById( 'sbs-opt-excluded' ).value.split( '\n' ) );
+	const excludedCount = excluded.kept.length + excluded.unknown.length;
+	document.getElementById( 'sbs-excluded-hint' ).textContent = ( excludedCount ? excludedCount + ' table(s)' : 'none' )
+		+ ( excluded.unknown.length ? ' · not on this sandbox: ' + excluded.unknown.join( ', ' ) : '' )
+		+ ( excluded.ignored.length ? ' · ignored: ' + excluded.ignored.join( ', ' ) : '' );
 	const schemaOnly = document.getElementById( 'sbs-opt-schema-only' ).value.split( '\n' ).map( ( s ) => s.trim() ).filter( Boolean );
 	document.getElementById( 'sbs-schema-only-hint' ).textContent = schemaOnly.length ? schemaOnly.length + ' table(s)' : 'none';
 	const safetyChecked = document.querySelectorAll( '.sbs-safety:checked' ).length;
@@ -239,8 +243,6 @@ function loadSourceMeta() {
 		}
 
 		renderUploads( res.data.uploads );
-		keptPreview = res.data.kept || keptPreview;
-		keptPickedPreview = res.data.kept_plugins_picked || keptPickedPreview;
 		firstSyncRemovals = res.data.first_sync_removals || firstSyncRemovals;
 
 		const plugins = res.data.plugins || [];
@@ -270,29 +272,22 @@ function loadSourceMeta() {
 	} );
 }
 
-// Plugins and themes only this sandbox has: what the next sync leaves in
-// place, and what it still removes while no earlier sync is recorded.
-// Previewed with the source meta. Until that request answers, nothing is
-// promised as kept, and a first sync is announced without names.
-// The server decides both lists; this script only picks one and words it.
-let keptPreview = { plugins: [], themes: [] };
-let keptPickedPreview = { plugins: [], themes: [] };
+// Plugins and themes only this sandbox has that the next sync still removes,
+// because no earlier sync is recorded. Previewed with the source meta; until
+// that request answers, a first sync is announced without names. What a sync
+// keeps is not announced: the job log names it.
 let firstSyncRemovals = config.firstSync || { plugins: [], themes: [] };
 
-function keptSummary( dirs, pluginSelection ) {
-	const names = ( list, dir ) => ( dirs.includes( dir ) && Array.isArray( list[ dir ] ) ? list[ dir ] : [] );
+function firstSyncNotice( dirs, pluginSelection ) {
 	return [ 'plugins', 'themes' ].map( ( dir ) => {
 		// A per-plugin selection leaves every sandbox-only plugin out of the
 		// run, so it removes none, first sync or not.
-		const spared = 'plugins' === dir && pluginSelection;
-		const kept = names( spared ? keptPickedPreview : keptPreview, dir );
-		const removed = spared ? [] : names( firstSyncRemovals, dir );
+		if ( ! dirs.includes( dir ) || ( 'plugins' === dir && pluginSelection ) ) { return ''; }
+		const removed = firstSyncRemovals[ dir ];
 		// Null: live's directory could not be listed, so whether there are
 		// such entries, and which, is not known.
-		const unnamed = ! spared && dirs.includes( dir ) && null === firstSyncRemovals[ dir ];
-		return ( kept.length ? '• sandbox-only ' + dir + ' kept: ' + kept.join( ', ' ) + '\n' : '' )
-			+ ( removed.length ? '• sandbox-only ' + dir + ' removed (no earlier sync recorded): ' + removed.join( ', ' ) + '\n' : '' )
-			+ ( unnamed ? '• any sandbox-only ' + dir + ' are removed (no earlier sync recorded; live\'s ' + dir + ' could not be listed)\n' : '' );
+		if ( null === removed ) { return '\nIt also removes any ' + dir + ' that are not on live.\n'; }
+		return Array.isArray( removed ) && removed.length ? '\nIt also removes ' + dir + ' that are not on live: ' + removed.join( ', ' ) + '.\n' : '';
 	} ).join( '' );
 }
 
@@ -442,6 +437,24 @@ function startPolling() {
 	}, 2000 );
 }
 
+// What a sync does with the excluded tables box, for its hint: mirrors
+// Start_Confirmation::resolve_excluded(), which start_job() applies.
+function resolveExcluded( lines ) {
+	const local = config.tables || { tables: [], prefix: '' };
+	const prefix = String( local.prefix || '' ).toLowerCase();
+	const resolved = { kept: [], unknown: [], ignored: [] };
+	const add = ( group, value ) => { if ( ! resolved[ group ].includes( value ) ) { resolved[ group ].push( value ); } };
+	lines.join( '\n' ).split( /[\s,]+/ ).filter( Boolean ).forEach( ( entry ) => {
+		let name = entry.toLowerCase();
+		if ( ! /^[a-z0-9_]+$/.test( name ) ) { return add( 'ignored', entry ); }
+		if ( ! local.tables.includes( name ) && prefix && name.startsWith( prefix ) && local.tables.includes( name.slice( prefix.length ) ) ) {
+			name = name.slice( prefix.length );
+		}
+		add( local.tables.includes( name ) ? 'kept' : 'unknown', name );
+	} );
+	return resolved;
+}
+
 onClick( 'sbs-start', () => {
 	const dirs = Array.from( document.querySelectorAll( '.sbs-opt-dir:checked' ) ).map( ( el ) => el.value );
 	const safety = Array.from( document.querySelectorAll( '.sbs-safety:checked' ) ).map( ( el ) => el.value );
@@ -474,20 +487,21 @@ onClick( 'sbs-start', () => {
 
 	const background = document.getElementById( 'sbs-opt-background' ).checked;
 
-	const summary = 'This will OVERWRITE this site with content from the live site:\n\n'
-		+ ( options.db ? '• the ENTIRE database (except excluded tables; schema-only tables are emptied)\n' : '' )
-		+ ( options.db && options.schema_only_tables.length ? '• schema-only tables recreated empty: ' + options.schema_only_tables.join( ', ' ) + '\n' : '' )
-		+ ( options.db ? '• the live site stays fully online during the export; busy tables are captured as of their own export moment\n' : '' )
-		+ ( dirs.length ? '• files: ' + dirs.join( ', ' ) + '\n' : '' )
-		+ ( options.plugins ? '• plugins limited to: ' + options.plugins.length + ' selected\n' : '' )
-		+ keptSummary( dirs, options.plugins )
-		+ ( options.uploads_scope ? '• uploads limited to: ' + ( options.uploads_scope.length ? options.uploads_scope.join( ', ' ) : 'NOTHING' ) + '\n' : '' )
-		+ ( options.uploads_full_audit ? '• uploads: rescan every selected folder; only changed payloads are hashed\n' : '• uploads: fast dirty-month tracking for WordPress-managed changes\n' )
-		+ ( options.uploads_adopt ? '• uploads: never-synced folders adopt files already on this sandbox; nothing is cleared, only differences are downloaded\n' : '' )
-		+ ( constants.length ? '• wp-config constants replicated: ' + constants.join( ', ' ) + '\n' : '' )
-		+ '• safety envelope enabled before activation; selected data rules: ' + ( safety.length ? safety.join( ', ' ) : 'NONE (production credentials will stay live!)' ) + '\n'
-		+ '\nThe current content of this site will be lost. Continue?';
-	if ( ! window.confirm( summary ) ) { return; }
+	// A short notice, not an account of the run: what is replaced, and the
+	// two things the form does not show. The command line prints the detail
+	// (Start_Confirmation::mode_lines()). The sentences come from PHP, and
+	// are missing when PHP still serves an older copy of the plugin than
+	// this script, right after an update.
+	const text = config.confirm;
+	if ( ! text ) { return notice( 'The plugin was just updated and this page is not consistent yet. Wait a moment, reload, and start the sync again.', false ); }
+	const targets = ( options.db ? [ text.database ] : [] ).concat( dirs );
+	if ( ! targets.length ) { return notice( 'Nothing selected: tick the database or at least one directory.', false ); }
+	const replaced = targets.length > 1 ? targets.slice( 0, -1 ).join( ', ' ) + ' and ' + targets[ targets.length - 1 ] : targets[ 0 ];
+	const summary = text.question + '\n\n'
+		+ text.notice.replace( '%s', replaced ) + '\n'
+		+ firstSyncNotice( dirs, options.plugins )
+		+ ( safety.length ? '' : '\n' + text.safety_none.charAt( 0 ).toUpperCase() + text.safety_none.slice( 1 ) + '\n' );
+	if ( ! window.confirm( summary.trim() ) ) { return; }
 
 	post( { op: 'start_job', options: JSON.stringify( options ), background: background ? '1' : '0' } )
 		.then( ( res ) => {

@@ -529,13 +529,10 @@ class Sync_Runner {
 					$clean['dirs'][] = $dir;
 				}
 			}
-			$excluded = isset( $options['excluded_tables'] ) && is_array( $options['excluded_tables'] ) ? $options['excluded_tables'] : array();
-			foreach ( $excluded as $suffix ) {
-				$suffix = strtolower( trim( (string) $suffix ) );
-				if ( '' !== $suffix && preg_match( '/^[a-z0-9_]+$/', $suffix ) ) {
-					$clean['excluded_tables'][] = $suffix;
-				}
-			}
+			// The same reading of the entries as the start confirmation gave.
+			$local_tables             = Start_Confirmation::local_tables();
+			$excluded                 = Start_Confirmation::resolve_excluded( isset( $options['excluded_tables'] ) ? $options['excluded_tables'] : array(), $local_tables['tables'], $local_tables['prefix'] );
+			$clean['excluded_tables'] = array_merge( $excluded['kept'], $excluded['unknown'] );
 			$schema_only = isset( $options['schema_only_tables'] ) && is_array( $options['schema_only_tables'] )
 				? $options['schema_only_tables']
 				: $defaults['schema_only_tables'];
