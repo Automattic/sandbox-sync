@@ -554,13 +554,22 @@ class Safety {
 	/**
 	 * Writes an option straight to the DB (no hooks — some plugins send
 	 * notifications from option updates). Same trick as safety-net/Knife.
+	 *
+	 * The options cache is dropped with it. A later rule that reads the same
+	 * option would otherwise get the value from before this write and put it
+	 * back: the email rule adds Stop Emails to the activation list, and from
+	 * a cached list it re-activated every plugin the denylist had just
+	 * deactivated.
 	 */
 	private static function update_option_direct( $name, $value ) {
 		global $wpdb;
 		if ( is_array( $value ) ) {
 			$value = serialize( $value ); // phpcs:ignore -- matching WP options storage.
 		}
-		return false !== $wpdb->update( $wpdb->options, array( 'option_value' => $value ), array( 'option_name' => $name ) );
+		$written = false !== $wpdb->update( $wpdb->options, array( 'option_value' => $value ), array( 'option_name' => $name ) );
+		wp_cache_delete( $name, 'options' );
+		wp_cache_delete( 'alloptions', 'options' );
+		return $written;
 	}
 
 	// -- Plugin deactivation (port of knife_deactivate_plugins) ----------------------

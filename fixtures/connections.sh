@@ -18,9 +18,19 @@ PHASE="${1:?Usage: connections.sh <phase> <source-path> <sandbox-path>}"
 SOURCE="${2:?Missing source path}"
 SANDBOX="${3:?Missing sandbox path}"
 
+SOURCE_CONTENT="$SOURCE/wp-content"
+SANDBOX_CONTENT="$SANDBOX/wp-content"
+
 fail() {
 	echo "connections [$PHASE]: $1" >&2
 	exit 1
+}
+
+# A plugin that is only its header: enough to be listed, activated and matched.
+write_plugin() {
+	local dir="$1" slug="$2" name="$3"
+	mkdir -p "$dir"
+	printf '<?php\n/**\n * Plugin Name: %s\n */\n' "$name" >"$dir/$slug.php"
 }
 
 set_json() {
@@ -100,6 +110,15 @@ case "$PHASE" in
 		connect_site "$SOURCE" live 1001
 		# A sandbox made as a clone of the source starts with the source's connections.
 		connect_site "$SANDBOX" live 1001
+
+		# Plugins the safety step has to get right: the gateway a Stripe
+		# connection belongs to, and one more that the denylist deactivates.
+		write_plugin "$SOURCE_CONTENT/plugins/woocommerce-gateway-stripe" woocommerce-gateway-stripe 'SS Stripe Gateway Stub'
+		write_plugin "$SOURCE_CONTENT/plugins/ss-zapier-bridge" ss-zapier-bridge 'SS Denylisted Stub'
+		wp plugin activate woocommerce-gateway-stripe ss-zapier-bridge --path="$SOURCE" --quiet
+		# Preinstalled on the sandbox: the email rule activates it, after the
+		# denylist has run, by writing the activation list a second time.
+		write_plugin "$SANDBOX_CONTENT/plugins/stop-emails" stop-emails 'SS Stop Emails Stub'
 		;;
 
 	verify-first)
@@ -118,6 +137,9 @@ case "$PHASE" in
 		expect 'the audience-facing Jetpack modules should be off' "$SANDBOX" jetpack_active_modules "array( 'stats' ) === \$v"
 		expect 'no service should be open after a sync that kept nothing' "$SANDBOX" sandbox_sync_block_http "is_array( \$v ) && array() === preg_grep( '/wordpress\\.com|stripe|apple|api-us1|beehiiv/', \$v )"
 		history_has '^ +connections: erased: Jetpack \(first sync\), Apple News \(first sync\), Newsletter ESP \(first sync\), Stripe \(first sync\), Newspack Manager \(first sync\)' || fail 'the history should say what the first sync erased'
+		wp plugin is-active stop-emails --path="$SANDBOX" || fail 'the email rule should activate the preinstalled Stop Emails plugin'
+		! wp plugin is-active ss-zapier-bridge --path="$SANDBOX" || fail 'a denylisted plugin should still be deactivated after the email rule wrote the activation list'
+		! wp plugin is-active woocommerce-gateway-stripe --path="$SANDBOX" || fail 'the gateway of an erased Stripe connection should be deactivated'
 		;;
 
 	setup)
@@ -144,6 +166,9 @@ case "$PHASE" in
 		set_text "$SANDBOX" newspack_reader_activation_active_campaign_master_list 'sandbox-list'
 		# Stripe in test mode, with the source's live-mode keys left in.
 		set_json "$SANDBOX" woocommerce_stripe_settings '{"enabled":"yes","testmode":"yes","title":"Card","publishable_key":"pk_live_live","secret_key":"sk_live_live","test_publishable_key":"pk_test_sandbox","test_secret_key":"sk_test_sandbox"}'
+		# The tester switches the gateway on to configure it. The source has it off.
+		wp plugin activate woocommerce-gateway-stripe --path="$SANDBOX" --quiet
+		wp plugin deactivate woocommerce-gateway-stripe --path="$SOURCE" --quiet
 		# A key from a hub of its own.
 		set_text "$SANDBOX" newspack_manager_api_key 'sandbox-hub-key'
 		set_text "$SANDBOX" newspack_manager_last_request 1000000001
@@ -174,6 +199,9 @@ case "$PHASE" in
 		expect 'the kept services should be open' "$SANDBOX" sandbox_sync_block_http "is_array( \$v ) && in_array( 'https://jetpack.wordpress.com', \$v, true ) && in_array( 'https://public-api.wordpress.com', \$v, true ) && in_array( 'https://*.api-us1.com', \$v, true ) && in_array( 'https://api.beehiiv.com', \$v, true ) && in_array( 'https://api.stripe.com', \$v, true )"
 		expect 'the service of an erased connection should stay closed' "$SANDBOX" sandbox_sync_block_http "! in_array( 'https://news-api.apple.com', \$v, true )"
 		history_has '^ +connections: kept: Jetpack, Newsletter ESP, Stripe, Newspack Manager' || fail 'the history should name the kept connections'
+		wp plugin is-active woocommerce-gateway-stripe --path="$SANDBOX" || fail 'the gateway of a kept Stripe connection should stay active, although the source has it off'
+		! wp plugin is-active ss-zapier-bridge --path="$SANDBOX" || fail 'a denylisted plugin should still be deactivated'
+		wp plugin is-active stop-emails --path="$SANDBOX" || fail 'the Stop Emails plugin should stay active'
 		;;
 
 	*)
