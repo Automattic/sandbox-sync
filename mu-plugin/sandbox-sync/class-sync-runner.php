@@ -402,16 +402,14 @@ class Sync_Runner {
 	// -- Job lifecycle -----------------------------------------------------------
 
 	/**
-	 * Creates a new sync job after checking the direction guardrails.
+	 * Why this site may not run a sync at all, or null when it may. Checked
+	 * by start_job(), and by the command line before it contacts live or
+	 * warns about what a sync removes.
 	 *
-	 * @param array $options    Partial options, merged over defaults.
-	 * @param bool  $background Schedule the cron worker.
-	 * @param int   $user_id    Admin whose session survives the swap.
-	 * @return array|\WP_Error The created job.
+	 * @return \WP_Error|null
 	 */
-	public static function start_job( $options, $background, $user_id ) {
-		$connection = Auth::get_connection();
-		if ( ! $connection ) {
+	public static function sync_refusal() {
+		if ( ! Auth::get_connection() ) {
 			return new \WP_Error( 'not_connected', 'This site is not connected to a source site.' );
 		}
 		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
@@ -434,6 +432,23 @@ class Sync_Runner {
 				'This site has paired sandboxes (it acts as a live/source site). Refusing to overwrite it. Revoke its sandboxes first if this is intentional.'
 			);
 		}
+		return null;
+	}
+
+	/**
+	 * Creates a new sync job after checking the direction guardrails.
+	 *
+	 * @param array $options    Partial options, merged over defaults.
+	 * @param bool  $background Schedule the cron worker.
+	 * @param int   $user_id    Admin whose session survives the swap.
+	 * @return array|\WP_Error The created job.
+	 */
+	public static function start_job( $options, $background, $user_id ) {
+		$refusal = self::sync_refusal();
+		if ( is_wp_error( $refusal ) ) {
+			return $refusal;
+		}
+		$connection = Auth::get_connection();
 		if ( ! Job::acquire_slice_lock( 'job-start' ) ) {
 			return new \WP_Error( 'job_start_busy', 'Another worker is creating or recovering a sync job. Retry shortly.' );
 		}
