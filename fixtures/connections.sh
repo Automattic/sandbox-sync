@@ -11,6 +11,9 @@
 #   verify-first  after the first sync: everything was erased once
 #   setup         before a later sync: the sandbox gets connections of its own
 #   verify-kept   after any later sync
+#   paste-live    before a sync without the database: a key of the source is
+#                 put on the sandbox
+#   verify-pasted after that sync
 
 set -euo pipefail
 
@@ -83,13 +86,14 @@ connect_site() {
 	set_text "$site" newspack_integration_settings_beehiiv_publication_id "pub_$who"
 	set_json "$site" newspack_integration_outgoing_fields_beehiiv "[\"${who}_field\"]"
 	set_text "$site" newspack_reader_activation_active_campaign_master_list "$who-list"
+	set_text "$site" newspack_integration_settings_esp_mailchimp_audience_id "$who-audience"
 	set_json "$site" woocommerce_stripe_settings "{\"enabled\":\"yes\",\"testmode\":\"no\",\"title\":\"Card\",\"publishable_key\":\"pk_live_$who\",\"secret_key\":\"sk_live_$who\",\"webhook_secret\":\"whsec_live_$who\",\"test_publishable_key\":\"pk_test_$who\",\"test_secret_key\":\"sk_test_$who\"}"
 	set_text "$site" newspack_manager_api_key "$who-hub-key"
 	# Long ago: nothing on these sites should take the hub for connected.
 	set_text "$site" newspack_manager_last_request 1000000000
 	set_text "$site" newspack_manager_request_domain "$who-hub.example"
 	# Not one of the five: a credential the general scrub rule covers.
-	set_text "$site" newspack_integration_settings_fundraiseup_api_key "$who-donations-key"
+	set_text "$site" newspack_integration_settings_example_api_key "$who-donations-key"
 }
 
 # Whether the sync history has a line matching the pattern. The output is read
@@ -132,14 +136,24 @@ case "$PHASE" in
 		expect 'the first sync should empty the beehiiv key' "$SANDBOX" newspack_integration_settings_beehiiv_api_key "'' === \$v"
 		expect 'an erased ESP should fall back to the manual provider' "$SANDBOX" newspack_newsletters_service_provider "'manual' === \$v"
 		expect 'an erase should leave the field mapping alone' "$SANDBOX" newspack_integration_outgoing_fields_beehiiv "array( 'live_field' ) === \$v"
+		expect 'neither an erase nor the scrub rules should empty the audience choice' "$SANDBOX" newspack_integration_settings_esp_mailchimp_audience_id "'live-audience' === \$v"
 		expect 'the first sync should leave Stripe without any key, in test mode' "$SANDBOX" woocommerce_stripe_settings "'yes' === \$v['testmode'] && '' === \$v['enabled'] && '' === \$v['secret_key'] && '' === \$v['publishable_key'] && '' === \$v['webhook_secret'] && '' === \$v['test_secret_key'] && '' === \$v['test_publishable_key'] && 'Card' === \$v['title']"
-		expect 'the general scrub should empty other integration credentials' "$SANDBOX" newspack_integration_settings_fundraiseup_api_key "'' === \$v"
+		expect 'the general scrub should empty other integration credentials' "$SANDBOX" newspack_integration_settings_example_api_key "'' === \$v"
 		expect 'the audience-facing Jetpack modules should be off' "$SANDBOX" jetpack_active_modules "array( 'stats' ) === \$v"
 		expect 'no service should be open after a sync that kept nothing' "$SANDBOX" sandbox_sync_block_http "is_array( \$v ) && array() === preg_grep( '/wordpress\\.com|stripe|apple|api-us1|beehiiv/', \$v )"
 		history_has '^ +connections: erased: Jetpack \(first sync\), Apple News \(first sync\), Newsletter ESP \(first sync\), Stripe \(first sync\), Newspack Manager \(first sync\)' || fail 'the history should say what the first sync erased'
 		wp plugin is-active stop-emails --path="$SANDBOX" || fail 'the email rule should activate the preinstalled Stop Emails plugin'
 		! wp plugin is-active ss-zapier-bridge --path="$SANDBOX" || fail 'a denylisted plugin should still be deactivated after the email rule wrote the activation list'
 		! wp plugin is-active woocommerce-gateway-stripe --path="$SANDBOX" || fail 'the gateway of an erased Stripe connection should be deactivated'
+
+		# Setting a connection up: its service is opened on request, and for
+		# Jetpack offline mode is lifted. The next sync decides again.
+		grep -q "JETPACK_DEV_DEBUG" "$SANDBOX/wp-config.php" || fail 'a sandbox without a Jetpack connection should be in offline mode'
+		wp sandbox-sync allow-connection jetpack --path="$SANDBOX" >/dev/null || fail 'allowing Jetpack failed'
+		! grep -q "JETPACK_DEV_DEBUG" "$SANDBOX/wp-config.php" || fail 'allowing Jetpack should lift offline mode'
+		wp sandbox-sync allow-connection apple-news --path="$SANDBOX" >/dev/null || fail 'allowing Apple News failed'
+		expect 'allowing a connection should open its service and only that' "$SANDBOX" sandbox_sync_block_http "in_array( 'https://jetpack.wordpress.com', \$v, true ) && in_array( 'https://news-api.apple.com', \$v, true ) && ! in_array( 'https://api.stripe.com', \$v, true )"
+		! wp sandbox-sync allow-connection not-a-connection --path="$SANDBOX" >/dev/null 2>&1 || fail 'an unknown connection should be refused'
 		;;
 
 	setup)
@@ -164,6 +178,7 @@ case "$PHASE" in
 		set_text "$SANDBOX" newspack_integration_settings_beehiiv_publication_id 'pub_sandbox'
 		set_json "$SANDBOX" newspack_integration_outgoing_fields_beehiiv '["sandbox_field"]'
 		set_text "$SANDBOX" newspack_reader_activation_active_campaign_master_list 'sandbox-list'
+		set_text "$SANDBOX" newspack_integration_settings_esp_mailchimp_audience_id 'sandbox-audience'
 		# Stripe in test mode, with the source's live-mode keys left in.
 		set_json "$SANDBOX" woocommerce_stripe_settings '{"enabled":"yes","testmode":"yes","title":"Card","publishable_key":"pk_live_live","secret_key":"sk_live_live","test_publishable_key":"pk_test_sandbox","test_secret_key":"sk_test_sandbox"}'
 		# The tester switches the gateway on to configure it. The source has it off.
@@ -192,16 +207,33 @@ case "$PHASE" in
 		expect 'the sandbox should keep its own beehiiv publication' "$SANDBOX" newspack_integration_settings_beehiiv_publication_id "'pub_sandbox' === \$v"
 		expect 'the field mapping should travel with the kept ESP' "$SANDBOX" newspack_integration_outgoing_fields_beehiiv "array( 'sandbox_field' ) === \$v"
 		expect 'the list choice should travel with the kept ESP' "$SANDBOX" newspack_reader_activation_active_campaign_master_list "'sandbox-list' === \$v"
+		expect 'the audience choice should travel with the kept ESP' "$SANDBOX" newspack_integration_settings_esp_mailchimp_audience_id "'sandbox-audience' === \$v"
 		expect 'Stripe in test mode should keep its test keys and lose its live-mode ones' "$SANDBOX" woocommerce_stripe_settings "'yes' === \$v['testmode'] && 'yes' === \$v['enabled'] && 'sk_test_sandbox' === \$v['test_secret_key'] && 'pk_test_sandbox' === \$v['test_publishable_key'] && '' === \$v['secret_key'] && '' === \$v['publishable_key']"
 		expect 'the sandbox should keep the key of its own hub' "$SANDBOX" newspack_manager_api_key "'sandbox-hub-key' === \$v"
 		expect 'the sandbox should keep its own hub domain' "$SANDBOX" newspack_manager_request_domain "'sandbox-hub.example' === \$v"
-		expect 'the general scrub should still empty other integration credentials' "$SANDBOX" newspack_integration_settings_fundraiseup_api_key "'' === \$v"
+		expect 'the general scrub should still empty other integration credentials' "$SANDBOX" newspack_integration_settings_example_api_key "'' === \$v"
 		expect 'the kept services should be open' "$SANDBOX" sandbox_sync_block_http "is_array( \$v ) && in_array( 'https://jetpack.wordpress.com', \$v, true ) && in_array( 'https://public-api.wordpress.com', \$v, true ) && in_array( 'https://*.api-us1.com', \$v, true ) && in_array( 'https://api.beehiiv.com', \$v, true ) && in_array( 'https://api.stripe.com', \$v, true )"
 		expect 'the service of an erased connection should stay closed' "$SANDBOX" sandbox_sync_block_http "! in_array( 'https://news-api.apple.com', \$v, true )"
+		expect 'a kept ESP should open only the providers it has credentials for' "$SANDBOX" sandbox_sync_block_http "! in_array( 'https://*.api.mailchimp.com', \$v, true ) && ! in_array( 'https://api.createsend.com', \$v, true )"
+		expect 'the record should belong to this host and hold no credential' "$SANDBOX" sandbox_sync_connections "isset( \$v['_host'], \$v['_salt'], \$v['_live']['esp'] ) && false === strpos( json_encode( \$v ), 'live-esp-key' ) && false === strpos( json_encode( \$v ), 'live-beehiiv-key' )"
 		history_has '^ +connections: kept: Jetpack, Newsletter ESP, Stripe, Newspack Manager' || fail 'the history should name the kept connections'
 		wp plugin is-active woocommerce-gateway-stripe --path="$SANDBOX" || fail 'the gateway of a kept Stripe connection should stay active, although the source has it off'
 		! wp plugin is-active ss-zapier-bridge --path="$SANDBOX" || fail 'a denylisted plugin should still be deactivated'
 		wp plugin is-active stop-emails --path="$SANDBOX" || fail 'the Stop Emails plugin should stay active'
+		;;
+
+	paste-live)
+		# Someone puts a key of the source on the sandbox. A sync without the
+		# database brings no options of the source to compare with.
+		set_text "$SANDBOX" newspack_integration_settings_beehiiv_api_key 'live-beehiiv-key'
+		;;
+
+	verify-pasted)
+		record_is esp erased_same_as_live
+		record_is jetpack kept
+		expect 'a key of the source should be erased by a sync that brings no options' "$SANDBOX" newspack_integration_settings_beehiiv_api_key "'' === \$v"
+		expect 'the rest of that connection goes with it' "$SANDBOX" newspack_newsletters_active_campaign_key 'null === $v'
+		expect 'its service should be closed again' "$SANDBOX" sandbox_sync_block_http "array() === preg_grep( '/api-us1|beehiiv/', \$v ) && in_array( 'https://jetpack.wordpress.com', \$v, true )"
 		;;
 
 	*)

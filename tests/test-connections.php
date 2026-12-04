@@ -17,6 +17,7 @@ ss_assert_same( 'nope', Connections::label( 'nope' ), 'an unknown key is its own
 update_option(
 	Connections::OPT_STATE,
 	array(
+		'_host'   => 'example.com',
 		'jetpack' => 'kept',
 		'esp'     => 'bogus',
 		'nope'    => 'kept',
@@ -29,19 +30,77 @@ ss_assert_same( array(), Connections::record(), 'a record that is no array is no
 ss_test_reset_options();
 ss_assert_same( array(), Connections::record(), 'no record yet is an empty record' );
 
+// The record belongs to one site. A copy of this database serving another
+// host is a new sandbox: nothing has been decided there yet.
+update_option(
+	Connections::OPT_STATE,
+	array(
+		'_host'   => 'other.example',
+		'jetpack' => 'kept',
+	)
+);
+ss_assert_same( array(), Connections::record(), 'a record written on another host is no record here' );
+update_option( Connections::OPT_STATE, array( 'jetpack' => 'kept' ) );
+ss_assert_same( array(), Connections::record(), 'neither is a record that names no host' );
+ss_assert_same( 'example.com', Connections::site_host(), 'the host is the one this site answers on' );
+
+$connection_stored = Connections::state_to_store(
+	array(
+		'jetpack' => 'kept',
+		'nope'    => 'kept',
+	),
+	'a-salt',
+	array(
+		'esp'  => array( 'abc', 7 ),
+		'nope' => array( 'def' ),
+	)
+);
+ss_assert_same(
+	array(
+		'jetpack' => 'kept',
+		'_host'   => 'example.com',
+		'_salt'   => 'a-salt',
+		'_live'   => array( 'esp' => array( 'abc' ) ),
+	),
+	$connection_stored,
+	'what is stored: the outcomes, the host, and what identified live\'s accounts, for known connections only'
+);
+update_option( Connections::OPT_STATE, $connection_stored );
+ss_assert_same(
+	array(
+		'outcomes' => array( 'jetpack' => 'kept' ),
+		'salt'     => 'a-salt',
+		'live'     => array( 'esp' => array( 'abc' ) ),
+	),
+	Connections::stored_state(),
+	'and it reads back'
+);
+ss_test_reset_options();
+ss_assert_same(
+	array(
+		'outcomes' => array(),
+		'salt'     => '',
+		'live'     => array(),
+	),
+	Connections::stored_state(),
+	'no stored state is an empty state'
+);
+ss_assert( 1 === preg_match( '/^[a-f0-9]{32}$/', Connections::new_salt() ) && Connections::new_salt() !== Connections::new_salt(), 'a salt is random' );
+
 $connection_names = array(
 	'jetpack_options',
+	'newspack_integration_settings_esp_mailchimp_audience_id',
 	'newspack_newsletters_lists',
 	'newspack_mailchimp_api_key',
 	'newspack_integration_settings_beehiiv_api_key',
 	'newspack_integration_outgoing_fields_beehiiv',
-	'newspack_integration_settings_fundraiseup_api_key',
+	'newspack_integration_settings_example_api_key',
 	'blogname',
 );
 ss_assert_same(
-	array( 'newspack_integration_outgoing_fields_beehiiv', 'newspack_integration_settings_beehiiv_api_key', 'newspack_mailchimp_api_key', 'newspack_newsletters_lists' ),
+	array( 'newspack_integration_outgoing_fields_beehiiv', 'newspack_integration_settings_beehiiv_api_key', 'newspack_integration_settings_esp_mailchimp_audience_id', 'newspack_mailchimp_api_key', 'newspack_newsletters_lists' ),
 	Connections::option_names( 'esp', $connection_names ),
-	'the ESP unit: exact names, patterns and companions, sorted'
+	'the ESP unit: exact names, patterns and companions, sorted, with the list choices Reader Activation keeps for the account'
 );
 ss_assert_same(
 	array( 'newspack_integration_settings_beehiiv_api_key', 'newspack_mailchimp_api_key', 'newspack_newsletters_lists' ),
@@ -51,7 +110,7 @@ ss_assert_same(
 ss_assert_same( array( 'jetpack_options' ), Connections::option_names( 'jetpack', $connection_names ), 'a unit only lists the options that exist' );
 ss_assert_same( array(), Connections::option_names( 'nope', $connection_names ), 'an unknown connection has no options' );
 foreach ( Connections::registry() as $connection_key => $connection ) {
-	foreach ( array( 'label', 'help', 'exact', 'patterns', 'companions', 'always_delete', 'plugins', 'origins' ) as $connection_field ) {
+	foreach ( array( 'label', 'help', 'exact', 'patterns', 'companions', 'companion_patterns', 'always_delete', 'plugins', 'origins' ) as $connection_field ) {
 		ss_assert( array_key_exists( $connection_field, $connection ), "the {$connection_key} entry has its {$connection_field}" );
 	}
 	foreach ( $connection['plugins'] as $connection_plugin ) {
@@ -243,6 +302,51 @@ ss_assert_same(
 	'beehiiv on a test publication: kept, whatever else live uses'
 );
 ss_assert_same( 'none', Connections::decide( 'esp', true, true, array( 'newspack_newsletters_active_campaign_url' => 'https://account.api-us1.com' ), null ), 'an account URL without a key is no connection' );
+ss_assert_same(
+	'erased_same_as_live',
+	Connections::decide( 'esp', true, true, array( 'newspack_mailchimp_api_key' => 'live-us2' ), array( 'newspack_newsletters_mailchimp_api_key' => 'live-us2' ) ),
+	'live\'s Mailchimp key is recognised under the older option name live may still hold it in'
+);
+ss_assert_same(
+	'erased_same_as_live',
+	Connections::decide(
+		'esp',
+		true,
+		true,
+		array(
+			'newspack_integration_settings_activecampaign_api_key' => 'second-key',
+			'newspack_integration_settings_activecampaign_api_url' => 'https://ACCOUNT.api-us1.com/api/3',
+		),
+		array(
+			'newspack_newsletters_active_campaign_key' => 'first-key',
+			'newspack_newsletters_active_campaign_url' => 'account.api-us1.com',
+		)
+	),
+	'one ActiveCampaign account is recognised by its host, whichever of the two places stores it and however the URL is written'
+);
+
+// A sync that brings no live options compares with what identified live's
+// accounts at the last sync that did.
+$connection_salt  = 'unit-salt';
+$connection_known = array(
+	'salt' => $connection_salt,
+	'live' => Connections::fingerprints(
+		array(
+			'newspack_newsletters_mailchimp_api_key' => 'live-us2',
+			'newspack_manager_api_key'               => 'live-key',
+			'woocommerce_stripe_settings'            => array( 'secret_key' => 'sk_live_shared' ),
+		),
+		$connection_salt
+	),
+);
+ss_assert_same( 'erased_same_as_live', Connections::decide( 'esp', true, true, array( 'newspack_mailchimp_api_key' => 'live-us2' ), null, $connection_known ), 'live\'s key pasted on the sandbox is caught by a sync that brings no live options' );
+ss_assert_same( 'kept', Connections::decide( 'esp', true, true, array( 'newspack_mailchimp_api_key' => 'test-us1' ), null, $connection_known ), 'a key of the sandbox\'s own is still kept by such a sync' );
+ss_assert_same( 'erased_same_as_live', Connections::decide( 'manager', true, true, $manager_live, null, $connection_known ), 'the same holds for the hub key' );
+ss_assert_same( 'erased_same_as_live', Connections::decide( 'stripe', true, true, $stripe_on_live, null, $connection_known ), 'and for Stripe outside test mode with live\'s live key' );
+ss_assert_same( 'kept', Connections::decide( 'manager', true, true, $manager_live, null, array() ), 'with nothing remembered about live there is nothing to compare with' );
+ss_assert( false === strpos( (string) wp_json_encode( $connection_known ), 'live-us2' ) && false === strpos( (string) wp_json_encode( $connection_known ), 'sk_live_shared' ), 'what is remembered about live\'s accounts does not contain their credentials' );
+ss_assert_same( array( 'esp', 'stripe', 'manager' ), array_keys( $connection_known['live'] ), 'only connections live has are remembered' );
+ss_assert( $connection_known['live'] !== Connections::fingerprints( array( 'newspack_manager_api_key' => 'live-key' ), 'another-salt' ), 'and it depends on this sandbox\'s salt' );
 
 // Values that are not what their plugin stores must not warn or count.
 ss_assert_same(
@@ -274,6 +378,11 @@ ss_assert_same(
 	),
 	Connections::decide_all( array( 'jetpack', 'manager' ), array( 'manager' => 'none' ), $manager_own, null ),
 	'every connection gets an outcome: ticked ones by the record and what the sandbox has, the others erased'
+);
+ss_assert_same(
+	'erased_same_as_live',
+	Connections::decide_all( array( 'manager' ), array( 'manager' => 'kept' ), $manager_live, null, $connection_known )['manager'],
+	'what is remembered about live is used for every connection'
 );
 ss_assert_same(
 	'erased_first_sync',
@@ -382,7 +491,7 @@ ss_assert_same( array( '', '', '', '' ), array( $stripe_kept['publishable_key'],
 ss_assert_same( array(), $stripe_kept['webhook_data'] ?? null, 'live-mode webhook data is emptied' );
 ss_assert_same( $stripe_full['test_webhook_data'], $stripe_kept['test_webhook_data'] ?? null, 'test-mode webhook data is kept' );
 ss_assert_same( 'no', $stripe_kept['testmode'] ?? null, 'keeping does not change the mode' );
-ss_assert_same( $stripe_full, Connections::kept_value( 'stripe', 'kept_off', 'woocommerce_stripe_settings', $stripe_full ), 'Stripe kept outside test mode is left exactly as it is' );
+ss_assert_same( array_merge( $stripe_full, array( 'enabled' => '' ) ), Connections::kept_value( 'stripe', 'kept_off', 'woocommerce_stripe_settings', $stripe_full ), 'Stripe kept outside test mode keeps every key and has its gateway disabled: switched off whichever safety rules run' );
 ss_assert_same( array( 'api_key' => 'k' ), Connections::kept_value( 'apple-news', 'kept', 'apple_news_settings', array( 'api_key' => 'k' ) ), 'other kept connections are left exactly as they are' );
 ss_assert_same( 'a-string', Connections::kept_value( 'stripe', 'kept', 'woocommerce_stripe_settings', 'a-string' ), 'kept Stripe settings that are no array are left alone' );
 
@@ -457,6 +566,8 @@ ss_assert_same( 'https://hub.example', Connections::hub_origin( 'https://Hub.exa
 ss_assert_same( 'https://hub.example:8443', Connections::hub_origin( 'https://hub.example:8443' ), 'a port is part of the origin' );
 ss_assert_same( '', Connections::hub_origin( 'http://hub.example' ), 'a hub that is not https is not opened' );
 ss_assert_same( '', Connections::hub_origin( 'not a url' ), 'a hub address that is no URL is not opened' );
+ss_assert_same( '', Connections::hub_origin( 'https://*.example' ), 'a hub address cannot name a wildcard host' );
+ss_assert_same( '', Connections::hub_origin( 'https://hub_.example' ), 'nor a host that is no hostname' );
 ss_assert_same( '', Connections::hub_origin( array( 'https://hub.example' ) ), 'a hub address that is no string is not opened' );
 ss_assert_same( array(), Connections::origins( 'manager' ), 'without a hub address the Manager connection opens nothing' );
 ss_assert_same( array( 'https://news-api.apple.com' ), Connections::origins( 'apple-news' ), 'a connection opens its own service' );
@@ -473,6 +584,25 @@ $connection_open = Connections::allowed_origins(
 );
 ss_assert_same( array( 'https://jetpack.wordpress.com', 'https://public-api.wordpress.com' ), $connection_open, 'only a kept connection opens its service' );
 ss_assert_same( array(), Connections::allowed_origins( array() ), 'no outcomes, nothing opened' );
+ss_assert_same(
+	array( 'https://api.beehiiv.com' ),
+	Connections::allowed_origins( array( 'esp' => 'kept' ), array( 'newspack_integration_settings_beehiiv_api_key' => 'test-key' ) ),
+	'a kept ESP opens the provider it has credentials for, not every provider'
+);
+ss_assert_same(
+	array( 'https://*.api.mailchimp.com', 'https://*.api-us1.com' ),
+	Connections::allowed_origins(
+		array( 'esp' => 'kept' ),
+		array(
+			'newspack_mailchimp_api_key' => 'test-us1',
+			'newspack_newsletters_active_campaign_key' => 'test-key',
+			'newspack_integration_settings_beehiiv_api_key' => '',
+		)
+	),
+	'two providers with credentials open two services'
+);
+ss_assert_same( array(), Connections::allowed_origins( array( 'esp' => 'kept' ), array() ), 'a kept ESP without credentials opens nothing' );
+ss_assert( in_array( 'https://api.beehiiv.com', Connections::origins( 'esp' ), true ) && in_array( 'https://*.api.mailchimp.com', Connections::origins( 'esp' ), true ), 'setting an ESP up may reach any supported provider: which one is not known yet' );
 ss_assert( in_array( 'https://api.stripe.com', Connections::allowed_origins( array( 'stripe' => 'kept' ) ), true ), 'kept Stripe opens the Stripe API' );
 
 ss_test_section( 'Connections: only test keys reach Stripe' );
@@ -493,6 +623,19 @@ ss_assert( ! Connections::request_permitted( $stripe_api, 'not-an-array' ), 'req
 ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => array( 'Authorization' => 'Basic !!!not-base64!!!' ) ) ), 'credentials that cannot be read are refused' );
 ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => array( 'Authorization' => 'Bearer sk_test' ) ) ), 'a key that only resembles a test key is refused' );
 ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => array( 'Authorization' => array( 'Bearer sk_test_51abc' ) ) ) ), 'a header that is no string is refused' );
+ss_assert(
+	! Connections::request_permitted(
+		$stripe_api,
+		array(
+			'headers' => array(
+				'Authorization' => 'Bearer sk_test_51abc',
+				'authorization' => 'Bearer sk_live_51abc',
+			),
+		)
+	),
+	'a live key behind a test key is refused: every credential a request carries must be a test key'
+);
+ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => "Authorization: Bearer sk_test_51abc\r\nauthorization: Bearer sk_live_51abc\r\n" ) ), 'in a header string too' );
 ss_assert( ! Connections::request_permitted( 'https://API.Stripe.com/v1/charges', $stripe_basic( 'sk_live_51abc' ) ), 'the host is matched without regard to case' );
 ss_assert( Connections::request_permitted( 'https://news-api.apple.com/channels/abc', array() ), 'requests to other services are not this check\'s concern' );
 ss_assert( Connections::request_permitted( 'not a url', array() ), 'neither are strings that are no URL: the allowlist refuses those' );
@@ -633,10 +776,14 @@ ss_assert( '' !== $connection_status['esp']['help'], 'each connection carries it
 update_option( Safety::OPT_BLOCK_HTTP, array( 'https://live.example', 'https://jetpack.wordpress.com', 'https://public-api.wordpress.com' ) );
 update_option(
 	Connections::OPT_STATE,
-	array(
-		'jetpack' => 'kept',
-		'stripe'  => 'kept_off',
-		'esp'     => 'erased_same_as_live',
+	Connections::state_to_store(
+		array(
+			'jetpack' => 'kept',
+			'stripe'  => 'kept_off',
+			'esp'     => 'erased_same_as_live',
+		),
+		'a-salt',
+		array()
 	)
 );
 $connection_status = Connections::status();

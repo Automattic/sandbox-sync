@@ -377,8 +377,17 @@ class Safety {
 			}
 
 			// Last: only a safety pass that got this far has decided anything.
+			// What identified live's accounts is stored with it, as keyed
+			// hashes: fresh from a sync that brought live's options, else as
+			// it was remembered.
 			if ( null !== $connections ) {
-				update_option( Connections::OPT_STATE, $outcomes, false );
+				$stored = Connections::stored_state();
+				$known  = isset( $connections['known']['salt'], $connections['known']['live'] ) && is_array( $connections['known']['live'] ) ? $connections['known'] : $stored;
+				update_option(
+					Connections::OPT_STATE,
+					Connections::state_to_store( $outcomes, '' !== (string) $known['salt'] ? $known['salt'] : Connections::new_salt(), $known['live'] ),
+					false
+				);
 			}
 
 			return $log;
@@ -402,7 +411,12 @@ class Safety {
 	private static function apply_connections( $outcomes ) {
 		global $wpdb;
 
-		$names   = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options}" );
+		$names = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options}" );
+		// An options table is never empty. An empty list is a failed read, and
+		// going on would record connections as erased that are still there.
+		if ( empty( $names ) || '' !== (string) $wpdb->last_error ) {
+			return new \WP_Error( 'connection_read', 'Could not list the options to settle the sandbox connections: ' . $wpdb->last_error );
+		}
 		$settled = array();
 		foreach ( Connections::registry() as $key => $entry ) {
 			$outcome = isset( $outcomes[ $key ] ) ? $outcomes[ $key ] : '';
@@ -864,7 +878,10 @@ class Safety {
 			return array();
 		}
 		$constants = array();
-		foreach ( preg_split( '/\R/', $block[1] ) as $line ) {
+		// On line feeds only, which is what build_config_block() writes: a
+		// byte-wise "any line break" would also split inside a multibyte
+		// character and lose the constant it belongs to.
+		foreach ( explode( "\n", $block[1] ) as $line ) {
 			if ( 1 !== preg_match( '/^\s*if \( ! defined\( \'([A-Za-z_][A-Za-z0-9_]*)\' \) \) \{ define\( \'\1\', (.+) \); \}\s*$/', $line, $match ) ) {
 				continue;
 			}

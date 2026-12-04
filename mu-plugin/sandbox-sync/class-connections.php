@@ -24,8 +24,15 @@ defined( 'ABSPATH' ) || exit;
 class Connections {
 
 	/**
-	 * The last outcome per connection: key => outcome. A connection with an
-	 * entry has been decided once on this sandbox. Survives the swap.
+	 * What this sandbox remembers about its connections. Survives the swap.
+	 *  - <connection key> => the outcome of the last sync. A connection with
+	 *    an entry has been decided once on this sandbox.
+	 *  - _host: the host the record was written on. A copy of this database
+	 *    that serves another host is another sandbox, and starts over.
+	 *  - _live: per connection, keyed hashes of what identified live's
+	 *    account at the last sync that brought live's options. A sync that
+	 *    brings none compares with these. Never the values themselves.
+	 *  - _salt: the key of those hashes, random per sandbox.
 	 */
 	const OPT_STATE = 'sandbox_sync_connections';
 
@@ -50,8 +57,9 @@ class Connections {
 	 *  - label, help: for the sync options
 	 *  - exact, patterns: its options, kept or erased as a unit (fnmatch
 	 *    patterns, case-insensitive)
-	 *  - companions: options that belong to the account without being
-	 *    credentials; kept with the unit, left alone by an erase
+	 *  - companions, companion_patterns: options that belong to the account
+	 *    without being credentials; kept with the unit, left alone by an
+	 *    erase and by the scrub rules
 	 *  - always_delete: never kept and never left behind
 	 *  - plugins: its own plugin, by exact file: a pattern would spare
 	 *    every other plugin that matches it
@@ -61,24 +69,33 @@ class Connections {
 	 * @return array[]
 	 */
 	public static function registry() {
-		$integrations = array( 'beehiiv', 'activecampaign' );
 		$esp_patterns = (array) apply_filters( 'sandbox_sync_newsletter_scrub_patterns', Safety::NEWSLETTER_OPTION_PATTERNS );
 		$esp_fields   = array();
-		foreach ( $integrations as $integration ) {
-			$esp_patterns[] = 'newspack_integration_settings_' . $integration . '_*';
+		// Integrations built on Newspack's integrations framework. "esp" is
+		// Reader Activation's own: it holds no credential, only the audience
+		// and list choices, which belong to the account all the same.
+		foreach ( array( 'beehiiv', 'activecampaign', 'esp' ) as $integration ) {
+			if ( 'esp' !== $integration ) {
+				$esp_patterns[] = 'newspack_integration_settings_' . $integration . '_*';
+			}
 			foreach ( array( 'incoming_fields', 'outgoing_fields', 'metadata_prefix' ) as $kind ) {
 				$esp_fields[] = 'newspack_integration_' . $kind . '_' . $integration;
 			}
 		}
 		$esp_patterns[] = 'newspack_beehiiv_*';
+		$esp_origins    = array();
+		foreach ( self::ESP_ORIGINS as $origins ) {
+			$esp_origins = array_merge( $esp_origins, $origins );
+		}
 
 		return array(
 			'jetpack'    => array(
 				'label'         => 'Jetpack',
 				'help'          => 'The site connection, and the tokens of users who have the same ID and login on live. Connect Jetpack with a user that exists on live, or reconnect that user after a sync. Publicize, subscriptions and enhanced distribution stay off.',
-				'exact'         => array( 'jetpack_options', 'jetpack_private_options' ),
-				'patterns'      => array(),
-				'companions'    => array(),
+				'exact'              => array( 'jetpack_options', 'jetpack_private_options' ),
+				'patterns'           => array(),
+				'companions'         => array(),
+				'companion_patterns' => array(),
 				'always_delete' => array( 'jetpack_secrets' ),
 				'plugins'       => array( 'jetpack/jetpack.php' ),
 				'origins'       => array( 'https://jetpack.wordpress.com', 'https://public-api.wordpress.com' ),
@@ -86,43 +103,45 @@ class Connections {
 			'apple-news' => array(
 				'label'         => 'Apple News',
 				'help'          => 'The channel, API key and secret of Publish to Apple News. Posts synced from live still carry the article IDs of live\'s channel.',
-				'exact'         => array( 'apple_news_settings' ),
-				'patterns'      => array(),
-				'companions'    => array(),
+				'exact'              => array( 'apple_news_settings' ),
+				'patterns'           => array(),
+				'companions'         => array(),
+				'companion_patterns' => array(),
 				'always_delete' => array(),
 				'plugins'       => array( 'publish-to-apple-news/apple-news.php' ),
 				'origins'       => array( 'https://news-api.apple.com' ),
 			),
 			'esp'        => array(
 				'label'         => 'Newsletter ESP',
-				'help'          => 'The newsletter provider and its keys, including beehiiv and ActiveCampaign through Newspack\'s integrations (beehiiv also needs NEWSPACK_BEEHIIV_ENABLED in this sandbox\'s wp-config.php). A second key for the same account as live\'s is not detected: use a test account.',
-				'exact'         => Safety::NEWSLETTER_OPTIONS_TO_DELETE,
-				'patterns'      => array_values( array_unique( $esp_patterns ) ),
-				'companions'    => array_merge(
+				'help'          => 'The newsletter provider and its keys, including beehiiv and ActiveCampaign through Newspack\'s integrations, with the audience and list choices that go with the account. A second key for the same account as live\'s is not always detected: use a test account. That account receives the reader data this sandbox syncs to it.',
+				'exact'              => Safety::NEWSLETTER_OPTIONS_TO_DELETE,
+				'patterns'           => array_values( array_unique( $esp_patterns ) ),
+				// The list choices, under their current names and the ones
+				// they are migrated from.
+				'companions'         => array_merge(
 					$esp_fields,
 					array(
 						'newspack_reader_activation_mailchimp_audience_id',
+						'newspack_reader_activation_mailchimp_reader_default_status',
 						'newspack_reader_activation_active_campaign_master_list',
 						'newspack_reader_activation_constant_contact_list_id',
+						'newspack_reader_activation_sync_esp_delete',
 					)
 				),
+				'companion_patterns' => array( 'newspack_integration_settings_esp_*' ),
 				'always_delete' => array(),
 				'plugins'       => array( 'newspack-newsletters/newspack-newsletters.php' ),
-				'origins'       => array(
-					'https://*.api.mailchimp.com',
-					'https://*.api-us1.com',
-					'https://api.cc.email',
-					'https://authz.constantcontact.com',
-					'https://api.createsend.com',
-					'https://api.beehiiv.com',
-				),
+				// Every supported provider: what setting one up may reach.
+				// A kept connection opens only those it has credentials for.
+				'origins'       => array_values( array_unique( $esp_origins ) ),
 			),
 			'stripe'     => array(
 				'label'         => 'Stripe',
 				'help'          => 'The settings of WooCommerce Stripe Gateway. Kept working only in test mode, and only test keys may reach Stripe from a sandbox.',
-				'exact'         => array( 'woocommerce_stripe_settings', 'woocommerce_stripe_account_settings', 'woocommerce_stripe_api_settings' ),
-				'patterns'      => array(),
-				'companions'    => array(),
+				'exact'              => array( 'woocommerce_stripe_settings', 'woocommerce_stripe_account_settings', 'woocommerce_stripe_api_settings' ),
+				'patterns'           => array(),
+				'companions'         => array(),
+				'companion_patterns' => array(),
 				'always_delete' => array(),
 				'plugins'       => array( 'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php' ),
 				'origins'       => array( 'https://api.stripe.com' ),
@@ -130,9 +149,10 @@ class Connections {
 			'manager'    => array(
 				'label'         => 'Newspack Manager',
 				'help'          => 'The key this sandbox\'s own hub issued to it. While ticked, the plugin is not deactivated, so a hub can issue one.',
-				'exact'         => array( 'newspack_manager_api_key', 'newspack_manager_last_request', 'newspack_manager_request_domain' ),
-				'patterns'      => array(),
-				'companions'    => array(),
+				'exact'              => array( 'newspack_manager_api_key', 'newspack_manager_last_request', 'newspack_manager_request_domain' ),
+				'patterns'           => array(),
+				'companions'         => array(),
+				'companion_patterns' => array(),
 				'always_delete' => array(),
 				'plugins'       => array( 'newspack-manager/newspack-manager.php' ),
 				'origins'       => array(),
@@ -170,23 +190,109 @@ class Connections {
 	}
 
 	/**
-	 * The stored record, reduced to what can be trusted: known connections
-	 * with a known outcome.
+	 * The host this site answers on, as the record stores it.
+	 *
+	 * @return string Lower-case host, with the port when there is one.
+	 */
+	public static function site_host() {
+		$parts = wp_parse_url( home_url() );
+		$host  = is_array( $parts ) && ! empty( $parts['host'] ) ? strtolower( $parts['host'] ) : '';
+		return '' !== $host && ! empty( $parts['port'] ) ? $host . ':' . (int) $parts['port'] : $host;
+	}
+
+	/**
+	 * What is stored, reduced to what can be trusted: known connections
+	 * with a known outcome, and nothing at all when the record was written
+	 * on another host.
+	 *
+	 * @return array{outcomes:array<string,string>,salt:string,live:array<string,string[]>}
+	 */
+	public static function stored_state() {
+		$state  = array(
+			'outcomes' => array(),
+			'salt'     => '',
+			'live'     => array(),
+		);
+		$stored = get_option( self::OPT_STATE );
+		if ( ! is_array( $stored ) || ! isset( $stored['_host'] ) || '' === self::site_host() || self::site_host() !== $stored['_host'] ) {
+			return $state;
+		}
+		$state['salt'] = isset( $stored['_salt'] ) && is_string( $stored['_salt'] ) ? $stored['_salt'] : '';
+		foreach ( self::keys() as $key ) {
+			if ( isset( $stored[ $key ] ) && is_string( $stored[ $key ] ) && in_array( $stored[ $key ], self::OUTCOMES, true ) ) {
+				$state['outcomes'][ $key ] = $stored[ $key ];
+			}
+			if ( isset( $stored['_live'][ $key ] ) && is_array( $stored['_live'][ $key ] ) ) {
+				$hashes = array_values( array_filter( $stored['_live'][ $key ], 'is_string' ) );
+				if ( ! empty( $hashes ) ) {
+					$state['live'][ $key ] = $hashes;
+				}
+			}
+		}
+		return $state;
+	}
+
+	/**
+	 * The connections decided before on this sandbox.
 	 *
 	 * @return array<string,string> key => outcome.
 	 */
 	public static function record() {
-		$stored = get_option( self::OPT_STATE );
-		$record = array();
-		if ( ! is_array( $stored ) ) {
-			return $record;
-		}
+		return self::stored_state()['outcomes'];
+	}
+
+	/**
+	 * The record to store once a sync has settled every connection.
+	 *
+	 * @param array  $outcomes key => outcome.
+	 * @param string $salt     The key of the hashes in $live.
+	 * @param array  $live     fingerprints() of live's accounts.
+	 * @return array The option value.
+	 */
+	public static function state_to_store( $outcomes, $salt, $live ) {
+		$state = array();
+		$known = array();
 		foreach ( self::keys() as $key ) {
-			if ( isset( $stored[ $key ] ) && is_string( $stored[ $key ] ) && in_array( $stored[ $key ], self::OUTCOMES, true ) ) {
-				$record[ $key ] = $stored[ $key ];
+			if ( isset( $outcomes[ $key ] ) && in_array( $outcomes[ $key ], self::OUTCOMES, true ) ) {
+				$state[ $key ] = $outcomes[ $key ];
+			}
+			$hashes = isset( $live[ $key ] ) && is_array( $live[ $key ] ) ? array_values( array_filter( $live[ $key ], 'is_string' ) ) : array();
+			if ( ! empty( $hashes ) ) {
+				$known[ $key ] = $hashes;
 			}
 		}
-		return $record;
+		$state['_host'] = self::site_host();
+		$state['_salt'] = (string) $salt;
+		$state['_live'] = $known;
+		return $state;
+	}
+
+	/** @return string A new key for the hashes of one sandbox. */
+	public static function new_salt() {
+		return bin2hex( random_bytes( 16 ) );
+	}
+
+	/**
+	 * Keyed hashes of what identifies the account behind each connection in
+	 * a set of options. Lets a later sync recognise live's credentials on
+	 * the sandbox without the sandbox storing them.
+	 *
+	 * @param array  $values Option name => value.
+	 * @param string $salt   This sandbox's key.
+	 * @return array<string,string[]> key => hashes, for the connections that have any.
+	 */
+	public static function fingerprints( $values, $salt ) {
+		$prints = array();
+		foreach ( self::keys() as $key ) {
+			$hashes = array();
+			foreach ( self::identity( $key, $values )['match'] as $value ) {
+				$hashes[] = hash_hmac( 'sha256', $value, (string) $salt );
+			}
+			if ( ! empty( $hashes ) ) {
+				$prints[ $key ] = array_values( array_unique( $hashes ) );
+			}
+		}
+		return $prints;
 	}
 
 	/**
@@ -202,11 +308,12 @@ class Connections {
 		if ( ! isset( $registry[ $key ] ) ) {
 			return array();
 		}
-		$entry = $registry[ $key ];
-		$exact = $with_companions ? array_merge( $entry['exact'], $entry['companions'] ) : $entry['exact'];
-		$names = array_merge(
+		$entry    = $registry[ $key ];
+		$exact    = $with_companions ? array_merge( $entry['exact'], $entry['companions'] ) : $entry['exact'];
+		$patterns = $with_companions ? array_merge( $entry['patterns'], $entry['companion_patterns'] ) : $entry['patterns'];
+		$names    = array_merge(
 			array_intersect( (array) $all_names, $exact ),
-			Safety::match_patterns( $entry['patterns'], (array) $all_names )
+			Safety::match_patterns( $patterns, (array) $all_names )
 		);
 		$names = array_values( array_unique( array_filter( $names, 'is_string' ) ) );
 		sort( $names, SORT_STRING );
@@ -240,6 +347,19 @@ class Connections {
 	const ESP_URL_FIELDS = array(
 		'newspack_newsletters_active_campaign_url',
 		'newspack_integration_settings_activecampaign_api_url',
+	);
+
+	// The service behind each ESP credential. Two providers give every
+	// account its own API host, hence the host suffixes.
+	const ESP_ORIGINS = array(
+		'newspack_mailchimp_api_key'                               => array( 'https://*.api.mailchimp.com' ),
+		'newspack_newsletters_mailchimp_api_key'                   => array( 'https://*.api.mailchimp.com' ),
+		'newspack_newsletters_active_campaign_key'                 => array( 'https://*.api-us1.com' ),
+		'newspack_integration_settings_activecampaign_api_key'     => array( 'https://*.api-us1.com' ),
+		'newspack_newsletters_constant_contact_api_access_token'   => array( 'https://api.cc.email', 'https://authz.constantcontact.com' ),
+		'newspack_newsletters_constant_contact_api_refresh_token'  => array( 'https://api.cc.email', 'https://authz.constantcontact.com' ),
+		'newspack_newsletters_campaign_monitor_api_key'            => array( 'https://api.createsend.com' ),
+		'newspack_integration_settings_beehiiv_api_key'            => array( 'https://api.beehiiv.com' ),
 	);
 
 	const APPLE_NEWS_CREDENTIALS = array( 'api_key', 'api_secret', 'api_config_file', 'api_config_file_input' );
@@ -314,7 +434,7 @@ class Connections {
 				$match = $credentials;
 				foreach ( self::ESP_IDENTIFIERS as $name ) {
 					$text           = self::text( $values[ $name ] ?? '' );
-					$match[ $name ] = in_array( $name, self::ESP_URL_FIELDS, true ) ? strtolower( rtrim( $text, '/' ) ) : $text;
+					$match[ $name ] = in_array( $name, self::ESP_URL_FIELDS, true ) ? self::url_host( $text ) : $text;
 				}
 				break;
 
@@ -363,9 +483,11 @@ class Connections {
 	 * @param bool       $seen    Whether an earlier sync decided it on this sandbox.
 	 * @param array      $sandbox The sandbox's identity options: name => value.
 	 * @param array|null $live    Live's incoming ones, or null when this sync replaces no options.
+	 * @param array      $known   What stored_state() remembers of live's accounts ('salt', 'live'): what a
+	 *                            sync that brings no live options compares with.
 	 * @return string One of the outcome constants.
 	 */
-	public static function decide( $key, $ticked, $seen, $sandbox, $live ) {
+	public static function decide( $key, $ticked, $seen, $sandbox, $live, $known = array() ) {
 		if ( ! $ticked ) {
 			return self::ERASED;
 		}
@@ -383,13 +505,22 @@ class Connections {
 		if ( 'stripe' === $key && self::stripe_test_mode( $sandbox ) ) {
 			return self::KEPT;
 		}
+		// One identifying value in common is the same account, under whichever
+		// option either side holds it: a provider may read a key from an older
+		// option name that live never rewrote.
 		if ( null !== $live ) {
-			$theirs = self::identity( $key, $live );
-			foreach ( $own['match'] as $field => $value ) {
-				if ( isset( $theirs['match'][ $field ] ) && $theirs['match'][ $field ] === $value ) {
-					return self::ERASED_SAME_AS_LIVE;
-				}
+			$theirs = array_values( self::identity( $key, $live )['match'] );
+			$mine   = array_values( $own['match'] );
+		} else {
+			$salt   = isset( $known['salt'] ) && is_string( $known['salt'] ) ? $known['salt'] : '';
+			$theirs = '' !== $salt && isset( $known['live'][ $key ] ) && is_array( $known['live'][ $key ] ) ? $known['live'][ $key ] : array();
+			$mine   = array();
+			foreach ( empty( $theirs ) ? array() : $own['match'] as $value ) {
+				$mine[] = hash_hmac( 'sha256', $value, $salt );
 			}
+		}
+		if ( array() !== array_intersect( $mine, $theirs ) ) {
+			return self::ERASED_SAME_AS_LIVE;
 		}
 		return 'stripe' === $key ? self::KEPT_OFF : self::KEPT;
 	}
@@ -401,12 +532,13 @@ class Connections {
 	 * @param array      $record  record(): the connections decided before.
 	 * @param array      $sandbox The sandbox's identity options: name => value.
 	 * @param array|null $live    Live's incoming ones, or null when this sync replaces no options.
+	 * @param array      $known   What stored_state() remembers of live's accounts, for a sync without live's options.
 	 * @return array<string,string> key => outcome.
 	 */
-	public static function decide_all( $ticked, $record, $sandbox, $live ) {
+	public static function decide_all( $ticked, $record, $sandbox, $live, $known = array() ) {
 		$outcomes = array();
 		foreach ( self::keys() as $key ) {
-			$outcomes[ $key ] = self::decide( $key, in_array( $key, (array) $ticked, true ), isset( $record[ $key ] ), $sandbox, $live );
+			$outcomes[ $key ] = self::decide( $key, in_array( $key, (array) $ticked, true ), isset( $record[ $key ] ), $sandbox, $live, $known );
 		}
 		return $outcomes;
 	}
@@ -496,10 +628,10 @@ class Connections {
 	}
 
 	/**
-	 * What a kept option becomes. Only Stripe kept in test mode changes: its
+	 * What a kept option becomes. Only Stripe changes. Kept in test mode, its
 	 * live-mode credentials are emptied, so that switching test mode off on
 	 * the sandbox afterwards cannot reach a real account. Kept outside test
-	 * mode, nothing is touched: those settings are switched off, not used.
+	 * mode, no key is touched and the gateway is disabled.
 	 *
 	 * @param string $key     Connection key.
 	 * @param string $outcome The connection's outcome.
@@ -508,8 +640,17 @@ class Connections {
 	 * @return mixed The value to keep.
 	 */
 	public static function kept_value( $key, $outcome, $name, $value ) {
-		if ( 'stripe' === $key && self::KEPT === $outcome && 'woocommerce_stripe_settings' === $name && is_array( $value ) ) {
+		if ( 'stripe' !== $key || 'woocommerce_stripe_settings' !== $name || ! is_array( $value ) ) {
+			return $value;
+		}
+		if ( self::KEPT === $outcome ) {
 			return self::without_stripe_credentials( $value, false );
+		}
+		// Kept outside test mode: every key stays, and the gateway is
+		// disabled in its own settings. "Switched off" must not depend on the
+		// plugin denylist or the HTTP block, which are rules one can untick.
+		if ( self::KEPT_OFF === $outcome && array_key_exists( 'enabled', $value ) ) {
+			$value['enabled'] = '';
 		}
 		return $value;
 	}
@@ -628,6 +769,11 @@ class Connections {
 		if ( ! is_array( $parts ) || empty( $parts['host'] ) || ! isset( $parts['scheme'] ) || 'https' !== strtolower( $parts['scheme'] ) ) {
 			return '';
 		}
+		// A hostname and nothing else: "*.example" would read as a wildcard
+		// entry once it is on the allowlist.
+		if ( 1 !== preg_match( '/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i', $parts['host'] ) ) {
+			return '';
+		}
 		return 'https://' . strtolower( $parts['host'] ) . ( ! empty( $parts['port'] ) ? ':' . (int) $parts['port'] : '' );
 	}
 
@@ -651,16 +797,29 @@ class Connections {
 
 	/**
 	 * Origins the sandbox may reach after a sync: the service of each kept
-	 * connection, and nothing else.
+	 * connection, and nothing else. For the ESP that is the provider it has
+	 * credentials for, not every provider: an open origin is open to every
+	 * plugin, and another plugin may hold live's key for another provider.
 	 *
-	 * @param array $outcomes key => outcome.
+	 * @param array      $outcomes key => outcome.
+	 * @param array|null $values   The sandbox's identity options now; null reads them.
 	 * @return string[]
 	 */
-	public static function allowed_origins( $outcomes ) {
+	public static function allowed_origins( $outcomes, $values = null ) {
 		$origins = array();
 		foreach ( self::keys() as $key ) {
-			if ( isset( $outcomes[ $key ] ) && self::KEPT === $outcomes[ $key ] ) {
+			if ( ! isset( $outcomes[ $key ] ) || self::KEPT !== $outcomes[ $key ] ) {
+				continue;
+			}
+			if ( 'esp' !== $key ) {
 				$origins = array_merge( $origins, self::origins( $key ) );
+				continue;
+			}
+			$values = null === $values ? self::current_values() : $values;
+			foreach ( self::ESP_ORIGINS as $name => $service ) {
+				if ( '' !== self::text( isset( $values[ $name ] ) ? $values[ $name ] : '' ) ) {
+					$origins = array_merge( $origins, $service );
+				}
 			}
 		}
 		return array_values( array_unique( $origins ) );
@@ -682,17 +841,29 @@ class Connections {
 		if ( ! is_string( $host ) || self::STRIPE_API_HOST !== strtolower( $host ) ) {
 			return true;
 		}
-		return 1 === preg_match( '/^(sk|rk|pk)_test_./', self::request_credential( $args ) );
+		$credentials = self::request_credentials( $args );
+		if ( empty( $credentials ) ) {
+			return false;
+		}
+		// Every one of them: a test key must not vouch for a live key sent
+		// beside it under a differently-cased header name.
+		foreach ( $credentials as $credential ) {
+			if ( 1 !== preg_match( '/^(sk|rk|pk)_test_./', $credential ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
-	 * The API key a request authenticates with: the token of a Bearer
-	 * header, or the user of a Basic one.
+	 * The API keys a request authenticates with: the token of each Bearer
+	 * header, the user of each Basic one. An Authorization header that
+	 * cannot be read counts as an empty key, which is no test key.
 	 *
 	 * @param mixed $args Request arguments.
-	 * @return string The key, or '' when none can be read.
+	 * @return string[] One entry per Authorization header.
 	 */
-	private static function request_credential( $args ) {
+	private static function request_credentials( $args ) {
 		$headers = is_array( $args ) && isset( $args['headers'] ) ? $args['headers'] : array();
 		if ( is_string( $headers ) ) {
 			$lines   = preg_split( '/\r\n|\r|\n/', $headers );
@@ -700,23 +871,32 @@ class Connections {
 			foreach ( false === $lines ? array() : $lines as $line ) {
 				$colon = strpos( $line, ':' );
 				if ( false !== $colon ) {
-					$headers[ trim( substr( $line, 0, $colon ) ) ] = trim( substr( $line, $colon + 1 ) );
+					$headers[] = array( trim( substr( $line, 0, $colon ) ), trim( substr( $line, $colon + 1 ) ) );
 				}
 			}
+		} else {
+			$pairs = array();
+			foreach ( is_array( $headers ) ? $headers : array() as $name => $value ) {
+				$pairs[] = array( $name, $value );
+			}
+			$headers = $pairs;
 		}
-		foreach ( is_array( $headers ) ? $headers : array() as $name => $value ) {
-			if ( 'authorization' !== strtolower( (string) $name ) || ! is_string( $value ) ) {
+		$credentials = array();
+		foreach ( $headers as $header ) {
+			list( $name, $value ) = $header;
+			if ( 'authorization' !== strtolower( (string) $name ) ) {
 				continue;
 			}
-			if ( 1 === preg_match( '/^\s*Bearer\s+(\S+)\s*$/i', $value, $bearer ) ) {
-				return $bearer[1];
+			$credential = '';
+			if ( is_string( $value ) && 1 === preg_match( '/^\s*Bearer\s+(\S+)\s*$/i', $value, $bearer ) ) {
+				$credential = $bearer[1];
+			} elseif ( is_string( $value ) && 1 === preg_match( '/^\s*Basic\s+(\S+)\s*$/i', $value, $basic ) ) {
+				$decoded    = base64_decode( $basic[1], true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Reading an HTTP Basic credential.
+				$credential = false === $decoded ? '' : (string) strtok( $decoded, ':' );
 			}
-			if ( 1 === preg_match( '/^\s*Basic\s+(\S+)\s*$/i', $value, $basic ) ) {
-				$decoded = base64_decode( $basic[1], true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Reading an HTTP Basic credential.
-				return false === $decoded ? '' : (string) strtok( $decoded, ':' );
-			}
+			$credentials[] = $credential;
 		}
-		return '';
+		return $credentials;
 	}
 
 	// -- Wording -----------------------------------------------------------------------
@@ -891,6 +1071,18 @@ class Connections {
 			);
 		}
 		return $status;
+	}
+
+	/**
+	 * The host of an account URL, however it was typed: with or without a
+	 * scheme, a path or capitals.
+	 *
+	 * @param string $url Stored URL.
+	 * @return string Lower-case host, or '' for an empty value.
+	 */
+	private static function url_host( $url ) {
+		$rest = (string) preg_replace( '#^[a-z][a-z0-9+.-]*://#i', '', trim( (string) $url ) );
+		return strtolower( (string) strtok( $rest, '/?#' ) );
 	}
 
 	/**

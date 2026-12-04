@@ -188,6 +188,11 @@ class CLI {
 		if ( ! empty( $assoc_args['constants'] ) && is_string( $assoc_args['constants'] ) ) {
 			$options['config_constants'] = array_map( 'trim', explode( ',', $assoc_args['constants'] ) );
 		}
+		// Given without a list, the flag would erase nothing while reading as
+		// if it erased everything: refuse it.
+		if ( isset( $assoc_args['erase-connections'] ) && ( ! is_string( $assoc_args['erase-connections'] ) || '' === trim( $assoc_args['erase-connections'] ) ) ) {
+			\WP_CLI::error( sprintf( '--erase-connections needs a list of connections, or "all". Known connections: %s.', implode( ', ', Connections::keys() ) ) );
+		}
 		if ( ! empty( $assoc_args['erase-connections'] ) && is_string( $assoc_args['erase-connections'] ) ) {
 			$erase   = 'all' === trim( $assoc_args['erase-connections'] )
 				? Connections::keys()

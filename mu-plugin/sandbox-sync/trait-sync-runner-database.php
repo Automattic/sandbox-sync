@@ -1295,13 +1295,21 @@ trait Sync_Runner_Database {
 			if ( is_wp_error( $live ) ) {
 				return $live;
 			}
+			$remembered         = Connections::stored_state();
+			$salt               = '' !== $remembered['salt'] ? $remembered['salt'] : Connections::new_salt();
 			$job['connections'] = Connections::decide_all(
 				Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null ),
-				Connections::record(),
+				$remembered['outcomes'],
 				$sandbox,
 				$live
 			);
-			$checkpoint         = self::checkpoint( $job );
+			// What identifies live's accounts, as keyed hashes, for the record:
+			// a later sync that brings no live options compares with these.
+			$job['connections_known'] = array(
+				'salt' => $salt,
+				'live' => Connections::fingerprints( $live, $salt ),
+			);
+			$checkpoint               = self::checkpoint( $job );
 			if ( is_wp_error( $checkpoint ) ) {
 				return $checkpoint;
 			}
@@ -1318,7 +1326,12 @@ trait Sync_Runner_Database {
 		}
 
 		$sandbox_names = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options}" );
-		$shadow_names  = $wpdb->get_col( $wpdb->prepare( 'SELECT option_name FROM %i', $shadow_options ) );
+		$shadow_names  = '' !== (string) $wpdb->last_error ? array() : $wpdb->get_col( $wpdb->prepare( 'SELECT option_name FROM %i', $shadow_options ) );
+		// Neither table is ever empty. An empty list is a failed read: going
+		// on could leave live's rows inside a kept connection, or drop one.
+		if ( empty( $sandbox_names ) || empty( $shadow_names ) || '' !== (string) $wpdb->last_error ) {
+			return new \WP_Error( 'connection_read', 'Failed listing options to keep the sandbox connections: ' . $wpdb->last_error );
+		}
 		foreach ( $kept as $key ) {
 			// Live's side of the unit goes, whole: a setting live has and the
 			// sandbox does not belongs to live's account.
@@ -1333,7 +1346,10 @@ trait Sync_Runner_Database {
 			foreach ( array_chunk( Connections::option_names( $key, $sandbox_names ), 100 ) as $chunk ) {
 				$placeholders = implode( ', ', array_fill( 0, count( $chunk ), '%s' ) );
 				$found        = $wpdb->get_results( $wpdb->prepare( "SELECT option_name, option_value, autoload FROM {$wpdb->options} WHERE option_name IN ({$placeholders})", $chunk ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Placeholder list is generated for the connection's option names.
-				$rows         = array_merge( $rows, is_array( $found ) ? $found : array() );
+				if ( ! is_array( $found ) || '' !== (string) $wpdb->last_error ) {
+					return new \WP_Error( 'connection_read', 'Failed reading the sandbox connection options to keep: ' . $wpdb->last_error );
+				}
+				$rows = array_merge( $rows, $found );
 			}
 			if ( 'jetpack' === $key ) {
 				$rows = self::jetpack_rows_for_swap( $job, $rows );

@@ -149,6 +149,10 @@ jobs:
         run: |
           wp sandbox-sync run --path=/tmp/sandbox --user=admin --constants=SANDBOX_SYNC_TEST --files-only --skip-uploads --yes
           bash "$GITHUB_WORKSPACE/fixtures/connections.sh" verify-kept /tmp/source /tmp/sandbox
+          # A key of the source put on the sandbox is recognised without the source's options at hand.
+          bash "$GITHUB_WORKSPACE/fixtures/connections.sh" paste-live /tmp/source /tmp/sandbox
+          wp sandbox-sync run --path=/tmp/sandbox --user=admin --constants=SANDBOX_SYNC_TEST --files-only --skip-uploads --yes
+          bash "$GITHUB_WORKSPACE/fixtures/connections.sh" verify-pasted /tmp/source /tmp/sandbox
       - name: Upload diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v7

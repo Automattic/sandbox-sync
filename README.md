@@ -63,7 +63,7 @@ A sync never leaves live's connections on the sandbox, whichever safety rules ar
 |------------|--------------|--------------------------|
 | Jetpack | The site connection, and the tokens of users who have the same ID and login on live | WordPress.com |
 | Apple News | Channel, API key and secret of Publish to Apple News | Apple News API |
-| Newsletter ESP | The Newspack Newsletters provider and its keys; beehiiv and ActiveCampaign through Newspack's integrations; the list choices that belong to the account | The providers' APIs |
+| Newsletter ESP | The Newspack Newsletters provider and its keys; beehiiv and ActiveCampaign through Newspack's integrations; the audience and list choices that belong to the account | The API of each provider it has credentials for |
 | Stripe | The WooCommerce Stripe Gateway settings | Stripe API, for test keys only |
 | Newspack Manager | The key the sandbox's own hub issued to it | That hub |
 
@@ -72,9 +72,9 @@ Each is a tickbox in the sync options, ticked by default (`--erase-connections=`
 Two rules apply whatever is ticked:
 
 - **The first sync that meets a connection erases it.** A sandbox is usually a clone of live, so until then its connections are live's. That includes the first sync after upgrading to this release.
-- **A connection that is the same account as live's is erased.** The sync compares what identifies the account: Jetpack's site ID, the Apple News channel and key, the ESP credential or account identifier, the hub key. The finished job says which connection was not kept, and why.
+- **A connection that is the same account as live's is erased.** The sync compares what identifies the account: Jetpack's site ID, the Apple News channel and key, the ESP credential or account identifier, the hub key. A sync without the database has no options of live's to compare with, and uses what the last sync that had them remembered, as keyed hashes. The finished job says which connection was not kept, and why.
 
-Stripe is kept working only in test mode, and only requests signed with a test key reach Stripe from a sandbox, whichever plugin sends them. Outside test mode its settings are kept but the gateway stays deactivated.
+Stripe is kept working only in test mode, and only requests signed with a test key reach Stripe from a sandbox, whichever plugin sends them. Outside test mode every key is kept, and the gateway is disabled in its settings and deactivated.
 
 After an erase, a service is blocked like everything else. To set a connection up, use **Allow … until the next sync** next to it (or `wp sandbox-sync allow-connection <connection>`), connect it, and later syncs keep it.
 
@@ -247,6 +247,8 @@ docs/               Architecture, compatibility, threat model, recovery
 - The record of what a sync wrote lives in the sandbox database. If that database is replaced outside a sync, the next sync behaves like a first one.
 - A kept Jetpack connection keeps a user's token only when that user has the same ID and login on live. Connect Jetpack with such a user, or reconnect after a sync. Publicize, subscriptions and enhanced distribution stay off.
 - For the newsletter ESP, a second API key on live's own account is not recognised as live's unless the provider stores an account identifier beside it. Use a test account.
+- A kept ESP account receives the reader data the sandbox syncs to it, and whatever automations that account has run on it. The sandbox's database is a copy of live's.
+- The record of connections belongs to the host it was written on. A copy of a sandbox's database on another host starts over: its first sync erases them once.
 - Stripe covers WooCommerce Stripe Gateway with API keys entered by hand. A connection that refreshes its keys through the WooCommerce connect server stops working when they expire, because that server stays blocked. Other Stripe integrations are not kept.
 - Posts synced from live carry the Apple News article IDs of live's channel.
 - The outbound HTTP block covers the WordPress HTTP API. A plugin that talks to its service through its own HTTP client is not held back by it, kept connection or not.

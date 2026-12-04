@@ -250,8 +250,8 @@ ss_test_section( 'Safety: connections moved out of the rule list' );
 
 ss_assert( ! isset( $rules['jetpack'] ) && ! isset( $rules['newsletters'] ), 'the Jetpack and newsletter rules are gone: the connection choices replace them' );
 ss_assert_same(
-	array( 'newspack_integration_settings_fundraiseup_api_key', 'newspack_integration_settings_beehiiv_api_key' ),
-	Safety::match_patterns( Safety::SCRUB_OPTION_PATTERNS, array( 'newspack_integration_settings_fundraiseup_api_key', 'newspack_integration_settings_beehiiv_api_key', 'newspack_integration_outgoing_fields_beehiiv', 'blogname' ) ),
+	array( 'newspack_integration_settings_example_api_key', 'newspack_integration_settings_beehiiv_api_key' ),
+	Safety::match_patterns( Safety::SCRUB_OPTION_PATTERNS, array( 'newspack_integration_settings_example_api_key', 'newspack_integration_settings_beehiiv_api_key', 'newspack_integration_outgoing_fields_beehiiv', 'blogname' ) ),
 	'credentials saved through Newspack\'s integration settings are scrubbed like other secrets'
 );
 
@@ -310,6 +310,16 @@ $safety_block_contents  = "<?php\ndefine( 'DB_NAME', 'wordpress' );\n" . Safety:
 ss_assert_same( $safety_block_constants, Safety::parse_config_block( $safety_block_contents ), 'the managed block reads back as the constants it was built from, with their types' );
 ss_assert_same( array(), Safety::parse_config_block( "<?php\ndefine( 'DB_NAME', 'wordpress' );\n" ), 'a file without the block has no managed constants' );
 ss_assert_same( array(), Safety::parse_config_block( '' ), 'neither has an empty file' );
+$safety_block_multibyte = array(
+	'A_NAME'  => 'Ångström',
+	'A_WORD'  => 'хлеб',
+	'THE_END' => true,
+);
+ss_assert_same(
+	$safety_block_multibyte,
+	Safety::parse_config_block( Safety::build_config_block( $safety_block_multibyte ) ),
+	'a value with multibyte characters reads back whole: rewriting the block must not drop a constant'
+);
 
 ss_test_section( 'Safety: opening a connection for setup' );
 

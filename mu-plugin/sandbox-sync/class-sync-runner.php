@@ -1400,7 +1400,10 @@ class Sync_Runner {
 		// does not decide again from options it has already changed.
 		$ticked = Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null );
 		if ( ! isset( $job['connections'] ) || ! is_array( $job['connections'] ) ) {
-			$job['connections'] = Connections::decide_all( $ticked, Connections::record(), Connections::current_values(), null );
+			// Without live's options, "the same account as live's" is judged
+			// against what the last sync that had them remembered.
+			$remembered         = Connections::stored_state();
+			$job['connections'] = Connections::decide_all( $ticked, $remembered['outcomes'], Connections::current_values(), null, $remembered );
 			$checkpoint         = self::checkpoint( $job );
 			if ( is_wp_error( $checkpoint ) ) {
 				return $checkpoint;
@@ -1416,6 +1419,8 @@ class Sync_Runner {
 				'connections'      => array(
 					'ticked'   => $ticked,
 					'outcomes' => $job['connections'],
+					// Set by the swap when it read live's options; absent otherwise.
+					'known'    => isset( $job['connections_known'] ) && is_array( $job['connections_known'] ) ? $job['connections_known'] : null,
 				),
 			)
 		);
