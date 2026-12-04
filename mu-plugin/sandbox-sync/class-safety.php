@@ -843,6 +843,36 @@ class Safety {
 	}
 
 	/**
+	 * Reads the managed block back: the constants build_config_block() wrote,
+	 * with their types. Pure function (unit-tested).
+	 *
+	 * @param string $contents wp-config.php contents.
+	 * @return array name => value (bool, int, float or string); empty without a block.
+	 */
+	public static function parse_config_block( $contents ) {
+		$pattern = '/' . preg_quote( self::CONFIG_BLOCK_BEGIN, '/' ) . '(.*?)' . preg_quote( self::CONFIG_BLOCK_END, '/' ) . '/s';
+		if ( 1 !== preg_match( $pattern, (string) $contents, $block ) ) {
+			return array();
+		}
+		$constants = array();
+		foreach ( preg_split( '/\R/', $block[1] ) as $line ) {
+			if ( 1 !== preg_match( '/^\s*if \( ! defined\( \'([A-Za-z_][A-Za-z0-9_]*)\' \) \) \{ define\( \'\1\', (.+) \); \}\s*$/', $line, $match ) ) {
+				continue;
+			}
+			$literal = $match[2];
+			if ( 'true' === $literal || 'false' === $literal ) {
+				$constants[ $match[1] ] = 'true' === $literal;
+			} elseif ( is_numeric( $literal ) ) {
+				$constants[ $match[1] ] = false === strpos( $literal, '.' ) ? (int) $literal : (float) $literal;
+			} elseif ( 1 === preg_match( '/^\'((?:[^\'\\\\]|\\\\.)*)\'$/s', $literal, $string ) ) {
+				// var_export() escapes exactly these two characters.
+				$constants[ $match[1] ] = str_replace( array( "\\'", '\\\\' ), array( "'", '\\' ), $string[1] );
+			}
+		}
+		return $constants;
+	}
+
+	/**
 	 * Removes bare define( 'NAME', … ) lines for the given names (e.g. leftovers
 	 * from `wp config set`). Does not touch if-not-defined wrappers or the
 	 * managed block. Pure function.
@@ -1372,6 +1402,77 @@ class Safety {
 		} else {
 			delete_option( self::OPT_BLOCK_HTTP );
 		}
+	}
+
+	/**
+	 * Lets one connection reach its service until the next sync, so that it
+	 * can be set up on a sandbox that blocks outbound requests: Jetpack
+	 * cannot connect without WordPress.com, and several providers check a
+	 * key when it is saved. For Jetpack, offline mode is lifted too.
+	 *
+	 * Deliberately an action someone takes, per connection: nothing is open
+	 * on a sandbox whose team sets up no connection. The next sync closes
+	 * the service again unless the connection is by then the sandbox's own.
+	 *
+	 * @param string $key Connection key.
+	 * @return string|\WP_Error What was done, in a sentence.
+	 */
+	public static function allow_connection( $key ) {
+		if ( ! in_array( $key, Connections::keys(), true ) ) {
+			return new \WP_Error( 'unknown_connection', sprintf( 'Unknown connection "%s". Known connections: %s.', (string) $key, implode( ', ', Connections::keys() ) ) );
+		}
+		if ( ! Auth::is_sandbox_site() ) {
+			return new \WP_Error( 'not_a_sandbox', 'This site is not marked as a sandbox. Connections are only opened on a sandbox.' );
+		}
+		if ( Job::is_active( Job::get() ) ) {
+			return new \WP_Error( 'job_running', 'A sync is running and decides what the sandbox may reach. Open the connection once it has finished.' );
+		}
+		$origins = Connections::origins( $key );
+		if ( 'manager' === $key && empty( $origins ) ) {
+			return new \WP_Error( 'no_hub', 'This sandbox has no hub address of its own, so Newspack Manager points at the same hub as live. Define NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE in wp-config.php first.' );
+		}
+
+		// No allowlist means outbound requests are not blocked: nothing to open.
+		$allowed = get_option( self::OPT_BLOCK_HTTP );
+		if ( is_array( $allowed ) ) {
+			update_option( self::OPT_BLOCK_HTTP, array_values( array_unique( array_merge( $allowed, $origins ) ) ), false );
+		}
+		if ( 'jetpack' === $key ) {
+			$online = self::lift_jetpack_offline_mode();
+			if ( is_wp_error( $online ) ) {
+				return $online;
+			}
+		}
+		return Connections::label( $key ) . ' can reach its service until the next sync. Connect it on this sandbox now; later syncs keep a connection that is this sandbox\'s own.';
+	}
+
+	/**
+	 * Takes JETPACK_DEV_DEBUG out of what a sync wrote to wp-config.php. In
+	 * offline mode Jetpack cannot connect at all.
+	 *
+	 * @return true|\WP_Error
+	 */
+	private static function lift_jetpack_offline_mode() {
+		$path     = self::locate_wp_config();
+		$contents = null === $path ? false : file_get_contents( $path );
+		$block    = false === $contents ? array() : self::parse_config_block( $contents );
+		if ( array_key_exists( 'JETPACK_DEV_DEBUG', $block ) ) {
+			unset( $block['JETPACK_DEV_DEBUG'] );
+			$written = self::write_config_constants_direct( $block );
+			if ( is_wp_error( $written ) ) {
+				return $written;
+			}
+		}
+		// Where the block could not be written, WP-CLI set the constants.
+		$applied = get_option( self::OPT_APPLIED_CONFIG, array() );
+		if ( is_array( $applied ) && in_array( 'JETPACK_DEV_DEBUG', $applied, true ) ) {
+			$deleted = self::wp_config_cli_delete( 'JETPACK_DEV_DEBUG' );
+			if ( is_wp_error( $deleted ) ) {
+				return $deleted;
+			}
+			update_option( self::OPT_APPLIED_CONFIG, array_values( array_diff( $applied, array( 'JETPACK_DEV_DEBUG' ) ) ), false );
+		}
+		return true;
 	}
 
 	private static function set_http_allowlist( $urls ) {

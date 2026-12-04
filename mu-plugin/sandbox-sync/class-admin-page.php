@@ -159,6 +159,15 @@ class Admin_Page {
 				);
 				break;
 
+			case 'allow_connection':
+				// Opens one connection's service until the next sync, to set it up.
+				$allowed = Safety::allow_connection( isset( $_POST['key'] ) ? sanitize_text_field( wp_unslash( $_POST['key'] ) ) : '' );
+				if ( is_wp_error( $allowed ) ) {
+					wp_send_json_error( array( 'message' => $allowed->get_error_message() ) );
+				}
+				wp_send_json_success( array( 'message' => $allowed ) );
+				break;
+
 			case 'start_job':
 				$raw_options = isset( $_POST['options'] ) ? json_decode( wp_unslash( $_POST['options'] ), true ) : array();
 				$raw_options = is_array( $raw_options ) ? $raw_options : array();

@@ -308,6 +308,34 @@ class CLI {
 	}
 
 	/**
+	 * Lets one sandbox connection reach its service until the next sync, to
+	 * set it up (run on the sandbox).
+	 *
+	 * A sync erases a connection the first time it meets it, and blocks
+	 * outbound requests, so the service cannot be connected again without
+	 * this. For Jetpack it also lifts offline mode. The next sync closes the
+	 * service again unless the connection is by then this sandbox's own.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <connection>
+	 * : One of: jetpack, apple-news, esp, stripe, manager.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp sandbox-sync allow-connection jetpack
+	 *
+	 * @subcommand allow-connection
+	 */
+	public function allow_connection( $args ) {
+		$result = Safety::allow_connection( isset( $args[0] ) ? (string) $args[0] : '' );
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		\WP_CLI::success( $result );
+	}
+
+	/**
 	 * Lists wp-config.php constants the live site offers for replication
 	 * (run on the sandbox).
 	 *

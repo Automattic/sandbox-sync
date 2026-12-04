@@ -297,3 +297,47 @@ ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::s
 unset( $GLOBALS['ss_test_filters']['sandbox_sync_manager_hub_url'] );
 ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::safety_constants( array( 'constants' ), array() ) ), 'no hub address is built in' );
 
+ss_test_section( 'Safety: reading the managed block back' );
+
+$safety_block_constants = array(
+	'A_BOOL'   => true,
+	'OFF'      => false,
+	'AN_INT'   => 5,
+	'A_FLOAT'  => 1.5,
+	'A_STRING' => "it's a \\ path",
+);
+$safety_block_contents  = "<?php\ndefine( 'DB_NAME', 'wordpress' );\n" . Safety::build_config_block( $safety_block_constants ) . "\n/* That's all, stop editing! */\n";
+ss_assert_same( $safety_block_constants, Safety::parse_config_block( $safety_block_contents ), 'the managed block reads back as the constants it was built from, with their types' );
+ss_assert_same( array(), Safety::parse_config_block( "<?php\ndefine( 'DB_NAME', 'wordpress' );\n" ), 'a file without the block has no managed constants' );
+ss_assert_same( array(), Safety::parse_config_block( '' ), 'neither has an empty file' );
+
+ss_test_section( 'Safety: opening a connection for setup' );
+
+ss_test_reset_options();
+ss_assert_same( 'unknown_connection', is_wp_error( Safety::allow_connection( 'nope' ) ) ? Safety::allow_connection( 'nope' )->get_error_code() : null, 'an unknown connection is refused' );
+ss_assert_same( 'not_a_sandbox', is_wp_error( Safety::allow_connection( 'apple-news' ) ) ? Safety::allow_connection( 'apple-news' )->get_error_code() : null, 'a site that is not flagged as a sandbox opens nothing' );
+
+\SandboxSync\Auth::set_sandbox_flag( true );
+update_option( Safety::OPT_BLOCK_HTTP, array( 'https://live.example' ) );
+ss_assert_same(
+	'Apple News can reach its service until the next sync. Connect it on this sandbox now; later syncs keep a connection that is this sandbox\'s own.',
+	Safety::allow_connection( 'apple-news' ),
+	'opening a connection says what it did and what comes next'
+);
+ss_assert_same( array( 'https://live.example', 'https://news-api.apple.com' ), get_option( Safety::OPT_BLOCK_HTTP ), 'its service joins the allowlist' );
+Safety::allow_connection( 'apple-news' );
+ss_assert_same( array( 'https://live.example', 'https://news-api.apple.com' ), get_option( Safety::OPT_BLOCK_HTTP ), 'opening it twice lists it once' );
+ss_assert( ! is_wp_error( Safety::allow_connection( 'jetpack' ) ), 'Jetpack can be opened where there is no wp-config.php block to change' );
+ss_assert( in_array( 'https://jetpack.wordpress.com', (array) get_option( Safety::OPT_BLOCK_HTTP ), true ), 'and WordPress.com joins the allowlist' );
+ss_assert_same( 'no_hub', is_wp_error( Safety::allow_connection( 'manager' ) ) ? Safety::allow_connection( 'manager' )->get_error_code() : null, 'Newspack Manager is not opened without a hub address of the sandbox\'s own' );
+
+$safety_running_job = \SandboxSync\Job::create( array(), 1, false );
+\SandboxSync\Job::save( $safety_running_job );
+ss_assert_same( 'job_running', is_wp_error( Safety::allow_connection( 'stripe' ) ) ? Safety::allow_connection( 'stripe' )->get_error_code() : null, 'nothing is opened while a sync is running: the sync owns the allowlist' );
+
+ss_test_reset_options();
+\SandboxSync\Auth::set_sandbox_flag( true );
+ss_assert( is_string( Safety::allow_connection( 'stripe' ) ), 'a sandbox that does not block outbound requests has nothing to open' );
+ss_assert_same( false, get_option( Safety::OPT_BLOCK_HTTP ), 'and gets no allowlist it did not have' );
+ss_test_reset_options();
+
