@@ -715,6 +715,108 @@ class Connections {
 		return '';
 	}
 
+	// -- Wording -----------------------------------------------------------------------
+
+	/**
+	 * Why a connection ended a sync the way it did, as the rest of a sentence.
+	 *
+	 * @param string $outcome Outcome.
+	 * @return string
+	 */
+	public static function reason( $outcome ) {
+		$reasons = array(
+			self::KEPT                => 'kept',
+			self::KEPT_OFF            => 'kept but switched off: Stripe is not in test mode on this sandbox',
+			self::NONE                => 'nothing to keep, this sandbox has no credentials for it',
+			self::ERASED              => 'erased, as chosen',
+			self::ERASED_FIRST_SYNC   => 'erased: no earlier sync had recorded it, so it could have been live\'s',
+			self::ERASED_SAME_AS_LIVE => 'erased: its settings on this sandbox were the same as live\'s',
+		);
+		return isset( $reasons[ $outcome ] ) ? $reasons[ $outcome ] : '';
+	}
+
+	/**
+	 * One job log line per connection.
+	 *
+	 * @param array $outcomes key => outcome.
+	 * @return string[]
+	 */
+	public static function log_lines( $outcomes ) {
+		$lines = array();
+		foreach ( self::keys() as $key ) {
+			if ( isset( $outcomes[ $key ] ) && '' !== self::reason( $outcomes[ $key ] ) ) {
+				$lines[] = self::label( $key ) . ': ' . self::reason( $outcomes[ $key ] ) . '.';
+			}
+		}
+		return $lines;
+	}
+
+	/**
+	 * The outcomes as one phrase, for the sync history. Connections with
+	 * nothing to keep are left out: they are not news.
+	 *
+	 * @param mixed $outcomes key => outcome, as a sync report stores it.
+	 * @return string '' when there is nothing to say.
+	 */
+	public static function describe( $outcomes ) {
+		if ( ! is_array( $outcomes ) ) {
+			return '';
+		}
+		$notes  = array(
+			self::KEPT_OFF            => ' (switched off)',
+			self::ERASED_FIRST_SYNC   => ' (first sync)',
+			self::ERASED_SAME_AS_LIVE => ' (same as live\'s)',
+		);
+		$groups = array(
+			'kept'   => array(),
+			'erased' => array(),
+		);
+		foreach ( self::keys() as $key ) {
+			$outcome = isset( $outcomes[ $key ] ) ? $outcomes[ $key ] : '';
+			if ( self::NONE === $outcome || ! in_array( $outcome, self::OUTCOMES, true ) ) {
+				continue;
+			}
+			$groups[ self::protects( $outcome ) ? 'kept' : 'erased' ][] = self::label( $key ) . ( isset( $notes[ $outcome ] ) ? $notes[ $outcome ] : '' );
+		}
+		$parts = array();
+		foreach ( $groups as $group => $names ) {
+			if ( ! empty( $names ) ) {
+				$parts[] = $group . ': ' . implode( ', ', $names );
+			}
+		}
+		return implode( '; ', $parts );
+	}
+
+	/**
+	 * What to tell the person once the sync has ended: every connection
+	 * they asked to keep that was not kept working, and why. One that was
+	 * erased by choice, or had nothing to keep, needs no telling.
+	 *
+	 * @param array    $outcomes key => outcome.
+	 * @param string[] $ticked   Connections the sync was asked to keep.
+	 * @return string[] Sentences.
+	 */
+	public static function not_kept_notices( $outcomes, $ticked ) {
+		$notices = array();
+		foreach ( self::keys() as $key ) {
+			if ( ! isset( $outcomes[ $key ] ) || ! in_array( $key, (array) $ticked, true ) ) {
+				continue;
+			}
+			switch ( $outcomes[ $key ] ) {
+				case self::ERASED_SAME_AS_LIVE:
+					$notices[] = self::label( $key ) . ' was not kept: its settings on this sandbox were the same as live\'s, so they were erased.';
+					break;
+				case self::ERASED_FIRST_SYNC:
+					$notices[] = self::label( $key ) . ' was erased: no earlier sync had recorded it. Set it up again on this sandbox and later syncs keep it.';
+					break;
+				case self::KEPT_OFF:
+					$notices[] = 'Stripe was kept but stays switched off: it is not in test mode on this sandbox.';
+					break;
+			}
+		}
+		return $notices;
+	}
+
 	/**
 	 * A stored value as comparable text: scalars trimmed, anything else empty.
 	 *

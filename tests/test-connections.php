@@ -489,3 +489,67 @@ ss_assert( ! Connections::request_permitted( $stripe_api, array( 'headers' => ar
 ss_assert( ! Connections::request_permitted( 'https://API.Stripe.com/v1/charges', $stripe_basic( 'sk_live_51abc' ) ), 'the host is matched without regard to case' );
 ss_assert( Connections::request_permitted( 'https://news-api.apple.com/channels/abc', array() ), 'requests to other services are not this check\'s concern' );
 ss_assert( Connections::request_permitted( 'not a url', array() ), 'neither are strings that are no URL: the allowlist refuses those' );
+
+ss_test_section( 'Connections: wording' );
+
+$connection_outcomes = array(
+	'jetpack'    => 'kept',
+	'apple-news' => 'erased_same_as_live',
+	'esp'        => 'erased_first_sync',
+	'stripe'     => 'kept_off',
+	'manager'    => 'none',
+);
+ss_assert_same(
+	array(
+		'Jetpack: kept.',
+		'Apple News: erased: its settings on this sandbox were the same as live\'s.',
+		'Newsletter ESP: erased: no earlier sync had recorded it, so it could have been live\'s.',
+		'Stripe: kept but switched off: Stripe is not in test mode on this sandbox.',
+		'Newspack Manager: nothing to keep, this sandbox has no credentials for it.',
+	),
+	Connections::log_lines( $connection_outcomes ),
+	'the job log has one line per connection, with the reason'
+);
+ss_assert_same( 'erased, as chosen', Connections::reason( 'erased' ), 'an unticked connection is erased as chosen' );
+ss_assert_same( '', Connections::reason( 'something-else' ), 'an unknown outcome has no reason' );
+ss_assert_same(
+	'kept: Jetpack, Stripe (switched off); erased: Apple News (same as live\'s), Newsletter ESP (first sync)',
+	Connections::describe( $connection_outcomes ),
+	'the history phrase groups kept and erased connections and leaves out those with nothing to keep'
+);
+ss_assert_same(
+	'erased: Jetpack, Stripe',
+	Connections::describe(
+		array(
+			'jetpack' => 'erased',
+			'stripe'  => 'erased',
+			'manager' => 'none',
+		)
+	),
+	'connections erased by choice need no explanation'
+);
+ss_assert_same( '', Connections::describe( array( 'manager' => 'none' ) ), 'nothing kept and nothing erased: no phrase' );
+ss_assert_same( '', Connections::describe( null ), 'a report without outcomes has no phrase' );
+ss_assert_same( '', Connections::describe( array() ), 'nor one with an empty list' );
+ss_assert_same(
+	array(
+		'Apple News was not kept: its settings on this sandbox were the same as live\'s, so they were erased.',
+		'Newsletter ESP was erased: no earlier sync had recorded it. Set it up again on this sandbox and later syncs keep it.',
+		'Stripe was kept but stays switched off: it is not in test mode on this sandbox.',
+	),
+	Connections::not_kept_notices( $connection_outcomes, Connections::keys() ),
+	'the finished job names every ticked connection that was not kept working'
+);
+ss_assert_same(
+	array(),
+	Connections::not_kept_notices(
+		array(
+			'jetpack' => 'erased',
+			'esp'     => 'erased_first_sync',
+			'manager' => 'none',
+			'stripe'  => 'kept',
+		),
+		array( 'jetpack', 'stripe', 'manager' )
+	),
+	'a connection erased by choice, one with nothing to keep, one that was not ticked, and a kept one need no notice'
+);

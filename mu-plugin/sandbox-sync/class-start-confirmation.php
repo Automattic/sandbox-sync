@@ -49,6 +49,7 @@ class Start_Confirmation {
 			'uploads_limited'   => 'uploads limited to: %s',
 			'uploads_ignored'   => 'uploads: rescan and adopt have no effect on this run',
 			'constants'         => 'wp-config constants replicated: %s',
+			'connections_erased' => 'connections erased: %s',
 			'safety_off'        => 'safety rules off: %s',
 			'safety_none'       => 'no safety rules: production credentials will stay live!',
 			'outro'             => 'Sandbox changes in what is replaced will be lost. Continue?',
@@ -103,6 +104,16 @@ class Start_Confirmation {
 
 		if ( ! empty( $options['config_constants'] ) && is_array( $options['config_constants'] ) ) {
 			$lines[] = sprintf( $strings['constants'], implode( ', ', $options['config_constants'] ) );
+		}
+
+		// Connections the run erases by choice. Kept is the default and needs
+		// no line. The safety step erases them on any kind of run, so this
+		// does not depend on the database being selected.
+		if ( isset( $options['connections'] ) && is_array( $options['connections'] ) ) {
+			$erased = array_diff( Connections::keys(), Connections::clean_selection( $options['connections'] ) );
+			if ( ! empty( $erased ) ) {
+				$lines[] = sprintf( $strings['connections_erased'], implode( ', ', array_map( array( Connections::class, 'label' ), $erased ) ) );
+			}
 		}
 
 		return $lines;
