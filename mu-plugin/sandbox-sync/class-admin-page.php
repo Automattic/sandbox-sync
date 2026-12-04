@@ -131,6 +131,7 @@ class Admin_Page {
 						// Sandbox-only plugins and themes a sync started now would keep,
 						// and those it would still remove while no sync is recorded.
 						'kept'                => Sync_Runner::preview_kept( $plugins ),
+						'kept_plugins_picked' => Sync_Runner::preview_kept( $plugins, true ),
 						'first_sync_removals' => Sync_Runner::preview_first_sync_removals( $plugins ),
 					)
 				);

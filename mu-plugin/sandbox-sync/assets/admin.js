@@ -240,6 +240,7 @@ function loadSourceMeta() {
 
 		renderUploads( res.data.uploads );
 		keptPreview = res.data.kept || keptPreview;
+		keptPickedPreview = res.data.kept_plugins_picked || keptPickedPreview;
 		firstSyncRemovals = res.data.first_sync_removals || firstSyncRemovals;
 
 		const plugins = res.data.plugins || [];
@@ -273,16 +274,18 @@ function loadSourceMeta() {
 // place, and what it still removes while no earlier sync is recorded.
 // Previewed with the source meta. Until that request answers, nothing is
 // promised as kept, and a first sync is announced without names.
+// The server decides both lists; this script only picks one and words it.
 let keptPreview = { plugins: [], themes: [] };
+let keptPickedPreview = { plugins: [], themes: [] };
 let firstSyncRemovals = config.firstSync || { plugins: [], themes: [] };
 
 function keptSummary( dirs, pluginSelection ) {
 	const names = ( list, dir ) => ( dirs.includes( dir ) && Array.isArray( list[ dir ] ) ? list[ dir ] : [] );
 	return [ 'plugins', 'themes' ].map( ( dir ) => {
 		// A per-plugin selection leaves every sandbox-only plugin out of the
-		// run. On a first sync those are kept for good, not removed later.
+		// run, so it removes none, first sync or not.
 		const spared = 'plugins' === dir && pluginSelection;
-		const kept = names( keptPreview, dir ).concat( spared ? names( firstSyncRemovals, dir ) : [] ).sort();
+		const kept = names( spared ? keptPickedPreview : keptPreview, dir );
 		const removed = spared ? [] : names( firstSyncRemovals, dir );
 		// Null: live's directory could not be listed, so whether there are
 		// such entries, and which, is not known.

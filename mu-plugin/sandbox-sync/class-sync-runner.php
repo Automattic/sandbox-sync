@@ -120,20 +120,53 @@ class Sync_Runner {
 	 * symlink is kept: a symlink never travels, which makes a real directory
 	 * of that name on the sandbox a local build.
 	 *
-	 * @param string[] $local      Candidate entries on the sandbox.
-	 * @param string[] $remote     Top-level names in live's file manifest.
-	 * @param mixed    $record     Names the last sync wrote; anything but an array means no record yet.
-	 * @param string[] $live_links Names live holds as symlinks.
-	 * @param string[] $protected  Names with their own unconditional protection.
+	 * One exception: a first sync limited to some plugins cannot speak for
+	 * the ones it leaves out. Those live does not have are kept, from that
+	 * sync on: recording them as synced would have a later sync remove a
+	 * plugin only this sandbox has, with no first-sync notice left to say so.
+	 *
+	 * Every caller decides through this function, each with the best account
+	 * of live it has at that point: nothing yet (what to set aside), its
+	 * reported layout (the previews, a sync without plugins/), or its file
+	 * manifest (the plan).
+	 *
+	 * @param string[]      $local      Candidate entries on the sandbox.
+	 * @param string[]      $remote     Top-level names in live's file manifest.
+	 * @param mixed         $record     Names the last sync wrote; anything but an array means no record yet.
+	 * @param string[]      $live_links Names live holds as symlinks.
+	 * @param string[]      $protected  Names with their own unconditional protection.
+	 * @param string[]|null $selection  Per-plugin selection, or null when the whole directory syncs.
 	 * @return string[] Sorted names.
 	 */
-	public static function kept_top_level_names( $local, $remote, $record, $live_links, $protected = array() ) {
+	public static function kept_top_level_names( $local, $remote, $record, $live_links, $protected = array(), $selection = null ) {
 		$live_links = self::sorted_names( $live_links );
 		$candidates = array_diff( self::sorted_names( $local ), (array) $protected, self::sorted_names( $remote ) );
-		$kept       = is_array( $record )
-			? array_diff( $candidates, array_diff( self::sorted_names( $record ), $live_links ) )
-			: array_intersect( $candidates, $live_links );
+		if ( is_array( $record ) ) {
+			$kept = array_diff( $candidates, array_diff( self::sorted_names( $record ), $live_links ) );
+		} elseif ( is_array( $selection ) ) {
+			$kept = array_merge( array_intersect( $candidates, $live_links ), array_diff( $candidates, $selection ) );
+		} else {
+			$kept = array_intersect( $candidates, $live_links );
+		}
 		return self::sorted_names( $kept );
+	}
+
+	/**
+	 * What this sandbox contributes to the decision for one directory.
+	 *
+	 * @param string      $dir    'plugins' or 'themes'.
+	 * @param string|null $target The directory on the sandbox, when the caller has resolved it.
+	 * @return array{listing:array,candidates:string[],record:string[]|null,protected:string[]}
+	 */
+	private static function kept_inputs( $dir, $target = null ) {
+		$listing = Files::top_level_listing( null !== $target ? $target : WP_CONTENT_DIR . '/' . $dir );
+		$record  = get_option( self::KEPT_DIRS[ $dir ] );
+		return array(
+			'listing'    => $listing,
+			'candidates' => self::kept_candidates( $dir, $listing ),
+			'record'     => is_array( $record ) ? self::sorted_names( $record ) : null,
+			'protected'  => 'plugins' === $dir ? self::PROTECTED_PLUGINS : array(),
+		);
 	}
 
 	/**
@@ -264,20 +297,23 @@ class Sync_Runner {
 	 * reported layout for it, so the two can only differ when live changes
 	 * in between. Where live cannot report its layout, nothing is promised.
 	 *
-	 * @param mixed $response Decoded response of the source `plugins` action.
+	 * @param mixed $response       Decoded response of the source `plugins` action.
+	 * @param bool  $plugins_picked Preview a sync limited to some plugins instead of all of them. Which
+	 *                              ones does not matter: only plugins live has can be picked.
 	 * @return array{plugins:string[],themes:string[]}
 	 */
-	public static function preview_kept( $response ) {
+	public static function preview_kept( $response, $plugins_picked = false ) {
 		$preview = array();
-		foreach ( self::KEPT_DIRS as $dir => $option ) {
+		foreach ( array_keys( self::KEPT_DIRS ) as $dir ) {
 			$live            = self::live_top_levels( $response, $dir );
-			$record          = get_option( $option );
+			$local           = self::kept_inputs( $dir );
 			$preview[ $dir ] = ! is_array( $live['real'] ) ? array() : self::kept_top_level_names(
-				self::kept_candidates( $dir, Files::top_level_listing( WP_CONTENT_DIR . '/' . $dir ) ),
+				$local['candidates'],
 				$live['real'],
-				is_array( $record ) ? $record : null,
+				$local['record'],
 				$live['links'],
-				'plugins' === $dir ? self::PROTECTED_PLUGINS : array()
+				$local['protected'],
+				$plugins_picked && 'plugins' === $dir ? array() : null
 			);
 		}
 		return $preview;
@@ -296,13 +332,14 @@ class Sync_Runner {
 	 */
 	public static function preview_first_sync_removals( $response ) {
 		$removals = array();
-		foreach ( self::KEPT_DIRS as $dir => $option ) {
+		foreach ( array_keys( self::KEPT_DIRS ) as $dir ) {
 			$removals[ $dir ] = array();
-			if ( is_array( get_option( $option ) ) ) {
+			$local            = self::kept_inputs( $dir );
+			if ( null !== $local['record'] ) {
 				continue;
 			}
-			$protected  = 'plugins' === $dir ? self::PROTECTED_PLUGINS : array();
-			$candidates = array_diff( self::kept_candidates( $dir, Files::top_level_listing( WP_CONTENT_DIR . '/' . $dir ) ), $protected );
+			$protected  = $local['protected'];
+			$candidates = array_diff( $local['candidates'], $protected );
 			$live       = self::live_top_levels( $response, $dir );
 			if ( ! is_array( $live['real'] ) ) {
 				$removals[ $dir ] = array() === $candidates ? array() : null;

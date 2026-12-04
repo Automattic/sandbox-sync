@@ -2206,12 +2206,12 @@ trait Sync_Runner_Files {
 	 * @return array Plan for plan_kept_entries(); 'staged_tops' lists what to clone and compare.
 	 */
 	private static function plan_set_aside( &$job, $dir, $target, $live_links ) {
-		$listing    = Files::top_level_listing( $target );
+		$local      = self::kept_inputs( $dir, $target );
+		$listing    = $local['listing'];
 		$planned    = self::sorted_names( array_merge( $listing['dirs'], $listing['files'] ) );
-		$candidates = self::kept_candidates( $dir, $listing );
-		$record     = get_option( self::KEPT_DIRS[ $dir ] );
-		$record     = is_array( $record ) ? self::sorted_names( $record ) : null;
-		$protected  = 'plugins' === $dir ? self::PROTECTED_PLUGINS : array();
+		$candidates = $local['candidates'];
+		$record     = $local['record'];
+		$protected  = $local['protected'];
 		$selection  = 'plugins' === $dir && isset( $job['options']['plugins'] ) && is_array( $job['options']['plugins'] ) ? $job['options']['plugins'] : null;
 
 		// What live delivers is not known yet. An entry is set aside when it
@@ -2258,17 +2258,10 @@ trait Sync_Runner_Files {
 	 */
 	private static function plan_kept_entries( &$job, $dir, $manifest_file, $plan ) {
 		$remote = Files::top_level_names( Files::read_ndjson_manifest( $manifest_file ) );
-		$kept   = self::kept_top_level_names( $plan['candidates'], $remote, $plan['record'], $plan['live_links'], $plan['protected'] );
+		$kept   = self::kept_top_level_names( $plan['candidates'], $remote, $plan['record'], $plan['live_links'], $plan['protected'], $plan['selection'] );
 		$kind   = 'plugins' === $dir ? 'plugin(s)' : 'theme(s)';
 
-		// A first sync limited to some plugins cannot speak for the ones it
-		// leaves out. Those live does not have are kept, from this sync on:
-		// recording them as synced would have a later sync remove a plugin
-		// only this sandbox has, with no first-sync notice left to say so.
 		$first_partial = null === $plan['record'] && is_array( $plan['selection'] );
-		if ( $first_partial ) {
-			$kept = self::sorted_names( array_merge( $kept, array_diff( $plan['candidates'], $remote, $plan['selection'], $plan['protected'] ) ) );
-		}
 
 		$job[ 'kept_' . $dir ]     = $kept;
 		$job[ 'in_place_' . $dir ] = self::sorted_names( array_merge( $kept, $plan['settled'] ) );
@@ -2313,8 +2306,8 @@ trait Sync_Runner_Files {
 		if ( ! in_array( $prefix . 'options', $scope['tables'], true ) ) {
 			return array();
 		}
-		$candidates = self::kept_candidates( 'plugins', Files::top_level_listing( WP_CONTENT_DIR . '/plugins' ) );
-		return self::sorted_names( array_diff( $candidates, self::PROTECTED_PLUGINS ) );
+		$local = self::kept_inputs( 'plugins' );
+		return self::sorted_names( array_diff( $local['candidates'], $local['protected'] ) );
 	}
 
 	/**
@@ -2363,15 +2356,15 @@ trait Sync_Runner_Files {
 			Job::log( $job, sprintf( 'Live did not report the layout of its plugins/ directory (%s). Which plugins stay active across the database swap is decided from this sandbox\'s own record of earlier syncs.', $live_tops->get_error_message() ) );
 			$live_tops = array();
 		}
-		$live   = isset( $live_tops['plugins'] ) && is_array( $live_tops['plugins'] ) ? $live_tops['plugins'] : array();
-		$record = get_option( self::OPT_SYNCED_PLUGINS );
+		$live  = isset( $live_tops['plugins'] ) && is_array( $live_tops['plugins'] ) ? $live_tops['plugins'] : array();
+		$local = self::kept_inputs( 'plugins' );
 
 		$job['activation_kept'] = self::kept_top_level_names(
 			$candidates,
 			isset( $live['real'] ) && is_array( $live['real'] ) ? $live['real'] : array(),
-			is_array( $record ) ? $record : null,
+			$local['record'],
 			isset( $live['links'] ) ? $live['links'] : array(),
-			self::PROTECTED_PLUGINS
+			$local['protected']
 		);
 	}
 

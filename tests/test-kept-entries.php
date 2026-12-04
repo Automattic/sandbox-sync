@@ -839,6 +839,14 @@ ss_assert_same(
 	Sync_Runner::preview_kept( $live_response ),
 	'before the first recorded sync the preview only promises the build live runs as a symlink'
 );
+ss_assert_same(
+	array(
+		'plugins' => array( 'dev-tool', 'hello.php', 'newspack-sponsors' ),
+		'themes'  => array(),
+	),
+	Sync_Runner::preview_kept( $live_response, true ),
+	'a first sync limited to some plugins is previewed as keeping every plugin only this sandbox has, and promises no more about themes'
+);
 
 ss_assert_same(
 	array(
@@ -949,6 +957,7 @@ ss_assert_same(
 	Sync_Runner::preview_kept( $live_response ),
 	'with a record the preview lists sandbox-only plugins and themes, and no stray non-PHP file'
 );
+ss_assert_same( Sync_Runner::preview_kept( $live_response ), Sync_Runner::preview_kept( $live_response, true ), 'with a record, limiting the sync to some plugins changes nothing about what is kept' );
 ss_assert_same(
 	array(
 		'plugins' => array( 'dev-tool', 'hello.php', 'newspack-sponsors' ),
