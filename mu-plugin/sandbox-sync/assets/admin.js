@@ -457,9 +457,12 @@ function renderJob( job ) {
 	document.getElementById( 'sbs-job-id' ).textContent = job.id;
 
 	const active  = 'running' === job.status;
+	// A job this page saw running that is no longer: it ended just now. A
+	// finished job found on page load is old news and announces nothing.
+	const justEnded = jobIsActive && ! active;
 	// A sync that just ended changed the sandbox side of the plugin rows,
 	// and where each connection stands.
-	if ( jobIsActive && ! active ) {
+	if ( justEnded ) {
 		refreshPlugins();
 		refreshConnections();
 	}
@@ -534,8 +537,11 @@ function renderJob( job ) {
 	if ( ! active && pollTimer ) {
 		clearTimeout( pollTimer );
 		pollTimer = null;
-		// Said once the sync has ended: the connections it was asked to keep
-		// and did not, with the reason.
+	}
+	// Announced on the change of state, not on the poll timer: the timer is
+	// already cleared by the time the poll that finds the job ended returns.
+	if ( justEnded ) {
+		// With the connections the sync was asked to keep and did not, and why.
 		if ( 'done' === job.status ) { notice( [ 'Sync complete.' ].concat( job.connection_notices || [] ).join( ' ' ), true ); }
 		if ( 'failed' === job.status ) {
 			notice( 'Sync failed: ' + job.error + ( job.error_info ? ' — ' + job.error_info.remediation : '' ), false );
