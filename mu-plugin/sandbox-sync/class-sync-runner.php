@@ -1337,7 +1337,10 @@ class Sync_Runner {
 			return;
 		}
 		$live_plugins = Client::get_source_plugins();
-		$summary      = Plugin_Compare::job_summary( $live_plugins, Plugin_Compare::read_local( $content_dir ), $job['options']['plugins'] );
+		// This site's plugins are only read once live's list is usable.
+		$summary = is_wp_error( $live_plugins )
+			? null
+			: Plugin_Compare::job_summary( $live_plugins, Plugin_Compare::read_local( $content_dir ), $job['options']['plugins'] );
 		if ( null === $summary ) {
 			Job::log(
 				$job,
