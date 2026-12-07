@@ -98,6 +98,8 @@ jobs:
           wp eval-file "$GITHUB_WORKSPACE/fixtures/check-constants-scope.php" --path=/tmp/sandbox
           wp eval-file "$GITHUB_WORKSPACE/fixtures/check-resumable-file.php" --path=/tmp/sandbox
           bash "$GITHUB_WORKSPACE/fixtures/kept-entries.sh" verify-notice /tmp/source /tmp/sandbox
+          # Before the first sync no connection can be opened: the sandbox holds the source's.
+          bash "$GITHUB_WORKSPACE/fixtures/connections.sh" verify-fresh /tmp/source /tmp/sandbox
           wp sandbox-sync run --path=/tmp/sandbox --user=admin --constants=SANDBOX_SYNC_TEST --yes
       - name: Verify activation, identity, safety and cleanup
         run: |

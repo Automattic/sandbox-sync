@@ -316,6 +316,21 @@ ss_assert_same( 'not_a_sandbox', is_wp_error( Safety::allow_connection( 'apple-n
 
 \SandboxSync\Auth::set_sandbox_flag( true );
 update_option( Safety::OPT_BLOCK_HTTP, array( 'https://live.example' ) );
+// Before a sync has dealt with a connection, what the sandbox holds for
+// it could be live's: its service must not be opened for that.
+ss_assert_same( 'not_recorded', is_wp_error( Safety::allow_connection( 'apple-news' ) ) ? Safety::allow_connection( 'apple-news' )->get_error_code() : null, 'a connection no sync has recorded yet is not opened' );
+ss_assert_same( array( 'https://live.example' ), get_option( Safety::OPT_BLOCK_HTTP ), 'and the allowlist stays as it was' );
+update_option(
+	\SandboxSync\Connections::OPT_STATE,
+	\SandboxSync\Connections::state_to_store(
+		array(
+			'jetpack'    => 'erased_first_sync',
+			'apple-news' => 'erased_first_sync',
+			'stripe'     => 'erased_first_sync',
+			'manager'    => 'erased_first_sync',
+		)
+	)
+);
 ss_assert_same(
 	'Apple News can reach its service until the next sync. Connect it on this sandbox now; later syncs keep a connection that is this sandbox\'s own.',
 	Safety::allow_connection( 'apple-news' ),
@@ -334,6 +349,7 @@ ss_assert_same( 'job_running', is_wp_error( Safety::allow_connection( 'stripe' )
 
 ss_test_reset_options();
 \SandboxSync\Auth::set_sandbox_flag( true );
+update_option( \SandboxSync\Connections::OPT_STATE, \SandboxSync\Connections::state_to_store( array( 'stripe' => 'erased_first_sync' ) ) );
 ss_assert( is_string( Safety::allow_connection( 'stripe' ) ), 'a sandbox that does not block outbound requests has nothing to open' );
 ss_assert_same( false, get_option( Safety::OPT_BLOCK_HTTP ), 'and gets no allowlist it did not have' );
 ss_test_reset_options();

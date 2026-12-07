@@ -1426,6 +1426,9 @@ class Safety {
 	 * on a sandbox whose team sets up no connection. The next sync closes
 	 * the service again unless the connection is by then the sandbox's own.
 	 *
+	 * Refused until a sync has recorded the connection. A sandbox that has
+	 * not been through one may still hold live's credentials for it.
+	 *
 	 * @param string $key Connection key.
 	 * @return string|\WP_Error What was done, in a sentence.
 	 */
@@ -1438,6 +1441,11 @@ class Safety {
 		}
 		if ( Job::is_active( Job::get() ) ) {
 			return new \WP_Error( 'job_running', 'A sync is running and decides what the sandbox may reach. Open the connection once it has finished.' );
+		}
+		// Until a sync has dealt with a connection, what the sandbox holds
+		// for it could be live's, and the next sync erases it anyway.
+		if ( ! isset( Connections::record()[ $key ] ) ) {
+			return new \WP_Error( 'not_recorded', sprintf( 'No sync has recorded %s on this sandbox yet, so what it holds for it could be live\'s. Run a sync first, then open the connection to set it up.', Connections::label( $key ) ) );
 		}
 		$origins = Connections::origins( $key );
 		if ( 'manager' === $key && empty( $origins ) ) {

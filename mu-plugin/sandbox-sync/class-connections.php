@@ -977,9 +977,19 @@ class Connections {
 		$allowed = get_option( Safety::OPT_BLOCK_HTTP );
 		$status  = array();
 		foreach ( self::registry() as $key => $entry ) {
-			$origins  = self::origins( $key );
+			$origins = self::origins( $key );
+			// What it has to reach to work. A newsletter ESP needs the providers
+			// it has credentials for, which is what a sync opens for it; with no
+			// credentials it needs them all, so that any of them can be set up.
+			$needed = $origins;
+			if ( 'esp' === $key ) {
+				$own    = self::allowed_origins( array( 'esp' => self::KEPT ), $values );
+				$needed = empty( $own ) ? $origins : $own;
+			}
 			$warnings = array();
-			if ( 'stripe' === $key && ! empty( self::identity( 'stripe', $values )['credentials'] ) && ! self::stripe_test_mode( $values ) ) {
+			// Only once a sync has recorded Stripe: before that the next sync
+			// erases it, whatever mode it is in.
+			if ( 'stripe' === $key && isset( $record['stripe'] ) && ! empty( self::identity( 'stripe', $values )['credentials'] ) && ! self::stripe_test_mode( $values ) ) {
 				$warnings[] = 'Stripe is not in test mode on this sandbox, so a sync keeps its settings but leaves it switched off.';
 			}
 			if ( 'manager' === $key && '' !== self::manager_warning( defined( 'NEWSPACK_GOOGLE_OAUTH_PROXY' ), self::hub_origin() ) ) {
@@ -993,8 +1003,9 @@ class Connections {
 					: 'No sync has recorded this connection yet: the next one erases it, and later syncs keep what is then set up on this sandbox.',
 				'warnings' => $warnings,
 				// No allowlist means outbound requests are not blocked at all.
-				'open'     => ! is_array( $allowed ) || ( ! empty( $origins ) && array() === array_diff( $origins, $allowed ) ),
-				'can_open' => ! empty( $origins ),
+				'open'     => ! is_array( $allowed ) || ( ! empty( $needed ) && array() === array_diff( $needed, $allowed ) ),
+				// Not before a sync has recorded it: see Safety::allow_connection().
+				'can_open' => ! empty( $origins ) && isset( $record[ $key ] ),
 			);
 		}
 		return $status;

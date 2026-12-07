@@ -8,6 +8,8 @@
 # Usage: fixtures/connections.sh <phase> <source-path> <sandbox-path>
 #   seed               before the first sync: the source is connected to all
 #                      five, and the sandbox holds a copy, as a clone would
+#   verify-fresh       before the first sync, once the sandbox is paired: no
+#                      connection can be opened yet
 #   verify-first       after the first sync: everything was erased once
 #   setup              before a later sync: the sandbox gets connections of
 #                      its own
@@ -124,6 +126,16 @@ case "$PHASE" in
 		# Preinstalled on the sandbox: the email rule activates it, after the
 		# denylist has run, by writing the activation list a second time.
 		write_plugin "$SANDBOX_CONTENT/plugins/stop-emails" stop-emails 'SS Stop Emails Stub'
+		;;
+
+	verify-fresh)
+		# What the sandbox holds before its first sync is the source's, so no
+		# service is opened for it yet.
+		refusal="$(wp sandbox-sync allow-connection jetpack --path="$SANDBOX" 2>&1 || true)"
+		case "$refusal" in
+			*'No sync has recorded Jetpack'*) ;;
+			*) fail "opening a connection before any sync should be refused, got: $refusal" ;;
+		esac
 		;;
 
 	verify-first)
