@@ -388,8 +388,8 @@ function renderConnections( connections ) {
 		const action = c.open
 			? ''
 			: ( c.can_open
-				? '<br><button type="button" class="button button-small sbs-allow-connection" data-key="' + esc( key ) + '">Allow ' + esc( c.label ) + ' until the next sync</button>'
-					+ ' <span class="description">Its service is blocked on this sandbox. Allow it to set the connection up.</span>'
+				? '<span class="sbs-connection-action"><button type="button" class="button button-small sbs-allow-connection" data-key="' + esc( key ) + '">Allow ' + esc( c.label ) + ' until the next sync</button>'
+					+ '<span class="description">Its service is blocked on this sandbox. Allow it to set the connection up.</span></span>'
 				: '' );
 		return '<label class="sbs-rule"><input type="checkbox" class="sbs-connection" value="' + esc( key ) + '" data-label="' + esc( c.label ) + '"' + ( unticked.includes( key ) ? '' : ' checked' ) + '>'
 			+ '<span><strong>' + esc( c.label ) + '</strong><br>'
