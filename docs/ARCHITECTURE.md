@@ -111,7 +111,7 @@ After DB swap (and through deferred file activation), an early-load 503 guard pa
 - **Setup.** After an erase a service is blocked, and Jetpack is in offline mode, so nothing could ever be connected again. `Safety::allow_connection()` opens one connection's service until the next sync. It is an action someone takes: nothing is open on a sandbox whose team sets up no connection.
 - **Record.** Option `sandbox_sync_connections` holds the last outcome per connection and survives the swap. A connection with an entry has been decided once. It also holds the host it was written on, since a copy of the database on another host is another sandbox, and keyed hashes of what identified live's accounts at the last swap, never the values. A failed or cancelled sync rolls the database back, and the record with it.
 - **Direct writes and the options cache.** The safety rules write options straight to the database, without hooks. Each such write drops the options cache: a later rule reading the same option would otherwise put the earlier value back, which is how the email rule used to re-activate every plugin the denylist had deactivated.
-- **Hub address.** The tool knows none. Without an override of its own in `wp-config.php`, a sandbox's Manager points at the same hub as live; the hub is then never opened, and the options say so. The `sandbox_sync_manager_hub_url` filter lets a platform supply the address, which the constants rule writes as the override.
+- **Hub address.** The tool knows none and writes none. Without an override of its own in `wp-config.php`, a sandbox's Manager points at the same hub as live; the hub is then never opened, and the options say so.
 
 ### Posts/postmeta row delta (protocol 14+)
 

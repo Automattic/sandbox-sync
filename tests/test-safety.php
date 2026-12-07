@@ -281,21 +281,8 @@ ss_assert_same(
 ss_assert_same( array(), Safety::safety_constants( array(), array( 'jetpack' => 'erased' ) ), 'no rule, no constants' );
 ss_assert_same( array( 'DISABLE_WP_CRON' => true ), Safety::safety_constants( array( 'disable_cron' ), array() ), 'the cron rule writes its own constant' );
 
-$GLOBALS['ss_test_filters']['sandbox_sync_manager_hub_url'] = static function () {
-	return 'https://hub.example/';
-};
-ss_assert_same(
-	'https://hub.example',
-	Safety::safety_constants( array( 'constants' ), array() )['NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE'] ?? null,
-	'a hub address supplied by the site is written as the sandbox\'s hub override'
-);
-ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::safety_constants( array( 'disable_cron' ), array() ) ), 'only under the constants rule' );
-$GLOBALS['ss_test_filters']['sandbox_sync_manager_hub_url'] = static function () {
-	return 'http://hub.example';
-};
-ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::safety_constants( array( 'constants' ), array() ) ), 'a hub address that is not https is not written' );
-unset( $GLOBALS['ss_test_filters']['sandbox_sync_manager_hub_url'] );
-ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::safety_constants( array( 'constants' ), array() ) ), 'no hub address is built in' );
+// The hub address is the sandbox's own line in wp-config.php.
+ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::safety_constants( array( 'constants' ), array() ) ), 'a sync writes no hub address' );
 
 ss_test_section( 'Safety: reading the managed block back' );
 

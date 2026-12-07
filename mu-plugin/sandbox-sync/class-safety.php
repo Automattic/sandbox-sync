@@ -462,9 +462,8 @@ class Safety {
 	 * Jetpack's offline mode is left out when the sandbox keeps its own
 	 * Jetpack connection: offline, that connection would not work.
 	 *
-	 * The hub override is written only when the site supplies an address
-	 * through the sandbox_sync_manager_hub_url filter. Newspack Manager on
-	 * a sandbox otherwise talks to the same hub as live.
+	 * No hub address is written: Newspack Manager's hub override is the
+	 * sandbox's own line in wp-config.php.
 	 *
 	 * @param string[] $enabled  Enabled rule keys.
 	 * @param array    $outcomes Connection key => outcome.
@@ -477,10 +476,6 @@ class Safety {
 				$constants['JETPACK_DEV_DEBUG'] = true;
 			}
 			$constants['WP_ENVIRONMENT_TYPE'] = 'staging';
-			$hub                              = Connections::hub_origin( apply_filters( 'sandbox_sync_manager_hub_url', '' ) );
-			if ( '' !== $hub ) {
-				$constants['NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE'] = $hub;
-			}
 		}
 		if ( in_array( 'disable_cron', (array) $enabled, true ) ) {
 			$constants['DISABLE_WP_CRON'] = true;
