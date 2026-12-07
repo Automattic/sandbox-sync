@@ -47,45 +47,21 @@ ss_assert_same( 'example.com', Connections::site_host(), 'the host is the one th
 $connection_stored = Connections::state_to_store(
 	array(
 		'jetpack' => 'kept',
+		'esp'     => 'not-an-outcome',
 		'nope'    => 'kept',
-	),
-	'a-salt',
-	array(
-		'esp'  => array( 'abc', 7 ),
-		'nope' => array( 'def' ),
 	)
 );
 ss_assert_same(
 	array(
 		'jetpack' => 'kept',
 		'_host'   => 'example.com',
-		'_salt'   => 'a-salt',
-		'_live'   => array( 'esp' => array( 'abc' ) ),
 	),
 	$connection_stored,
-	'what is stored: the outcomes, the host, and what identified live\'s accounts, for known connections only'
+	'what is stored: the outcome of each known connection and the host, nothing else'
 );
 update_option( Connections::OPT_STATE, $connection_stored );
-ss_assert_same(
-	array(
-		'outcomes' => array( 'jetpack' => 'kept' ),
-		'salt'     => 'a-salt',
-		'live'     => array( 'esp' => array( 'abc' ) ),
-	),
-	Connections::stored_state(),
-	'and it reads back'
-);
+ss_assert_same( array( 'jetpack' => 'kept' ), Connections::record(), 'and it reads back' );
 ss_test_reset_options();
-ss_assert_same(
-	array(
-		'outcomes' => array(),
-		'salt'     => '',
-		'live'     => array(),
-	),
-	Connections::stored_state(),
-	'no stored state is an empty state'
-);
-ss_assert( 1 === preg_match( '/^[a-f0-9]{32}$/', Connections::new_salt() ) && Connections::new_salt() !== Connections::new_salt(), 'a salt is random' );
 
 $connection_names = array(
 	'jetpack_options',
@@ -325,28 +301,10 @@ ss_assert_same(
 	'one ActiveCampaign account is recognised by its host, whichever of the two places stores it and however the URL is written'
 );
 
-// A sync that brings no live options compares with what identified live's
-// accounts at the last sync that did.
-$connection_salt  = 'unit-salt';
-$connection_known = array(
-	'salt' => $connection_salt,
-	'live' => Connections::fingerprints(
-		array(
-			'newspack_newsletters_mailchimp_api_key' => 'live-us2',
-			'newspack_manager_api_key'               => 'live-key',
-			'woocommerce_stripe_settings'            => array( 'secret_key' => 'sk_live_shared' ),
-		),
-		$connection_salt
-	),
-);
-ss_assert_same( 'erased_same_as_live', Connections::decide( 'esp', true, true, array( 'newspack_mailchimp_api_key' => 'live-us2' ), null, $connection_known ), 'live\'s key pasted on the sandbox is caught by a sync that brings no live options' );
-ss_assert_same( 'kept', Connections::decide( 'esp', true, true, array( 'newspack_mailchimp_api_key' => 'test-us1' ), null, $connection_known ), 'a key of the sandbox\'s own is still kept by such a sync' );
-ss_assert_same( 'erased_same_as_live', Connections::decide( 'manager', true, true, $manager_live, null, $connection_known ), 'the same holds for the hub key' );
-ss_assert_same( 'erased_same_as_live', Connections::decide( 'stripe', true, true, $stripe_on_live, null, $connection_known ), 'and for Stripe outside test mode with live\'s live key' );
-ss_assert_same( 'kept', Connections::decide( 'manager', true, true, $manager_live, null, array() ), 'with nothing remembered about live there is nothing to compare with' );
-ss_assert( false === strpos( (string) wp_json_encode( $connection_known ), 'live-us2' ) && false === strpos( (string) wp_json_encode( $connection_known ), 'sk_live_shared' ), 'what is remembered about live\'s accounts does not contain their credentials' );
-ss_assert_same( array( 'esp', 'stripe', 'manager' ), array_keys( $connection_known['live'] ), 'only connections live has are remembered' );
-ss_assert( $connection_known['live'] !== Connections::fingerprints( array( 'newspack_manager_api_key' => 'live-key' ), 'another-salt' ), 'and it depends on this sandbox\'s salt' );
+// A sync that brings no live options has nothing to compare with: a
+// connection decided before is left as it is.
+ss_assert_same( 'kept', Connections::decide( 'esp', true, true, array( 'newspack_mailchimp_api_key' => 'live-us2' ), null ), 'without live\'s options a connection decided before is kept as it is' );
+ss_assert_same( 'kept', Connections::decide( 'manager', true, true, $manager_live, null ), 'the same holds for the hub key' );
 
 // Values that are not what their plugin stores must not warn or count.
 ss_assert_same(
@@ -378,11 +336,6 @@ ss_assert_same(
 	),
 	Connections::decide_all( array( 'jetpack', 'manager' ), array( 'manager' => 'none' ), $manager_own, null ),
 	'every connection gets an outcome: ticked ones by the record and what the sandbox has, the others erased'
-);
-ss_assert_same(
-	'erased_same_as_live',
-	Connections::decide_all( array( 'manager' ), array( 'manager' => 'kept' ), $manager_live, null, $connection_known )['manager'],
-	'what is remembered about live is used for every connection'
 );
 ss_assert_same(
 	'erased_first_sync',
@@ -781,9 +734,7 @@ update_option(
 			'jetpack' => 'kept',
 			'stripe'  => 'kept_off',
 			'esp'     => 'erased_same_as_live',
-		),
-		'a-salt',
-		array()
+		)
 	)
 );
 $connection_status = Connections::status();

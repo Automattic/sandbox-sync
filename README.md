@@ -72,7 +72,7 @@ Each is a tickbox in the sync options, ticked by default (`--erase-connections=`
 Two rules apply whatever is ticked:
 
 - **The first sync that meets a connection erases it.** A sandbox is usually a clone of live, so until then its connections are live's. That includes the first sync after upgrading to this release.
-- **A connection that is the same account as live's is erased.** The sync compares what identifies the account: Jetpack's site ID, the Apple News channel and key, the ESP credential or account identifier, the hub key. A sync without the database has no options of live's to compare with, and uses what the last sync that had them remembered, as keyed hashes. The finished job says which connection was not kept, and why.
+- **A connection that is the same account as live's is erased.** The sync compares what identifies the account: Jetpack's site ID, the Apple News channel and key, the ESP credential or account identifier, the hub key. A sync without the database has no options of live's to compare with, so it leaves a connection decided before as it is; the next sync with the database compares it. The finished job says which connection was not kept, and why.
 
 Stripe is kept working only in test mode, and only requests signed with a test key reach Stripe from a sandbox, whichever plugin sends them. Outside test mode every key is kept, and the gateway is disabled in its settings and deactivated.
 
@@ -249,7 +249,7 @@ docs/               Architecture, compatibility, threat model, recovery
 - For the newsletter ESP, a second API key on live's own account is not recognised as live's unless the provider stores an account identifier beside it. Use a test account.
 - A kept ESP account receives the reader data the sandbox syncs to it, and whatever automations that account has run on it. The sandbox's database is a copy of live's.
 - The record of connections belongs to the host it was written on. A copy of a sandbox's database on another host starts over: its first sync erases them once.
-- A sandbox that has never synced the database has nothing of live's to compare with. Its syncs without the database still erase each connection once, then keep whatever is set up afterwards. The first sync that includes the database compares it with live's.
+- A sync without the database does not compare connections with live's. A credential of live's entered on a sandbox after a sync has recorded that connection stays until the next sync with the database erases it. Do not put live's credentials on a sandbox.
 - Stripe covers WooCommerce Stripe Gateway with API keys entered by hand. A connection that refreshes its keys through the WooCommerce connect server stops working when they expire, because that server stays blocked. Other Stripe integrations are not kept.
 - Posts synced from live carry the Apple News article IDs of live's channel.
 - The outbound HTTP block covers the WordPress HTTP API. A plugin that talks to its service through its own HTTP client is not held back by it, kept connection or not.

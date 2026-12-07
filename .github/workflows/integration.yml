@@ -149,10 +149,10 @@ jobs:
         run: |
           wp sandbox-sync run --path=/tmp/sandbox --user=admin --constants=SANDBOX_SYNC_TEST --files-only --skip-uploads --yes
           bash "$GITHUB_WORKSPACE/fixtures/connections.sh" verify-kept /tmp/source /tmp/sandbox
-          # A key of the source put on the sandbox is recognised without the source's options at hand.
-          bash "$GITHUB_WORKSPACE/fixtures/connections.sh" paste-live /tmp/source /tmp/sandbox
+          # Stripe taken out of test mode on the sandbox keeps its keys and is switched off.
+          bash "$GITHUB_WORKSPACE/fixtures/connections.sh" stripe-live /tmp/source /tmp/sandbox
           wp sandbox-sync run --path=/tmp/sandbox --user=admin --constants=SANDBOX_SYNC_TEST --files-only --skip-uploads --yes
-          bash "$GITHUB_WORKSPACE/fixtures/connections.sh" verify-pasted /tmp/source /tmp/sandbox
+          bash "$GITHUB_WORKSPACE/fixtures/connections.sh" verify-stripe-off /tmp/source /tmp/sandbox
       - name: Upload diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v7

@@ -377,17 +377,8 @@ class Safety {
 			}
 
 			// Last: only a safety pass that got this far has decided anything.
-			// What identified live's accounts is stored with it, as keyed
-			// hashes: fresh from a sync that brought live's options, else as
-			// it was remembered.
 			if ( null !== $connections ) {
-				$stored = Connections::stored_state();
-				$known  = isset( $connections['known']['salt'], $connections['known']['live'] ) && is_array( $connections['known']['live'] ) ? $connections['known'] : $stored;
-				update_option(
-					Connections::OPT_STATE,
-					Connections::state_to_store( $outcomes, '' !== (string) $known['salt'] ? $known['salt'] : Connections::new_salt(), $known['live'] ),
-					false
-				);
+				update_option( Connections::OPT_STATE, Connections::state_to_store( $outcomes ), false );
 			}
 
 			return $log;

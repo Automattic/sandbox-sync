@@ -29,10 +29,6 @@ class Connections {
 	 *    an entry has been decided once on this sandbox.
 	 *  - _host: the host the record was written on. A copy of this database
 	 *    that serves another host is another sandbox, and starts over.
-	 *  - _live: per connection, keyed hashes of what identified live's
-	 *    account at the last sync that brought live's options. A sync that
-	 *    brings none compares with these. Never the values themselves.
-	 *  - _salt: the key of those hashes, random per sandbox.
 	 */
 	const OPT_STATE = 'sandbox_sync_connections';
 
@@ -201,98 +197,41 @@ class Connections {
 	}
 
 	/**
-	 * What is stored, reduced to what can be trusted: known connections
-	 * with a known outcome, and nothing at all when the record was written
-	 * on another host.
-	 *
-	 * @return array{outcomes:array<string,string>,salt:string,live:array<string,string[]>}
-	 */
-	public static function stored_state() {
-		$state  = array(
-			'outcomes' => array(),
-			'salt'     => '',
-			'live'     => array(),
-		);
-		$stored = get_option( self::OPT_STATE );
-		if ( ! is_array( $stored ) || ! isset( $stored['_host'] ) || '' === self::site_host() || self::site_host() !== $stored['_host'] ) {
-			return $state;
-		}
-		$state['salt'] = isset( $stored['_salt'] ) && is_string( $stored['_salt'] ) ? $stored['_salt'] : '';
-		foreach ( self::keys() as $key ) {
-			if ( isset( $stored[ $key ] ) && is_string( $stored[ $key ] ) && in_array( $stored[ $key ], self::OUTCOMES, true ) ) {
-				$state['outcomes'][ $key ] = $stored[ $key ];
-			}
-			if ( isset( $stored['_live'][ $key ] ) && is_array( $stored['_live'][ $key ] ) ) {
-				$hashes = array_values( array_filter( $stored['_live'][ $key ], 'is_string' ) );
-				if ( ! empty( $hashes ) ) {
-					$state['live'][ $key ] = $hashes;
-				}
-			}
-		}
-		return $state;
-	}
-
-	/**
-	 * The connections decided before on this sandbox.
+	 * The connections decided before on this sandbox, reduced to what can
+	 * be trusted: known connections with a known outcome, and nothing at
+	 * all when the record was written on another host.
 	 *
 	 * @return array<string,string> key => outcome.
 	 */
 	public static function record() {
-		return self::stored_state()['outcomes'];
+		$stored = get_option( self::OPT_STATE );
+		if ( ! is_array( $stored ) || ! isset( $stored['_host'] ) || '' === self::site_host() || self::site_host() !== $stored['_host'] ) {
+			return array();
+		}
+		$outcomes = array();
+		foreach ( self::keys() as $key ) {
+			if ( isset( $stored[ $key ] ) && is_string( $stored[ $key ] ) && in_array( $stored[ $key ], self::OUTCOMES, true ) ) {
+				$outcomes[ $key ] = $stored[ $key ];
+			}
+		}
+		return $outcomes;
 	}
 
 	/**
 	 * The record to store once a sync has settled every connection.
 	 *
-	 * @param array  $outcomes key => outcome.
-	 * @param string $salt     The key of the hashes in $live.
-	 * @param array  $live     fingerprints() of live's accounts.
+	 * @param array $outcomes key => outcome.
 	 * @return array The option value.
 	 */
-	public static function state_to_store( $outcomes, $salt, $live ) {
+	public static function state_to_store( $outcomes ) {
 		$state = array();
-		$known = array();
 		foreach ( self::keys() as $key ) {
 			if ( isset( $outcomes[ $key ] ) && in_array( $outcomes[ $key ], self::OUTCOMES, true ) ) {
 				$state[ $key ] = $outcomes[ $key ];
 			}
-			$hashes = isset( $live[ $key ] ) && is_array( $live[ $key ] ) ? array_values( array_filter( $live[ $key ], 'is_string' ) ) : array();
-			if ( ! empty( $hashes ) ) {
-				$known[ $key ] = $hashes;
-			}
 		}
 		$state['_host'] = self::site_host();
-		$state['_salt'] = (string) $salt;
-		$state['_live'] = $known;
 		return $state;
-	}
-
-	/** @return string A new key for the hashes of one sandbox. */
-	public static function new_salt() {
-		return bin2hex( random_bytes( 16 ) );
-	}
-
-	/**
-	 * Keyed hashes of what identifies the account behind each connection in
-	 * a set of options. Lets a later sync recognise live's credentials on
-	 * the sandbox without the sandbox storing them.
-	 *
-	 * @param array  $values Option name => value.
-	 * @param string $salt   This sandbox's key.
-	 * @return array<string,string[]> key => hashes, for the connections that have any.
-	 */
-	public static function fingerprints( $values, $salt ) {
-		$prints = array();
-		foreach ( self::keys() as $key ) {
-			$hashes = array();
-			foreach ( self::identity( $key, $values )['match'] as $value ) {
-				$hashes[] = hash_hmac( 'sha256', $value, (string) $salt );
-			}
-			if ( ! empty( $hashes ) ) {
-				$prints[ $key ] = array_values( array_unique( $hashes ) );
-			}
-		}
-		return $prints;
 	}
 
 	/**
@@ -483,11 +422,9 @@ class Connections {
 	 * @param bool       $seen    Whether an earlier sync decided it on this sandbox.
 	 * @param array      $sandbox The sandbox's identity options: name => value.
 	 * @param array|null $live    Live's incoming ones, or null when this sync replaces no options.
-	 * @param array      $known   What stored_state() remembers of live's accounts ('salt', 'live'): what a
-	 *                            sync that brings no live options compares with.
 	 * @return string One of the outcome constants.
 	 */
-	public static function decide( $key, $ticked, $seen, $sandbox, $live, $known = array() ) {
+	public static function decide( $key, $ticked, $seen, $sandbox, $live ) {
 		if ( ! $ticked ) {
 			return self::ERASED;
 		}
@@ -507,19 +444,10 @@ class Connections {
 		}
 		// One identifying value in common is the same account, under whichever
 		// option either side holds it: a provider may read a key from an older
-		// option name that live never rewrote.
-		if ( null !== $live ) {
-			$theirs = array_values( self::identity( $key, $live )['match'] );
-			$mine   = array_values( $own['match'] );
-		} else {
-			$salt   = isset( $known['salt'] ) && is_string( $known['salt'] ) ? $known['salt'] : '';
-			$theirs = '' !== $salt && isset( $known['live'][ $key ] ) && is_array( $known['live'][ $key ] ) ? $known['live'][ $key ] : array();
-			$mine   = array();
-			foreach ( empty( $theirs ) ? array() : $own['match'] as $value ) {
-				$mine[] = hash_hmac( 'sha256', $value, $salt );
-			}
-		}
-		if ( array() !== array_intersect( $mine, $theirs ) ) {
+		// option name that live never rewrote. A sync that brings no live
+		// options has nothing to compare with, and leaves the connection as
+		// it is.
+		if ( null !== $live && array() !== array_intersect( array_values( $own['match'] ), array_values( self::identity( $key, $live )['match'] ) ) ) {
 			return self::ERASED_SAME_AS_LIVE;
 		}
 		return 'stripe' === $key ? self::KEPT_OFF : self::KEPT;
@@ -532,13 +460,12 @@ class Connections {
 	 * @param array      $record  record(): the connections decided before.
 	 * @param array      $sandbox The sandbox's identity options: name => value.
 	 * @param array|null $live    Live's incoming ones, or null when this sync replaces no options.
-	 * @param array      $known   What stored_state() remembers of live's accounts, for a sync without live's options.
 	 * @return array<string,string> key => outcome.
 	 */
-	public static function decide_all( $ticked, $record, $sandbox, $live, $known = array() ) {
+	public static function decide_all( $ticked, $record, $sandbox, $live ) {
 		$outcomes = array();
 		foreach ( self::keys() as $key ) {
-			$outcomes[ $key ] = self::decide( $key, in_array( $key, (array) $ticked, true ), isset( $record[ $key ] ), $sandbox, $live, $known );
+			$outcomes[ $key ] = self::decide( $key, in_array( $key, (array) $ticked, true ), isset( $record[ $key ] ), $sandbox, $live );
 		}
 		return $outcomes;
 	}

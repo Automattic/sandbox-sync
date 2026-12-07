@@ -1295,21 +1295,13 @@ trait Sync_Runner_Database {
 			if ( is_wp_error( $live ) ) {
 				return $live;
 			}
-			$remembered         = Connections::stored_state();
-			$salt               = '' !== $remembered['salt'] ? $remembered['salt'] : Connections::new_salt();
 			$job['connections'] = Connections::decide_all(
 				Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null ),
-				$remembered['outcomes'],
+				Connections::record(),
 				$sandbox,
 				$live
 			);
-			// What identifies live's accounts, as keyed hashes, for the record:
-			// a later sync that brings no live options compares with these.
-			$job['connections_known'] = array(
-				'salt' => $salt,
-				'live' => Connections::fingerprints( $live, $salt ),
-			);
-			$checkpoint               = self::checkpoint( $job );
+			$checkpoint         = self::checkpoint( $job );
 			if ( is_wp_error( $checkpoint ) ) {
 				return $checkpoint;
 			}

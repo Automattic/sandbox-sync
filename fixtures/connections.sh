@@ -6,14 +6,15 @@
 # be installed: a connection is the options it is stored in.
 #
 # Usage: fixtures/connections.sh <phase> <source-path> <sandbox-path>
-#   seed          before the first sync: the source is connected to all five,
-#                 and the sandbox holds a copy, as a clone of the source would
-#   verify-first  after the first sync: everything was erased once
-#   setup         before a later sync: the sandbox gets connections of its own
-#   verify-kept   after any later sync
-#   paste-live    before a sync without the database: a key of the source is
-#                 put on the sandbox, and its Stripe leaves test mode
-#   verify-pasted after that sync
+#   seed               before the first sync: the source is connected to all
+#                      five, and the sandbox holds a copy, as a clone would
+#   verify-first       after the first sync: everything was erased once
+#   setup              before a later sync: the sandbox gets connections of
+#                      its own
+#   verify-kept        after any later sync
+#   stripe-live        before a sync without the database: the sandbox's own
+#                      Stripe account leaves test mode
+#   verify-stripe-off  after that sync
 
 set -euo pipefail
 
@@ -215,27 +216,22 @@ case "$PHASE" in
 		expect 'the kept services should be open' "$SANDBOX" sandbox_sync_block_http "is_array( \$v ) && in_array( 'https://jetpack.wordpress.com', \$v, true ) && in_array( 'https://public-api.wordpress.com', \$v, true ) && in_array( 'https://*.api-us1.com', \$v, true ) && in_array( 'https://api.beehiiv.com', \$v, true ) && in_array( 'https://api.stripe.com', \$v, true )"
 		expect 'the service of an erased connection should stay closed' "$SANDBOX" sandbox_sync_block_http "! in_array( 'https://news-api.apple.com', \$v, true )"
 		expect 'a kept ESP should open only the providers it has credentials for' "$SANDBOX" sandbox_sync_block_http "! in_array( 'https://*.api.mailchimp.com', \$v, true ) && ! in_array( 'https://api.createsend.com', \$v, true )"
-		expect 'the record should belong to this host and hold no credential' "$SANDBOX" sandbox_sync_connections "isset( \$v['_host'], \$v['_salt'], \$v['_live']['esp'] ) && false === strpos( json_encode( \$v ), 'live-esp-key' ) && false === strpos( json_encode( \$v ), 'live-beehiiv-key' )"
+		expect 'the record should hold the outcomes and its host, nothing else' "$SANDBOX" sandbox_sync_connections "array( 'jetpack', 'apple-news', 'esp', 'stripe', 'manager', '_host' ) === array_keys( \$v )"
 		history_has '^ +connections: kept: Jetpack, Newsletter ESP, Stripe, Newspack Manager' || fail 'the history should name the kept connections'
 		wp plugin is-active woocommerce-gateway-stripe --path="$SANDBOX" || fail 'the gateway of a kept Stripe connection should stay active, although the source has it off'
 		! wp plugin is-active ss-zapier-bridge --path="$SANDBOX" || fail 'a denylisted plugin should still be deactivated'
 		wp plugin is-active stop-emails --path="$SANDBOX" || fail 'the Stop Emails plugin should stay active'
 		;;
 
-	paste-live)
-		# Someone puts a key of the source on the sandbox. A sync without the
-		# database brings no options of the source to compare with.
-		set_text "$SANDBOX" newspack_integration_settings_beehiiv_api_key 'live-beehiiv-key'
-		# And switches the sandbox's own Stripe account out of test mode.
+	stripe-live)
+		# Someone switches the sandbox's own Stripe account out of test mode.
 		set_json "$SANDBOX" woocommerce_stripe_settings '{"enabled":"yes","testmode":"no","title":"Card","publishable_key":"pk_live_sandbox","secret_key":"sk_live_sandbox","test_publishable_key":"pk_test_sandbox","test_secret_key":"sk_test_sandbox"}'
 		;;
 
-	verify-pasted)
-		record_is esp erased_same_as_live
+	verify-stripe-off)
 		record_is jetpack kept
-		expect 'a key of the source should be erased by a sync that brings no options' "$SANDBOX" newspack_integration_settings_beehiiv_api_key "'' === \$v"
-		expect 'the rest of that connection goes with it' "$SANDBOX" newspack_newsletters_active_campaign_key 'null === $v'
-		expect 'its service should be closed again' "$SANDBOX" sandbox_sync_block_http "array() === preg_grep( '/api-us1|beehiiv/', \$v ) && in_array( 'https://jetpack.wordpress.com', \$v, true )"
+		record_is esp kept
+		expect 'the other kept services should stay open' "$SANDBOX" sandbox_sync_block_http "in_array( 'https://jetpack.wordpress.com', \$v, true ) && in_array( 'https://api.beehiiv.com', \$v, true )"
 
 		record_is stripe kept_off
 		expect 'Stripe outside test mode should keep every key and have its gateway disabled' "$SANDBOX" woocommerce_stripe_settings "'no' === \$v['testmode'] && '' === \$v['enabled'] && 'sk_live_sandbox' === \$v['secret_key'] && 'pk_live_sandbox' === \$v['publishable_key'] && 'sk_test_sandbox' === \$v['test_secret_key']"
