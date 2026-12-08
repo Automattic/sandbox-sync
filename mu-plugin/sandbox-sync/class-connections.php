@@ -144,7 +144,7 @@ class Connections {
 			),
 			'manager'    => array(
 				'label'         => 'Newspack Manager',
-				'help'          => 'The key this sandbox\'s own hub issued to it. While ticked, the plugin is not deactivated, so a hub can issue one.',
+				'help'          => 'The key this sandbox\'s own hub issued to it. While ticked, and once this sandbox has a hub address of its own, the plugin is not deactivated, so that hub can issue one.',
 				'exact'              => array( 'newspack_manager_api_key', 'newspack_manager_last_request', 'newspack_manager_request_domain' ),
 				'patterns'           => array(),
 				'companions'         => array(),
@@ -647,20 +647,30 @@ class Connections {
 
 	/**
 	 * Plugins the safety step must not force-deactivate: the own plugin of
-	 * each kept connection. The Manager plugin is spared whenever its
-	 * connection is ticked, whatever the outcome: a hub issues the key
-	 * through a request to that plugin, so deactivating it until a key
-	 * exists would mean no key ever does.
+	 * each kept connection.
 	 *
-	 * @param array    $outcomes key => outcome.
-	 * @param string[] $ticked   Connections the sync is asked to keep.
+	 * The Manager plugin follows its own rule, and only when this sandbox
+	 * has a hub address of its own. Then it is spared whenever its
+	 * connection is ticked, whatever the outcome: that hub issues the key
+	 * through a request to the plugin, so deactivating it until a key
+	 * exists would mean no key ever does. Without one, the plugin answers
+	 * to live's hub, and is deactivated, ticked or kept.
+	 *
+	 * @param array       $outcomes   key => outcome.
+	 * @param string[]    $ticked     Connections the sync is asked to keep.
+	 * @param string|null $hub_origin hub_origin(): the sandbox's own hub, or ''; null reads it.
 	 * @return string[] Plugin files, relative to the plugins directory.
 	 */
-	public static function spared_plugins( $outcomes, $ticked ) {
+	public static function spared_plugins( $outcomes, $ticked, $hub_origin = null ) {
 		$plugins = array();
 		foreach ( self::registry() as $key => $entry ) {
-			$kept = isset( $outcomes[ $key ] ) && self::KEPT === $outcomes[ $key ];
-			if ( $kept || ( 'manager' === $key && in_array( $key, (array) $ticked, true ) ) ) {
+			if ( 'manager' === $key ) {
+				$own_hub = '' !== (string) ( null === $hub_origin ? self::hub_origin() : $hub_origin );
+				$spared  = $own_hub && in_array( $key, (array) $ticked, true );
+			} else {
+				$spared = isset( $outcomes[ $key ] ) && self::KEPT === $outcomes[ $key ];
+			}
+			if ( $spared ) {
 				$plugins = array_merge( $plugins, $entry['plugins'] );
 			}
 		}
@@ -671,13 +681,14 @@ class Connections {
 	 * Top-level plugin directories that stay active across the swap when
 	 * they were active on the sandbox: those of spared_plugins().
 	 *
-	 * @param array    $outcomes key => outcome.
-	 * @param string[] $ticked   Connections the sync is asked to keep.
+	 * @param array       $outcomes   key => outcome.
+	 * @param string[]    $ticked     Connections the sync is asked to keep.
+	 * @param string|null $hub_origin hub_origin(): the sandbox's own hub, or ''; null reads it.
 	 * @return string[]
 	 */
-	public static function carried_plugin_tops( $outcomes, $ticked ) {
+	public static function carried_plugin_tops( $outcomes, $ticked, $hub_origin = null ) {
 		$tops = array();
-		foreach ( self::spared_plugins( $outcomes, $ticked ) as $plugin ) {
+		foreach ( self::spared_plugins( $outcomes, $ticked, $hub_origin ) as $plugin ) {
 			$tops[] = (string) strtok( $plugin, '/' );
 		}
 		return array_values( array_unique( $tops ) );
@@ -964,7 +975,7 @@ class Connections {
 	 */
 	public static function manager_warning( $has_default_hub, $hub_origin ) {
 		return $has_default_hub && '' === $hub_origin
-			? 'This sandbox has no hub address of its own, so Newspack Manager points at the same hub as live. Define NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE in wp-config.php.'
+			? 'This sandbox has no hub address of its own, so Newspack Manager points at the same hub as live, and each sync deactivates it. Define NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE in wp-config.php.'
 			: '';
 	}
 

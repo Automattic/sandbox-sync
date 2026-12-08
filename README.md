@@ -78,7 +78,7 @@ Stripe is kept working only in test mode, and only requests signed with a test k
 
 After an erase, a service is blocked like everything else. To set a connection up, use **Allow … until the next sync** next to it (or `wp sandbox-sync allow-connection <connection>`), connect it, and later syncs keep it. The action is offered once a sync has recorded the connection: before that, what the sandbox holds for it could be live's.
 
-Newspack Manager stays active while its tickbox is ticked. The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` of its own points at the same hub as live, and the options say so. To give a sandbox a hub of its own, define that constant in the sandbox's `wp-config.php`.
+The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` of its own points at the same hub as live, the options say so, and each sync deactivates Newspack Manager. To give a sandbox a hub of its own, define that constant in the sandbox's `wp-config.php`. From then on Newspack Manager stays active across syncs while its tickbox is ticked, so that hub can issue the sandbox's key, and integrations that run inside Manager, such as beehiiv, keep working.
 
 ---
 

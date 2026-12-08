@@ -478,6 +478,7 @@ ss_test_section( 'Connections: spared plugins and open services' );
 
 $connection_stripe_plugin  = 'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php';
 $connection_manager_plugin = 'newspack-manager/newspack-manager.php';
+$connection_own_hub        = 'https://hub.example';
 ss_assert_same(
 	array( 'jetpack/jetpack.php', $connection_stripe_plugin ),
 	Connections::spared_plugins(
@@ -486,7 +487,8 @@ ss_assert_same(
 			'stripe'  => 'kept',
 			'manager' => 'erased',
 		),
-		array( 'jetpack', 'stripe' )
+		array( 'jetpack', 'stripe' ),
+		$connection_own_hub
 	),
 	'the plugin of a kept connection is spared; an unticked Manager is not'
 );
@@ -497,11 +499,12 @@ ss_assert_same(
 			'stripe'  => 'kept_off',
 			'manager' => 'erased_first_sync',
 		),
-		array( 'stripe', 'manager' )
+		array( 'stripe', 'manager' ),
+		$connection_own_hub
 	),
-	'Stripe kept outside test mode is not spared; a ticked Manager is, whatever its outcome'
+	'Stripe kept outside test mode is not spared; a ticked Manager with a hub of its own is, whatever its outcome'
 );
-ss_assert_same( array(), Connections::spared_plugins( array(), array() ), 'nothing kept and nothing ticked spares nothing' );
+ss_assert_same( array(), Connections::spared_plugins( array(), array(), $connection_own_hub ), 'nothing kept and nothing ticked spares nothing' );
 ss_assert_same(
 	array( 'woocommerce-gateway-stripe', 'newspack-manager' ),
 	Connections::carried_plugin_tops(
@@ -509,10 +512,36 @@ ss_assert_same(
 			'stripe'  => 'kept',
 			'manager' => 'none',
 		),
-		array( 'stripe', 'manager' )
+		array( 'stripe', 'manager' ),
+		$connection_own_hub
 	),
 	'the same plugins stay active across the swap, named by their directory'
 );
+
+// Without a hub address of its own, the sandbox's Manager answers to live's
+// hub: it is deactivated as before, ticked or kept. Only Manager depends on it.
+$connection_all_kept = array_fill_keys( Connections::keys(), 'kept' );
+ss_assert_same(
+	array( 'jetpack/jetpack.php', 'publish-to-apple-news/apple-news.php', 'newspack-newsletters/newspack-newsletters.php', $connection_stripe_plugin ),
+	Connections::spared_plugins( $connection_all_kept, Connections::keys(), '' ),
+	'without a hub of its own, every kept connection keeps its plugin except Manager'
+);
+ss_assert_same(
+	array_values( array_diff( Connections::spared_plugins( $connection_all_kept, Connections::keys(), $connection_own_hub ), array( $connection_manager_plugin ) ) ),
+	Connections::spared_plugins( $connection_all_kept, Connections::keys(), '' ),
+	'and the other four are spared the same with or without one'
+);
+ss_assert_same(
+	array(),
+	Connections::spared_plugins( array( 'manager' => 'erased_first_sync' ), array( 'manager' ), '' ),
+	'a ticked Manager on a fresh clone without a hub of its own is not spared'
+);
+ss_assert_same(
+	array(),
+	Connections::carried_plugin_tops( array( 'manager' => 'kept' ), array( 'manager' ), '' ),
+	'nor is its activation carried across the swap'
+);
+ss_assert_same( Connections::spared_plugins( array( 'manager' => 'none' ), array( 'manager' ), '' ), Connections::spared_plugins( array( 'manager' => 'none' ), array( 'manager' ) ), 'by default the sandbox\'s own hub address decides: here it has none' );
 
 ss_assert_same( '', Connections::hub_origin(), 'no hub address of its own: no hub origin' );
 ss_assert_same( 'https://hub.example', Connections::hub_origin( 'https://Hub.example/path/' ), 'a hub address gives its origin' );
@@ -805,7 +834,7 @@ ss_assert( ! Connections::status()['esp']['open'], 'without credentials it needs
 ss_test_reset_options();
 
 ss_assert_same(
-	'This sandbox has no hub address of its own, so Newspack Manager points at the same hub as live. Define NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE in wp-config.php.',
+	'This sandbox has no hub address of its own, so Newspack Manager points at the same hub as live, and each sync deactivates it. Define NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE in wp-config.php.',
 	Connections::manager_warning( true, '' ),
 	'a sandbox on the default hub is warned'
 );
