@@ -296,6 +296,7 @@ require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-connections.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-job.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-source-endpoints.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-client.php';
+require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-disk-space.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/trait-sync-runner-database.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/trait-sync-runner-files.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-sync-runner.php';

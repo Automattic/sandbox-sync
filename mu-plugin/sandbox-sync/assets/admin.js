@@ -101,7 +101,15 @@ function esc( text ) {
 	return div.innerHTML;
 }
 
+// Figures measured for one selection say nothing about another: any change
+// of the options puts back the line the page opened with.
+function resetDiskHint() {
+	const hint = document.getElementById( 'sbs-disk-hint' );
+	if ( hint && hint.dataset.initial ) { hint.textContent = hint.dataset.initial; }
+}
+
 function updateHints() {
+	resetDiskHint();
 	const pluginBoxes = document.querySelectorAll( '.sbs-plugin' );
 	const pluginsChecked = document.querySelectorAll( '.sbs-plugin:checked' ).length;
 	const pluginsHint = document.getElementById( 'sbs-plugins-hint' );
@@ -367,6 +375,7 @@ document.addEventListener( 'change', ( event ) => {
 		} );
 	}
 	if ( event.target.matches( '.sbs-plugin, .sbs-constant, .sbs-safety, .sbs-connection, .sbs-uploads-month, #sbs-uploads-other' ) ) { updateHints(); }
+	if ( event.target.matches( '.sbs-opt, #sbs-opt-incremental' ) ) { resetDiskHint(); }
 } );
 const excludedEl = document.getElementById( 'sbs-opt-excluded' );
 if ( excludedEl ) { excludedEl.addEventListener( 'input', updateHints ); }
@@ -637,16 +646,44 @@ onClick( 'sbs-start', () => {
 		+ text.notice.replace( '%s', replaced ) + '\n'
 		+ firstSyncNotice( dirs, options.plugins )
 		+ ( safety.length ? '' : '\n' + text.safety_none.charAt( 0 ).toUpperCase() + text.safety_none.slice( 1 ) + '\n' );
-	if ( ! window.confirm( summary.trim() ) ) { return; }
+	const start = () => {
+		if ( ! window.confirm( summary.trim() ) ) { return; }
+		post( { op: 'start_job', options: JSON.stringify( options ), background: background ? '1' : '0' } )
+			.then( ( res ) => {
+				if ( ! res.success ) { return notice( res.data.message, false ); }
+				renderedLogLines = 0;
+				document.getElementById( 'sbs-log' ).textContent = '';
+				renderJob( res.data.job );
+				startPolling();
+			} ).catch( fail );
+	};
+	if ( ! dirs.length ) { return start(); }
 
-	post( { op: 'start_job', options: JSON.stringify( options ), background: background ? '1' : '0' } )
+	// Free space is compared here, before the confirmation, and not on every
+	// change of the form: counting live's files takes seconds. The figures go
+	// on the line under the button; a selection that does not fit is refused
+	// with a notice on the page, and the confirmation stays as it is. A check
+	// that cannot be made does not hold the sync back.
+	const startButton = document.getElementById( 'sbs-start' );
+	const hint = document.getElementById( 'sbs-disk-hint' );
+	const notCompared = ( why ) => {
+		if ( hint ) { hint.textContent = 'Free space not compared: ' + why; }
+		start();
+	};
+	startButton.disabled = true;
+	if ( hint ) { hint.textContent = 'Comparing the selected files with free space on the sandbox…'; }
+	post( { op: 'disk_check', options: JSON.stringify( options ) } )
 		.then( ( res ) => {
-			if ( ! res.success ) { return notice( res.data.message, false ); }
-			renderedLogLines = 0;
-			document.getElementById( 'sbs-log' ).textContent = '';
-			renderJob( res.data.job );
-			startPolling();
-		} ).catch( fail );
+			startButton.disabled = false;
+			if ( ! res.success ) { return notCompared( res.data && res.data.message ? res.data.message : 'the check failed.' ); }
+			if ( hint ) { hint.textContent = ( res.data.lines || [] ).join( ' ' ); }
+			if ( res.data.refusal ) { return notice( res.data.refusal, false ); }
+			start();
+		} )
+		.catch( ( err ) => {
+			startButton.disabled = false;
+			notCompared( err && err.message ? err.message : 'the check failed.' );
+		} );
 } );
 
 onClick( 'sbs-cancel', () => {

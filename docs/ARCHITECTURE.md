@@ -18,6 +18,7 @@ mu-plugin/
     class-source-endpoints.php     Live HTTP API (?sandbox_sync=…) at mu-plugin load time
     class-source-state.php         Durable transfer-session / abort state on the source
     class-client.php               Sandbox HTTP client (sessions, manifests, streams)
+    class-disk-space.php           Selected files vs free space, before a sync starts
     class-sync-runner.php          Job planner + slice executor (uses the two traits)
     trait-sync-runner-database.php Table import, shell fast path, search-replace, swap
     trait-sync-runner-files.php    Code/uploads planning, transfer, activation, rollback
@@ -62,6 +63,17 @@ Pairing and sync share the same install so protocol, safety, and version stay al
 1. An admin must explicitly mark the site as a sandbox.
 2. A site that still has paired sandboxes refuses to be overwritten.
 3. The start confirmation says what will be replaced, and the self-URL check refuses a site syncing onto itself. In the UI it is a short notice: what is replaced, a first sync's removals, and a warning when no safety rule applies. Everything else is on the form behind it. The CLI prompt has no form to point at and lists what the chosen mode replaces, skips and keeps.
+4. The selected files are compared with free disk space before anything starts (below). A sync that cannot fit is refused: on the page, before the confirmation opens, and on the command line before the prompt, unless `--skip-disk-check` is given.
+
+### Free disk space is compared before a sync starts
+
+The per-directory checks in the files step run once the job is going, so on a sandbox with less disk than live's uploads they used to fail after the database and code had taken their time. `Disk_Space` compares the selection with free space first, from both entry points: the admin page asks when Start is pressed (counting live's files takes seconds, too long to repeat on every change of the form), the CLI before its prompt and in a dry run.
+
+- **What live reports.** The bearer-only `sizes` action, outside any transfer session like the plugins and uploads layout listings: code per top-level entry and the selected uploads partitions as one total, stat only. Counting stops after 20 seconds and the answer says so. A release without the action answers "Unknown action"; the size is then unknown and nothing is refused, so no protocol change was needed.
+- **What is compared.** The least the sync can need, so it never refuses a sync that would have fit. Code counts in full, because the stage is a complete copy of live's selection whether it is cloned or downloaded, and all stages exist until the swap. Entries the sync does not stage (plugins outside a selection, entries the sandbox holds as symlinks) are left out. Uploads count by what they grow: live's selection minus the sandbox's files in the same partitions, never below zero; a worst-case full copy would refuse most incremental syncs of a large site. The headroom is what the per-directory checks keep: 64 MiB, plus the uploads download batches in flight. With `uploads/` on its own filesystem, code and headroom are compared with `wp-content/` and new uploads with `uploads/`.
+- **When a figure is incomplete.** A count live cut short is a minimum and is still compared. A count the sandbox cut short (15 seconds) would overstate what uploads grow by, so uploads are then left out and only the rest is compared. Unknown free space, or no figures from live, refuses nothing.
+- **Not compared.** The database (see [COMPATIBILITY](COMPATIBILITY.md#database-capacity)), files live adds during the run, replaced uploads and the uploads quarantine. The per-directory checks still stop a sync that runs out of space part-way.
+- **Testing.** `SANDBOX_SYNC_TEST_FREE_SPACE` (bytes, in `wp-config.php`) replaces the measured free space in this comparison only, and the figures say it is simulated.
 
 ### Job = durable step queue + fenced lease
 
@@ -182,7 +194,7 @@ Traversal and import work checkpoints its lease, cancellation state, and progres
 
 ## Auth and HTTP surface
 
-**Source (`?sandbox_sync=`):** handled at mu-plugin load so themes/plugins cannot pollute streams. Notable actions: `handshake`; scoped-session lifecycle; `manifest`; `checksums`; chunked `table` and shell `table_dump`; `tar`; ranged `file`; `files_manifest` and `file_hashes`; `uploads_state`, totals and scopes; plugins; constants discovery/fetch; and progress/cancellation.
+**Source (`?sandbox_sync=`):** handled at mu-plugin load so themes/plugins cannot pollute streams. Notable actions: `handshake`; scoped-session lifecycle; `manifest`; `checksums`; chunked `table` and shell `table_dump`; `tar`; ranged `file`; `files_manifest` and `file_hashes`; `uploads_state`, totals and scopes; plugins; constants discovery/fetch; progress/cancellation; and `sizes`, the size of a selection before a sync starts.
 
 **Sandbox:** `Client` holds the sealed bearer, opens/renews the transfer session, and talks JSON or raw streams. TLS verification follows [COMPATIBILITY](COMPATIBILITY.md) (on for public sources).
 

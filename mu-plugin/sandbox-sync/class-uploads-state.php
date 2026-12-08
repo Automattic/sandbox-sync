@@ -151,6 +151,24 @@ class Uploads_State {
 	}
 
 	/**
+	 * Whether a partition belongs to an uploads selection: null for all of
+	 * them, or a list of YYYY, YYYY/MM and "other" entries.
+	 *
+	 * @param string        $scope     A YYYY/MM partition or "other".
+	 * @param string[]|null $selection The uploads_scope sync option.
+	 */
+	public static function scope_selected( $scope, $selection ) {
+		if ( null === $selection ) {
+			return true;
+		}
+		if ( 'other' === $scope ) {
+			return in_array( 'other', (array) $selection, true );
+		}
+		list( $year ) = explode( '/', $scope, 2 );
+		return in_array( $year, (array) $selection, true ) || in_array( $scope, (array) $selection, true );
+	}
+
+	/**
 	 * Groups exact month scopes into Knife-like year streams. "other" remains a
 	 * separate bounded stream so date partitions can still be selected safely.
 	 *

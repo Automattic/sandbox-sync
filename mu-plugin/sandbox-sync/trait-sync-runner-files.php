@@ -851,12 +851,7 @@ trait Sync_Runner_Files {
 	}
 
 	private static function upload_scope_selected( $scope, $selection ) {
-		if ( null === $selection ) {
-			return true; }
-		if ( 'other' === $scope ) {
-			return in_array( 'other', (array) $selection, true ); }
-		list( $year ) = explode( '/', $scope, 2 );
-		return in_array( $year, (array) $selection, true ) || in_array( $scope, (array) $selection, true );
+		return Uploads_State::scope_selected( $scope, $selection );
 	}
 
 	private static function activate_fast_uploads( &$job, $target, $quarantine ) {

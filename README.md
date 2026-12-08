@@ -26,6 +26,7 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 - Per-sandbox revoke; token expiry and failure rate limits.
 - Explicit **sandbox flag** required before overwrite; sites that still have paired sandboxes refuse to be synced into.
 - Start confirmation: a short notice in the UI naming what is replaced, and a prompt in the CLI that lists what the chosen mode will replace; refuses syncing a site onto itself.
+- Free disk space: before a sync starts, the selected files are compared with free space on the sandbox, and a sync that cannot fit is refused (see [Disk space before a sync](#disk-space-before-a-sync)).
 
 ### Sync engine
 
@@ -114,6 +115,7 @@ The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OV
   - Sandbox connections: which of the sandbox's own connections to keep, where the last sync left each, and the action that opens a service for setup.
   - Safety rule checkboxes.
 - Start sync (with confirmation), live progress + step log, Cancel. The job panel shows a running sync, and the one that just ended until the page is reloaded; earlier syncs are in the history.
+- Free disk space: the line under the Start button shows free space on the sandbox. Pressing Start compares the selected files with it before the confirmation, shows the figures on that line, and refuses with a notice on the page when they do not fit.
 - Sync history with per-job log **View**.
 
 While the activation guard is up, the frontend returns 503; this admin screen and its AJAX ticks stay available. A sync that fails after the database swap without putting the earlier tables back leaves the sandbox closed: the guard stays up for an hour, email and outbound requests stay blocked, and this screen says so until a sync with the database completes or `wp sandbox-sync restore-earlier-tables` puts the earlier tables back (see [docs/RECOVERY.md](docs/RECOVERY.md)).
@@ -144,7 +146,34 @@ Run on the appropriate site (`--path=`). Destructive `run` asks for confirmation
 | `source-plugins` | Sandbox | List live plugins for `--plugins=`, with the sandbox version where it differs and plugins kept as symlinks |
 | `source-constants` | Sandbox | List replicable wp-config names |
 
-**`run` flags:** `--db-only`, `--files-only`, `--skip-uploads`, `--full`, `--audit-uploads`, `--adopt-uploads`, `--exclude-tables=`, `--schema-only-tables=`, `--plugins=`, `--uploads=`, `--constants=`, `--safety=`, `--no-safety`, `--erase-connections=`, `--dry-run`, `--yes`, `--user=<login>` (preserve that admin across DB swap).
+**`run` flags:** `--db-only`, `--files-only`, `--skip-uploads`, `--full`, `--audit-uploads`, `--adopt-uploads`, `--exclude-tables=`, `--schema-only-tables=`, `--plugins=`, `--uploads=`, `--constants=`, `--safety=`, `--no-safety`, `--erase-connections=`, `--skip-disk-check` (start even when the selected files do not fit), `--dry-run` (also prints the disk space figures), `--yes`, `--user=<login>` (preserve that admin across DB swap).
+
+`run` and `run --dry-run` print the disk space figures before the prompt. A run that cannot fit stops there with an error, before any step, unless `--skip-disk-check` is given.
+
+---
+
+## Disk space before a sync
+
+Before a sync starts, live reports the size of the selected files and the sandbox compares it with its own free space. In wp-admin this happens when Start is pressed, before the confirmation; on the command line, before the prompt and in a dry run. The figures read like this:
+
+```
+Live selection: about 180.0 GB (code 1.2 GB, uploads 178.8 GB).
+Already on the sandbox in the selected uploads: about 120.0 GB.
+Free on sandbox: 60.0 GB.
+Needed: at least 60.1 GB, including 128.0 MB kept free for working files. Not enough space.
+The database is not counted.
+```
+
+What counts is the least the sync can need, so that a sync that would fit is never refused:
+
+- **Code** (`plugins/`, `mu-plugins/`, `themes/`): live's full size of what is selected, because each directory is staged as a complete copy before the swap. Plugins left out of a selection, and entries the sandbox holds as symlinks, are not counted.
+- **Uploads**: what they grow by. Live's selected years and months, minus what the sandbox holds in the same years and months now, never below zero. A first sync onto an empty sandbox counts everything; a later sync usually counts little.
+- **Headroom**: the 64 MiB margin the per-directory checks keep, plus room for the uploads download batches in flight.
+- **Database**: not counted. Managed database services keep their storage where PHP cannot measure it (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
+
+When `uploads/` is on another filesystem than `wp-content/`, each side is compared with its own free space. Live stops counting after 20 seconds and the sandbox after 15: a count live cut short is still a minimum and is compared, and the figures say "at least". Uploads the sandbox could not count in time are left out of the comparison. When live's release does not report sizes, or live does not answer, the size is unknown and nothing is refused. The checks made while files are copied still run either way.
+
+To try the refusal on a sandbox with plenty of space, define `SANDBOX_SYNC_TEST_FREE_SPACE` (bytes) in the sandbox's `wp-config.php`, for example `wp config set SANDBOX_SYNC_TEST_FREE_SPACE 10485760 --raw --type=constant`. It is for testing only: the comparison before a sync reads it instead of the disk, and says "simulated" next to the figure. The checks made while files are copied ignore it. Remove it with `wp config delete SANDBOX_SYNC_TEST_FREE_SPACE`.
 
 ---
 
@@ -251,6 +280,7 @@ docs/               Architecture, compatibility, threat model, recovery
 - Fast uploads trusts WordPress media hooks; use upload rescan/audit after raw SFTP writes.
 - Posts row-delta planning scans complete lightweight post indexes and clones local `posts`/`postmeta` tables; it reduces network transfer, not destination database copy/binlog work. Changes that bypass normal post-modified semantics can require a full sync/audit.
 - Platform egress/snapshots are out of band; WordPress hooks cannot replace them.
+- The disk space comparison before a sync leaves out the database, and can let through a sync that still runs out of space part-way: files live adds during the run, uploads replaced or removed (removed ones wait in a quarantine until the sync ends) and working archives are not counted. The checks made while files are copied stop such a sync as before.
 - A kept sandbox-only plugin or theme keeps its files, and a plugin its activation. Its settings come from live with the database and its activation routine does not run again, so a plugin that sets up roles, schedules or rewrite rules when activated may need to be deactivated and activated once. The active theme is always live's. `mu-plugins/` keeps nothing.
 - A plugin the sandbox holds as a symlink keeps its files, but takes live's activation state.
 - A plugin installed while a sync runs keeps its files. If it was activated before the sync replaced the database, it is inactive afterwards and has to be activated again.

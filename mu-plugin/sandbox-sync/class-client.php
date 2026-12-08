@@ -158,8 +158,17 @@ class Client {
 		return $result;
 	}
 
-	/** Authenticated bounded JSON POST with retry/backoff. */
-	public static function post_json( $action, $data, $query = array() ) {
+	/**
+	 * Authenticated bounded JSON POST with retry/backoff.
+	 *
+	 * @param string $action Source action.
+	 * @param mixed  $data   JSON body.
+	 * @param array  $query  Extra query arguments.
+	 * @param array  $limits Optional 'timeout' in seconds and 'attempts'. A
+	 *                       request that only informs (a size estimate) waits
+	 *                       less and is not repeated.
+	 */
+	public static function post_json( $action, $data, $query = array(), $limits = array() ) {
 		$conn = Auth::get_connection();
 		if ( ! $conn ) {
 			return new \WP_Error( 'not_connected', 'This site is not connected to a source site.' );
@@ -176,11 +185,14 @@ class Client {
 			array_merge( array( 'sandbox_sync' => $action ), self::session_query(), $query ),
 			$conn['source_url'] . '/'
 		);
-		for ( $attempt = 0; $attempt < 3; $attempt++ ) {
+		$timeout  = isset( $limits['timeout'] ) ? max( 1, (int) $limits['timeout'] ) : self::TIMEOUT;
+		$attempts = isset( $limits['attempts'] ) ? max( 1, min( 3, (int) $limits['attempts'] ) ) : 3;
+		$result   = new \WP_Error( 'http_request_failed', 'The request was not sent.' );
+		for ( $attempt = 0; $attempt < $attempts; $attempt++ ) {
 			$response = wp_remote_post(
 				$url,
 				array(
-					'timeout'             => self::TIMEOUT,
+					'timeout'             => $timeout,
 					'redirection'         => 0,
 					'sslverify'           => self::ssl_verify( $url ),
 					'limit_response_size' => self::max_json_bytes(),
@@ -192,7 +204,7 @@ class Client {
 				)
 			);
 			$result   = self::parse_json_response( $response );
-			if ( ! is_wp_error( $result ) || ! self::is_retryable( $result ) || 2 === $attempt ) {
+			if ( ! is_wp_error( $result ) || ! self::is_retryable( $result ) || $attempts - 1 === $attempt ) {
 				return $result;
 			}
 			usleep( (int) ( 200000 * pow( 2, $attempt ) + random_int( 0, 100000 ) ) );

@@ -18,6 +18,7 @@
  *   constants       GET names; POST exact selected values under a transfer grant.
  *   plugins         GET, bearer. Installed plugins (for selective sync).
  *   uploads_scopes  GET, bearer. Year/month layout of uploads/ (scoped sync).
+ *   sizes           POST, bearer. Size of a selection, before a sync starts (see Disk_Space).
  */
 
 namespace SandboxSync;
@@ -53,13 +54,13 @@ class Source_Endpoints {
 			self::handle_handshake();
 		}
 
-		if ( ! in_array( $action, array( 'manifest', 'checksums', 'table', 'table_dump', 'tar', 'file', 'file_hashes', 'files_manifest', 'uploads_state', 'uploads_totals', 'progress', 'constants', 'plugins', 'uploads_scopes', 'transfer' ), true ) ) {
+		if ( ! in_array( $action, array( 'manifest', 'checksums', 'table', 'table_dump', 'tar', 'file', 'file_hashes', 'files_manifest', 'uploads_state', 'uploads_totals', 'progress', 'constants', 'plugins', 'uploads_scopes', 'sizes', 'transfer' ), true ) ) {
 			self::respond_json( array( 'error' => 'Unknown action.' ), 400 );
 		}
 		$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 		if ( ( in_array( $action, array( 'tar', 'constants' ), true ) && ! in_array( $method, array( 'GET', 'POST' ), true ) )
-			|| ( in_array( $action, array( 'checksums', 'file_hashes', 'uploads_totals', 'transfer' ), true ) && 'POST' !== $method )
-			|| ( ! in_array( $action, array( 'tar', 'constants', 'checksums', 'file_hashes', 'uploads_totals', 'transfer' ), true ) && 'GET' !== $method ) ) {
+			|| ( in_array( $action, array( 'checksums', 'file_hashes', 'uploads_totals', 'sizes', 'transfer' ), true ) && 'POST' !== $method )
+			|| ( ! in_array( $action, array( 'tar', 'constants', 'checksums', 'file_hashes', 'uploads_totals', 'sizes', 'transfer' ), true ) && 'GET' !== $method ) ) {
 			self::respond_json( array( 'error' => 'Method not allowed for this action.' ), 405 );
 		}
 
@@ -112,6 +113,9 @@ class Source_Endpoints {
 				break;
 			case 'uploads_scopes':
 				self::handle_uploads_scopes();
+				break;
+			case 'sizes':
+				self::handle_sizes();
 				break;
 			case 'table':
 				self::handle_table( $transfer );
@@ -681,6 +685,24 @@ class Source_Endpoints {
 		}
 		set_time_limit( 0 );
 		self::respond_json( array( 'totals' => Files::upload_scope_totals( WP_CONTENT_DIR . '/uploads', $scopes ) ) );
+	}
+
+	/**
+	 * Size of a selection, asked before a sync starts and so outside any
+	 * transfer session, like the plugins and uploads_scopes listings. Stat
+	 * only, no file content is read, and counting stops at a fixed budget:
+	 * the answer then says it is incomplete, and is a minimum.
+	 */
+	private static function handle_sizes() {
+		if ( isset( $_SERVER['CONTENT_LENGTH'] ) && (int) $_SERVER['CONTENT_LENGTH'] > 262144 ) {
+			self::respond_json( array( 'error' => 'Sizes request is too large.' ), 413 );
+		}
+		$request = Disk_Space::clean_request( json_decode( (string) file_get_contents( 'php://input' ), true ) );
+		if ( is_wp_error( $request ) ) {
+			self::respond_json( array( 'error' => $request->get_error_message() ), 400 );
+		}
+		set_time_limit( Disk_Space::LIVE_BUDGET + 60 );
+		self::respond_json( Disk_Space::live_sizes( $request['dirs'], $request['uploads'], microtime( true ) + Disk_Space::LIVE_BUDGET ) );
 	}
 
 	/** Returns generations without walking or hashing media payloads. */

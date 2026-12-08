@@ -139,8 +139,14 @@ class CLI {
 	 * : Comma-separated wp-config.php constants to replicate from the live
 	 *   site (see `wp sandbox-sync source-constants`). Default: none.
 	 *
+	 * [--skip-disk-check]
+	 * : Start even when the selected files do not fit in the free space on
+	 *   this sandbox. Without it, a run that cannot fit is refused before
+	 *   anything starts. The checks made while files are copied still apply.
+	 *
 	 * [--dry-run]
-	 * : Fetch and report the source manifest without creating or mutating a job.
+	 * : Fetch and report the source manifest, and compare the selected files
+	 *   with free space, without creating or mutating a job.
 	 *
 	 * [--yes]
 	 * : Skip the destructive confirmation prompt.
@@ -229,6 +235,29 @@ class CLI {
 			foreach ( Sync_Runner::first_sync_removal_lines( Client::get_json( 'plugins' ), $first_sync_dirs ) as $line ) {
 				\WP_CLI::warning( $line );
 			}
+		}
+
+		// Before anything starts, and before the prompt: a run that cannot fit
+		// is not worth confirming. Compared only when this site may sync, so
+		// that a refused site is not measured; a dry run is told either way.
+		$disk = null;
+		if ( ! empty( $assoc_args['skip-disk-check'] ) ) {
+			\WP_CLI::log( 'Disk space: not compared (--skip-disk-check).' );
+		} elseif ( Auth::get_connection() && ( ! is_wp_error( $refusal ) || ! empty( $assoc_args['dry-run'] ) ) ) {
+			$disk  = Disk_Space::check( $options );
+			$lines = Disk_Space::lines( $disk );
+			if ( ! empty( $lines ) ) {
+				\WP_CLI::log( 'Disk space:' );
+				foreach ( $lines as $line ) {
+					\WP_CLI::log( '  - ' . $line );
+				}
+			}
+		}
+		if ( is_array( $disk ) && 'short' === $disk['status'] ) {
+			if ( empty( $assoc_args['dry-run'] ) ) {
+				\WP_CLI::error( Disk_Space::refusal( $disk, true ) );
+			}
+			\WP_CLI::warning( Disk_Space::refusal( $disk, true, true ) );
 		}
 
 		if ( ! empty( $assoc_args['dry-run'] ) ) {
