@@ -946,7 +946,7 @@ class Sync_Runner {
 				$job['finished_at'] = time();
 				$job['heartbeat']   = time();
 				$job['error']       = 'The database swap of this sync could not be undone by the sync itself; its earlier tables were put back with `wp sandbox-sync restore-earlier-tables`.';
-				$job['error_info']  = Error_Info::from_wp_error( new \WP_Error( 'rollback_failed', $job['error'] ) );
+				$job['error_info']  = Error_Info::from_wp_error( new \WP_Error( 'earlier_tables_restored', $job['error'] ) );
 				if ( isset( $job['steps'][ $job['current'] ] ) ) {
 					$job['steps'][ $job['current'] ]['status'] = 'failed';
 				}

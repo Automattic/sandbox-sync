@@ -804,6 +804,7 @@ ss_assert_same( false, get_option( Safety::OPT_BLOCK_EMAIL ), 'the email block i
 $swap_after = Job::get();
 ss_assert_same( Job::S_FAILED, $swap_after['status'], 'the job row put back with the options, running before, is marked failed' );
 ss_assert_same( 'rolled_back', $swap_after['db_swap']['state'], 'with its swap rolled back' );
+ss_assert_same( 'earlier_tables_restored', $swap_after['error_info']['code'], 'and an error that says the earlier tables are back' );
 $GLOBALS['ss_test_clock_offset'] += Job::CHUNK_LOCK_TTL + 5;
 ss_swap_new_request();
 ss_assert_same( Job::S_FAILED, Sync_Runner::process_slice( 5 )['status'], 'so no worker resumes it' );
