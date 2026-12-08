@@ -1,12 +1,15 @@
 <?php
 /**
  * Disk space before a sync: what live reports, what the sandbox holds, and
- * the comparison, which must ask for what the files step's own checks will
- * ask for, mode by mode, and never more.
+ * the comparison, which asks for the least the files step's own checks can
+ * ask for, mode by mode, and so never refuses a sync that would fit.
  *
  * The agreement cases run the real plan steps on a simulated disk
- * (tests/shim-disk-free-space.php): at the capacity the comparison names the
- * job passes its checks, and one byte below both refuse.
+ * (tests/shim-disk-free-space.php). One byte below the need the comparison
+ * names, both refuse. At that need the comparison does not refuse; where the
+ * least is also what the job needs, the job passes there too, given
+ * SS_WORKING_FILES more for its own manifest file. Where it is not (a file
+ * changed without changing size, a full sync), the comparison is an estimate.
  */
 
 use SandboxSync\Auth;
@@ -28,11 +31,11 @@ const SS_WORKING_FILES = 65536;
 $ss_disk_live = sys_get_temp_dir() . '/sandbox-sync-disk-live-' . getmypid();
 
 /** Writes $bytes bytes at $path with a fixed mtime, creating its directories. */
-function ss_disk_file( $path, $bytes ) {
+function ss_disk_file( $path, $bytes, $fill = 'x' ) {
 	if ( ! is_dir( dirname( $path ) ) ) {
 		mkdir( dirname( $path ), 0755, true );
 	}
-	file_put_contents( $path, str_repeat( 'x', $bytes ) );
+	file_put_contents( $path, str_repeat( $fill, $bytes ) );
 	touch( $path, 1700000000 );
 }
 
@@ -48,10 +51,25 @@ function ss_disk_reset() {
 	$GLOBALS['ss_disk_requests'] = array();
 }
 
+/** A fresh comparison: what a later request would see, without kept answers. */
+function ss_disk_forget() {
+	ss_test_reset_options();
+	Auth::save_connection( 'https://live.example.com', 'test-bearer' );
+}
+
+// No pause before asking a busy live again, in tests.
+add_filter(
+	'sandbox_sync_sizes_busy_wait',
+	function () {
+		return 0;
+	}
+);
+
 /**
  * Live answers `sizes` with Disk_Space::live_sizes() over the live tree, and
  * `files_manifest` with the hashed walk the job plans from. $state stands in
- * for live's uploads generations.
+ * for live's uploads generations. Returns live's `sizes` answer, for tests
+ * that put another answer in front of it.
  */
 function ss_disk_live_answers( $state = null ) {
 	$live                           = $GLOBALS['ss_disk_live'];
@@ -85,6 +103,7 @@ function ss_disk_live_answers( $state = null ) {
 			'body'     => '',
 		);
 	};
+	return $GLOBALS['ss_test_remote_post'];
 }
 
 /** Runs the job's own plan step for $dir; returns its message or error code. */
@@ -164,10 +183,11 @@ ss_assert_same(
 			'2024/04' => 200,
 			'other'   => 2400,
 		),
+		'years'      => array( '2025' => 1600 ),
 		'complete'   => true,
 	),
 	Disk_Space::measure_partitions( $uploads, array( '2024/03', '2024/04', 'other' ), $far ),
-	'bytes per partition; symlinks skipped; other holds loose year files and non-dated folders'
+	'bytes per partition; symlinks skipped; other holds loose year files and non-dated folders, and says how much of it sits in which year'
 );
 $calls   = 0;
 $stopped = Disk_Space::measure_partitions(
@@ -190,10 +210,11 @@ ss_assert_same(
 			'akismet'   => 1000,
 			'hello.php' => 50,
 		),
+		'links'    => array( 'linked' ),
 		'complete' => true,
 	),
 	Disk_Space::measure_tops( $ss_disk_live . '/plugins', $far ),
-	'code is counted per top-level entry; a symlink is not counted'
+	'code is counted per top-level entry; a symlink is not counted, only named'
 );
 
 ss_test_section( 'Disk space: what live answers' );
@@ -407,13 +428,19 @@ $assess  = function ( $in ) {
 		)
 	);
 };
-$same    = function ( $tops ) {
+// A directory as the comparison sees it: live's entries, the sandbox's
+// entries the job stages, whether the sandbox holds a symlink there.
+$tree    = function ( $live, $local, $links = false ) {
 	return array(
-		'live'           => $tops,
-		'local'          => $tops,
-		'local_present'  => array_keys( $tops ),
+		'live'           => $live,
+		'local'          => $local,
+		'staged'         => array_keys( $local ),
+		'links'          => $links,
 		'local_complete' => true,
 	);
+};
+$same    = function ( $tops ) use ( $tree ) {
+	return $tree( $tops, $tops );
 };
 $code    = array(
 	'plugins'    => $same( array( 'akismet' => 3000 ) ),
@@ -431,13 +458,8 @@ ss_assert_same( 3000 + $margin, $result['need'], 'incremental, code unchanged: t
 ss_assert_same( $margin, $result['headroom'], 'the margin is the headroom of a code check' );
 
 $changed            = $code;
-$changed['plugins'] = array(
-	'live'           => array( 'akismet' => 5000 ),
-	'local'          => array( 'akismet' => 3000 ),
-	'local_present'  => array( 'akismet' ),
-	'local_complete' => true,
-);
-ss_assert_same( 3000 + 2 * 2000 + $margin, $assess( array( 'order' => $order, 'code' => $changed ) )['need'], 'incremental, changed plugins: the clone, twice what it fetches, and the margin' );
+$changed['plugins'] = $tree( array( 'akismet' => 5000 ), array( 'akismet' => 3000 ) );
+ss_assert_same( 5000 + 2000 + $margin, $assess( array( 'order' => $order, 'code' => $changed ) )['need'], 'incremental, changed plugins: after the clone, the stage and twice what it fetches, and the margin' );
 $kept_stage = $assess(
 	array(
 		'order' => array( 'plugins', 'themes' ),
@@ -448,20 +470,31 @@ $kept_stage = $assess(
 	)
 );
 ss_assert_same( 5000 + 9000 + $margin, $kept_stage['need'], 'a changed directory keeps its stage, so the next one counts on top of it' );
-$new_top = $assess(
+ss_assert_same( 2 * 4000 + $margin, $assess( array( 'order' => array( 'plugins' ), 'code' => array( 'plugins' => $tree( array( 'jetpack' => 4000 ), array() ) ) ) )['need'], 'a plugin the sandbox lacks is fetched whole' );
+
+// Second review, case H: the job checks the clone, then, once the stage has
+// lost what live no longer has, twice what it fetches. Not their sum.
+$shrank = $assess(
 	array(
 		'order' => array( 'plugins' ),
+		'code'  => array( 'plugins' => $tree( array( 'alpha' => 2000, 'beta' => 3000 ), array( 'alpha' => 8000 ) ) ),
+	)
+);
+ss_assert_same( 8000 + $margin, $shrank['need'], 'incremental, one entry shrank and one is new: the larger of the two checks' );
+$deleted = $assess(
+	array(
+		'order' => array( 'plugins', 'themes' ),
 		'code'  => array(
-			'plugins' => array(
-				'live'           => array( 'jetpack' => 4000 ),
-				'local'          => array(),
-				'local_present'  => array(),
-				'local_complete' => true,
-			),
+			'plugins' => $tree( array( 'a' => 1000 ), array( 'a' => 1000, 'old' => 4000 ) ),
+			'themes'  => $same( array( 'news' => 9000 ) ),
 		),
 	)
 );
-ss_assert_same( 2 * 4000 + $margin, $new_top['need'], 'a plugin the sandbox lacks is fetched whole' );
+ss_assert_same( 1000 + 9000 + $margin, $deleted['need'], 'an entry live no longer has is removed, so that stage stays too' );
+// Second review, case I: an entry the job sets aside is not cloned; live's
+// copy of it is fetched whole.
+$set_aside            = $tree( array( 'alpha' => 1000, 'devtool' => 1000 ), array( 'alpha' => 1000 ) );
+ss_assert_same( 1000 + 2 * 1000 + $margin, $assess( array( 'order' => array( 'plugins' ), 'code' => array( 'plugins' => $set_aside ) ) )['need'], 'an entry set aside is not cloned; live\'s copy is fetched whole' );
 
 $full_code = $assess(
 	array(
@@ -470,17 +503,14 @@ $full_code = $assess(
 		'code'        => $code,
 	)
 );
-// plugins: 3000 cloned + 2 x 3000 fetched; mu-plugins: 3000 kept + 2 x 1000;
-// themes: 4000 kept + 2 x 2000. The largest of the three is plugins'.
-ss_assert_same( 3000 + 2 * 3000 + $margin, $full_code['need'], 'full: every stage stays; plugins clones and fetches twice its size, the others fetch twice theirs' );
-$full_themes = $assess(
-	array(
-		'order'       => $order,
-		'incremental' => false,
-		'code'        => array_merge( $code, array( 'themes' => $same( array( 'news' => 6000 ) ) ) ),
-	)
-);
-ss_assert_same( 3000 + 1000 + 2 * 6000 + $margin, $full_themes['need'], 'full: a later directory counts on top of the stages before it' );
+// plugins: 3000 cloned, then (stage at least empty) 2 x 3000 fetched;
+// mu-plugins: 3000 kept + 2 x 1000; themes: 4000 kept + 2 x 2000.
+ss_assert_same( 4000 + 2 * 2000 + $margin, $full_code['need'], 'full: every stage stays; each directory fetches twice its size' );
+ss_assert_same( 3000 + 1000 + 2 * 6000 + $margin, $assess( array( 'order' => $order, 'incremental' => false, 'code' => array_merge( $code, array( 'themes' => $same( array( 'news' => 6000 ) ) ) ) ) )['need'], 'full: a later directory counts on top of the stages before it' );
+// Second review, case J: a symlink makes the job clone themes/ in a full sync.
+$linked = $tree( array( 'news' => 2000 ), array( 'news' => 10000 ), true );
+ss_assert_same( 10000 + $margin, $assess( array( 'order' => array( 'themes' ), 'incremental' => false, 'code' => array( 'themes' => $linked ) ) )['need'], 'full: a directory holding a symlink is cloned first' );
+ss_assert_same( 2 * 2000 + $margin, $assess( array( 'order' => array( 'themes' ), 'incremental' => false, 'code' => array( 'themes' => array_merge( $linked, array( 'links' => false ) ) ) ) )['need'], 'full: without a symlink, themes/ is not cloned' );
 
 $uploads_in = array(
 	'live'     => 50000,
@@ -506,14 +536,7 @@ $full_uploads = $assess(
 );
 ss_assert_same( 50000 + $batches + $margin, $full_uploads['need'], 'full uploads: every selected byte is fetched again, plus batches and margin' );
 ss_assert_same( $batches + $margin, $full_uploads['headroom'], 'the uploads check keeps batches and margin' );
-$slow_uploads = $assess(
-	array(
-		'order'        => array( 'uploads' ),
-		'uploads_fast' => false,
-		'uploads'      => $uploads_in,
-	)
-);
-ss_assert_same( 30000 + $batches + $margin, $slow_uploads['need'], 'incremental without the fast path: what uploads grow by, plus batches and margin' );
+ss_assert_same( 30000 + $batches + $margin, $assess( array( 'order' => array( 'uploads' ), 'uploads_fast' => false, 'uploads' => $uploads_in ) )['need'], 'incremental without the fast path: what uploads grow by, plus batches and margin' );
 $after_code = $assess(
 	array(
 		'order'   => array( 'plugins', 'uploads' ),
@@ -523,34 +546,11 @@ $after_code = $assess(
 );
 ss_assert_same( 5000 + 100 * SS_MIB, $after_code['need'], 'uploads count on top of a code stage that stays' );
 
-$fits = $assess(
-	array(
-		'order'        => $order,
-		'code'         => $code,
-		'free_content' => 3000 + $margin,
-		'free_uploads' => 3000 + $margin,
-	)
-);
-ss_assert_same( 'fits', $fits['status'], 'free space equal to the need fits' );
-$short = $assess(
-	array(
-		'order'        => $order,
-		'code'         => $code,
-		'free_content' => 2999 + $margin,
-		'free_uploads' => 2999 + $margin,
-	)
-);
-ss_assert_same( 'short', $short['status'], 'one byte less is short' );
+ss_assert_same( 'fits', $assess( array( 'order' => $order, 'code' => $code, 'free_content' => 3000 + $margin ) )['status'], 'free space equal to the least need looks sufficient' );
+ss_assert_same( 'short', $assess( array( 'order' => $order, 'code' => $code, 'free_content' => 2999 + $margin ) )['status'], 'one byte less is short' );
 ss_assert_same( 'unknown', $assess( array( 'order' => $order, 'code' => $code, 'free_content' => null ) )['status'], 'unknown free space is not compared' );
 
-$partial = $assess(
-	array(
-		'order'         => array( 'uploads' ),
-		'uploads'       => $uploads_in,
-		'live_complete' => false,
-	)
-);
-ss_assert_same( 'unknown', $partial['status'], 'a count live cut short never fits' );
+ss_assert_same( 'unknown', $assess( array( 'order' => array( 'uploads' ), 'uploads' => $uploads_in, 'live_complete' => false ) )['status'], 'a count live cut short never fits' );
 ss_assert_same( 'short', $assess( array( 'order' => array( 'uploads' ), 'uploads' => $uploads_in, 'live_complete' => false, 'free_content' => 100, 'free_uploads' => 100 ) )['status'], 'a count live cut short is short when even the minimum does not fit' );
 ss_assert_same( 'unknown', $assess( array( 'order' => array( 'uploads' ), 'uploads' => array_merge( $uploads_in, array( 'local' => null ) ) ) )['status'], 'uploads the sandbox could not count leave no verdict' );
 $local_partial                              = $code;
@@ -573,6 +573,35 @@ ss_assert_same( 'short', $assess( array( 'order' => array( 'plugins', 'uploads' 
 
 ss_test_section( 'Disk space: agreement with the files step' );
 
+/**
+ * At $need the comparison does not refuse, and (when $exact) the job passes;
+ * at $need - 1 both refuse.
+ */
+function ss_disk_agree( $label, $options, $dir, $need, $exact ) {
+	$GLOBALS['ss_test_capacity'] = $need;
+	ss_disk_forget();
+	$checked = Disk_Space::check( $options );
+	ss_assert_same( 'fits', $checked['status'], "{$label}: the comparison does not refuse at its need" );
+	ss_assert_same( $need, $checked['need'], "{$label}: the need" );
+	if ( $exact ) {
+		$GLOBALS['ss_test_capacity'] = $need + SS_WORKING_FILES;
+		ss_assert_same( 'ok', ss_disk_job_plan( $options, $dir ), "{$label}: the job passes there, with its working files" );
+	}
+	$GLOBALS['ss_test_capacity'] = $need - 1;
+	ss_disk_forget();
+	ss_assert_same( 'short', Disk_Space::check( $options )['status'], "{$label}: one byte less is short" );
+	ss_assert_same( 'disk_space', ss_disk_job_plan( $options, $dir ), "{$label}: and the job refuses one byte less too" );
+}
+
+$incremental = array(
+	'dirs'        => array( 'plugins' ),
+	'incremental' => true,
+);
+$full        = array(
+	'dirs'        => array( 'plugins' ),
+	'incremental' => false,
+);
+
 // Review probe A: code already up to date, incremental. The job clones each
 // directory, finds nothing to do and deletes the stage before the next one.
 ss_disk_reset();
@@ -582,61 +611,92 @@ foreach ( array( WP_CONTENT_DIR, $ss_disk_live ) as $root ) {
 	ss_disk_file( $root . '/themes/news/style.bin', 2 * SS_MIB );
 }
 ss_disk_live_answers();
-$code_options                = array(
+$code_options = array(
 	'dirs'        => array( 'plugins', 'mu-plugins', 'themes' ),
 	'incremental' => true,
 );
-$GLOBALS['ss_test_capacity'] = 3 * SS_MIB + $margin;
-$checked                     = Disk_Space::check( $code_options );
-ss_assert_same( 'fits', $checked['status'], 'probe A: unchanged code fits in the largest directory plus the margin' );
-$GLOBALS['ss_test_capacity'] += SS_WORKING_FILES;
-ss_assert_same( array( 'ok', 'ok', 'ok' ), array_map( function ( $dir ) use ( $code_options ) { return ss_disk_job_plan( $code_options, $dir ); }, $code_options['dirs'] ), 'probe A: the job passes its checks at that capacity and its working files' );
-$GLOBALS['ss_test_capacity'] = 3 * SS_MIB + $margin - 1;
-ss_test_reset_options();
-Auth::save_connection( 'https://live.example.com', 'test-bearer' );
-ss_assert_same( 'short', Disk_Space::check( $code_options )['status'], 'probe A: one byte less is short' );
-ss_assert_same( 'disk_space', ss_disk_job_plan( $code_options, 'plugins' ), 'probe A: and the job refuses one byte less too' );
+ss_disk_agree( 'probe A, unchanged code', $code_options, 'plugins', 3 * SS_MIB + $margin, true );
+$GLOBALS['ss_test_capacity'] = 3 * SS_MIB + $margin + SS_WORKING_FILES;
+ss_assert_same( array( 'ok', 'ok' ), array( ss_disk_job_plan( $code_options, 'mu-plugins' ), ss_disk_job_plan( $code_options, 'themes' ) ), 'probe A: the other directories pass there too' );
 
-// Plugins changed on live: the job clones, then wants twice what it fetches.
+// Plugins grew on live: the clone, then the stage and twice what it fetches.
 ss_disk_reset();
 foreach ( array( WP_CONTENT_DIR, $ss_disk_live ) as $root ) {
 	ss_disk_file( $root . '/plugins/akismet/akismet.bin', 3 * SS_MIB );
 }
 ss_disk_file( $ss_disk_live . '/plugins/akismet/new.bin', 2 * SS_MIB );
 ss_disk_live_answers();
-$plugins_options             = array(
-	'dirs'        => array( 'plugins' ),
-	'incremental' => true,
-);
-$GLOBALS['ss_test_capacity'] = 3 * SS_MIB + 4 * SS_MIB + $margin;
-ss_assert_same( 'fits', Disk_Space::check( $plugins_options )['status'], 'changed plugins: clone plus twice the change plus margin fits' );
-$GLOBALS['ss_test_capacity'] += SS_WORKING_FILES;
-ss_assert_same( 'ok', ss_disk_job_plan( $plugins_options, 'plugins' ), 'changed plugins: the job passes at that capacity and its working files' );
-$GLOBALS['ss_test_capacity'] = 3 * SS_MIB + 4 * SS_MIB + $margin - 1;
-ss_test_reset_options();
-Auth::save_connection( 'https://live.example.com', 'test-bearer' );
-ss_assert_same( 'short', Disk_Space::check( $plugins_options )['status'], 'changed plugins: one byte less is short' );
-ss_assert_same( 'disk_space', ss_disk_job_plan( $plugins_options, 'plugins' ), 'changed plugins: the job refuses one byte less too' );
+ss_disk_agree( 'changed plugins', $incremental, 'plugins', 3 * SS_MIB + 4 * SS_MIB + $margin, true );
 
-// Full sync of plugins: clone, then every file fetched again, twice its size.
+// Second review, case H: one plugin shrank on live, another is new.
 ss_disk_reset();
-foreach ( array( WP_CONTENT_DIR, $ss_disk_live ) as $root ) {
-	ss_disk_file( $root . '/plugins/akismet/akismet.bin', 3 * SS_MIB );
-}
+ss_disk_file( WP_CONTENT_DIR . '/plugins/alpha/keep.bin', 2 * SS_MIB );
+ss_disk_file( WP_CONTENT_DIR . '/plugins/alpha/old.bin', 6 * SS_MIB );
+ss_disk_file( $ss_disk_live . '/plugins/alpha/keep.bin', 2 * SS_MIB );
+ss_disk_file( $ss_disk_live . '/plugins/beta/new.bin', 3 * SS_MIB );
 ss_disk_live_answers();
-$full_plugins                = array(
-	'dirs'        => array( 'plugins' ),
-	'incremental' => false,
+ss_disk_agree( 'case H, a plugin shrank and one is new', $incremental, 'plugins', 8 * SS_MIB + $margin, true );
+
+// Second review, case I: a plugin installed by hand on the sandbox, not in
+// the synced record, that live now delivers smaller. The job sets it aside.
+ss_disk_reset();
+ss_disk_file( WP_CONTENT_DIR . '/plugins/alpha/a.bin', 1 * SS_MIB );
+ss_disk_file( WP_CONTENT_DIR . '/plugins/devtool/checkout.bin', 10 * SS_MIB );
+ss_disk_file( $ss_disk_live . '/plugins/alpha/a.bin', 1 * SS_MIB );
+ss_disk_file( $ss_disk_live . '/plugins/devtool/release.bin', 1 * SS_MIB );
+ss_disk_live_answers();
+$set_aside_need = 3 * SS_MIB + $margin;
+$GLOBALS['ss_test_capacity'] = $set_aside_need;
+update_option( Sync_Runner::OPT_SYNCED_PLUGINS, array( 'alpha' ) );
+ss_assert_same( 'fits', Disk_Space::check( $incremental )['status'], 'case I: a plugin set aside is not counted as clone' );
+ss_assert_same( $set_aside_need, Disk_Space::check( $incremental )['need'], 'case I: the need' );
+$GLOBALS['ss_test_capacity'] = $set_aside_need + SS_WORKING_FILES;
+ss_assert_same( 'ok', ss_disk_job_plan( $incremental, 'plugins' ), 'case I: the job passes there' );
+
+// Full sync of plugins: the clone, then every file fetched again. What the
+// stage keeps between the two checks is not known; the least is nothing.
+ss_disk_reset();
+ss_disk_file( WP_CONTENT_DIR . '/plugins/alpha/keep.bin', 2 * SS_MIB );
+ss_disk_file( WP_CONTENT_DIR . '/plugins/alpha/old.bin', 6 * SS_MIB );
+ss_disk_file( $ss_disk_live . '/plugins/alpha/keep.bin', 2 * SS_MIB );
+ss_disk_live_answers();
+ss_disk_agree( 'case H2, full plugins', $full, 'plugins', 8 * SS_MIB + $margin, true );
+
+// Second review, case J: full sync of themes/ holding a symlinked theme. The
+// job clones the directory first.
+ss_disk_reset();
+// The sandbox's copy holds a file live's no longer has, so the stage loses
+// it before the fetch check and the clone check is the one that binds.
+ss_disk_file( WP_CONTENT_DIR . '/themes/news/old-build.bin', 10 * SS_MIB );
+ss_disk_file( $ss_disk_live . '/themes/news/style.bin', 2 * SS_MIB );
+mkdir( WP_CONTENT_DIR . '/elsewhere/dev-theme', 0755, true );
+symlink( WP_CONTENT_DIR . '/elsewhere/dev-theme', WP_CONTENT_DIR . '/themes/dev-theme' );
+ss_disk_live_answers();
+ss_disk_agree(
+	'case J, full themes with a symlink',
+	array(
+		'dirs'        => array( 'themes' ),
+		'incremental' => false,
+	),
+	'themes',
+	10 * SS_MIB + $margin,
+	true
 );
-$GLOBALS['ss_test_capacity'] = 3 * SS_MIB + 6 * SS_MIB + $margin;
-ss_assert_same( 'fits', Disk_Space::check( $full_plugins )['status'], 'full plugins: clone plus twice the size plus margin fits' );
-$GLOBALS['ss_test_capacity'] += SS_WORKING_FILES;
-ss_assert_same( 'ok', ss_disk_job_plan( $full_plugins, 'plugins' ), 'full plugins: the job passes at that capacity and its working files' );
-$GLOBALS['ss_test_capacity'] = 3 * SS_MIB + 6 * SS_MIB + $margin - 1;
-ss_test_reset_options();
-Auth::save_connection( 'https://live.example.com', 'test-bearer' );
-ss_assert_same( 'short', Disk_Space::check( $full_plugins )['status'], 'full plugins: one byte less is short' );
-ss_assert_same( 'disk_space', ss_disk_job_plan( $full_plugins, 'plugins' ), 'full plugins: the job refuses one byte less too' );
+
+// Second review, case G: a plugin changed without changing size. The least
+// the job can fetch is nothing, so the comparison passes, as an estimate.
+ss_disk_reset();
+ss_disk_file( WP_CONTENT_DIR . '/plugins/akismet/akismet.bin', 4 * SS_MIB, 'x' );
+ss_disk_file( $ss_disk_live . '/plugins/akismet/akismet.bin', 4 * SS_MIB, 'y' );
+ss_disk_live_answers();
+$GLOBALS['ss_test_capacity'] = 70 * SS_MIB;
+$estimate                    = Disk_Space::check( $incremental );
+ss_assert_same( 'fits', $estimate['status'], 'case G: the least need fits' );
+$estimate_lines = implode( ' ', Disk_Space::lines( $estimate ) );
+ss_assert( false === strpos( $estimate_lines, 'Enough space' ), 'case G: never says enough space' );
+ss_assert( false !== strpos( $estimate_lines, 'Free space looks sufficient for this selection (estimate: about ' ), 'case G: says it is an estimate' );
+ss_assert( false !== strpos( $estimate_lines, 'The sync checks again as it copies.' ), 'case G: says the sync checks again' );
+ss_assert_same( 'disk_space', ss_disk_job_plan( $incremental, 'plugins' ), 'case G: the job, which fetches the changed file, refuses: why it is an estimate' );
 
 // Review probe C: full sync, the sandbox already holds most uploads. Every
 // selected upload is fetched again.
@@ -645,19 +705,27 @@ ss_disk_file( $ss_disk_live . '/uploads/2024/03/a.bin', 10 * SS_MIB );
 ss_disk_file( $ss_disk_live . '/uploads/2024/03/b.bin', 2 * SS_MIB );
 ss_disk_file( WP_CONTENT_DIR . '/uploads/2024/03/a.bin', 10 * SS_MIB );
 ss_disk_live_answers();
-$full_uploads_options        = array(
+$full_uploads_options = array(
 	'dirs'        => array( 'uploads' ),
 	'incremental' => false,
 );
-$GLOBALS['ss_test_capacity'] = 12 * SS_MIB + $batches + $margin;
-ss_assert_same( 'fits', Disk_Space::check( $full_uploads_options )['status'], 'probe C: all selected uploads plus batches and margin fits' );
-$GLOBALS['ss_test_capacity'] += SS_WORKING_FILES;
-ss_assert_same( 'ok', ss_disk_job_plan( $full_uploads_options, 'uploads' ), 'probe C: the job passes at that capacity and its working files' );
-$GLOBALS['ss_test_capacity'] = 12 * SS_MIB + $batches + $margin - 1;
-ss_test_reset_options();
-Auth::save_connection( 'https://live.example.com', 'test-bearer' );
-ss_assert_same( 'short', Disk_Space::check( $full_uploads_options )['status'], 'probe C: one byte less is short, whatever the sandbox holds' );
-ss_assert_same( 'disk_space', ss_disk_job_plan( $full_uploads_options, 'uploads' ), 'probe C: and the job refuses one byte less too' );
+ss_disk_agree( 'probe C, full uploads', $full_uploads_options, 'uploads', 12 * SS_MIB + $batches + $margin, true );
+
+// Second review, finding 8: outside the fast path a file directly in a year
+// folder goes with that year, as the job selects it, not with "other".
+ss_disk_reset();
+ss_disk_file( $ss_disk_live . '/uploads/2025/01/a.bin', 1 * SS_MIB );
+ss_disk_file( $ss_disk_live . '/uploads/2025/loose.bin', 8 * SS_MIB );
+ss_disk_file( $ss_disk_live . '/uploads/custom/c.bin', 2 * SS_MIB );
+ss_disk_live_answers();
+foreach ( array(
+	'2025'  => 9,
+	'other' => 2,
+) as $entry => $mib ) {
+	// A numeric array key comes back as an int: the selection holds strings.
+	$loose = array_merge( $full_uploads_options, array( 'uploads_scope' => array( (string) $entry ) ) );
+	ss_disk_agree( "full uploads, selection {$entry}", $loose, 'uploads', $mib * SS_MIB + $batches + $margin, true );
+}
 
 ss_test_section( 'Disk space: uploads the fast path will not touch' );
 
@@ -762,6 +830,66 @@ update_option(
 Disk_Space::check( $uploads_only );
 ss_assert_same( 3, count( $GLOBALS['ss_disk_requests'] ), 'a sync that ended since is a reason to count again' );
 
+// Second review, case M: only live's answer is kept. Space freed on the
+// sandbox counts at the next comparison.
+ss_disk_reset();
+ss_disk_file( WP_CONTENT_DIR . '/plugins/alpha/a.bin', 1 * SS_MIB );
+ss_disk_file( WP_CONTENT_DIR . '/plugins/extra/big.bin', 20 * SS_MIB );
+ss_disk_file( $ss_disk_live . '/plugins/alpha/a.bin', 1 * SS_MIB );
+ss_disk_live_answers();
+$GLOBALS['ss_test_capacity'] = 10 * SS_MIB + $margin;
+ss_assert_same( 'short', Disk_Space::check( $incremental )['status'], 'case M: the clone of 21 MiB does not fit' );
+ss_test_rmrf( WP_CONTENT_DIR . '/plugins/extra' );
+$freed = Disk_Space::check( $incremental );
+ss_assert_same( 'fits', $freed['status'], 'case M: after the sandbox freed space, the next comparison sees it' );
+ss_assert_same( 1 * SS_MIB + $margin, $freed['need'], 'case M: the need follows what the sandbox holds now' );
+ss_assert_same( 1, count( $GLOBALS['ss_disk_requests'] ), 'case M: live was asked once' );
+
+// Second review, finding 6: one count at a time on live.
+ss_disk_reset();
+ss_disk_file( $ss_disk_live . '/plugins/alpha/a.bin', 1000 );
+$answers = array(
+	array( 429, array( 'error' => 'Live is already counting a selection. Try again in a moment.', 'code' => 'sizes_busy' ) ),
+	null,
+);
+$live_answer                    = ss_disk_live_answers();
+$GLOBALS['ss_test_remote_post'] = function ( $url, $args ) use ( &$answers, $live_answer ) {
+	$next = array_shift( $answers );
+	if ( null === $next ) {
+		return $live_answer( $url, $args );
+	}
+	$GLOBALS['ss_disk_requests'][] = json_decode( $args['body'], true );
+	return array(
+		'response' => array( 'code' => $next[0] ),
+		'body'     => wp_json_encode( $next[1] ),
+	);
+};
+$retried = Disk_Space::check( $incremental );
+ss_assert_same( 2, count( $GLOBALS['ss_disk_requests'] ), 'live busy counting: asked once more' );
+ss_assert_same( 'fits', $retried['status'], 'live busy counting: the second answer counts' );
+foreach ( array(
+	'busy twice'       => array( array( array( 429, array( 'error' => 'busy', 'code' => 'sizes_busy' ) ), array( 429, array( 'error' => 'busy', 'code' => 'sizes_busy' ) ) ), 2, 'busy', 'live is busy counting another selection' ),
+	'bearer rate limit' => array( array( array( 429, array( 'error' => 'Too many failed attempts.' ) ) ), 1, 'error', 'Too many failed attempts' ),
+	'emergency stop'   => array( array( array( 409, array( 'error' => 'The size count was stopped on live (emergency stop).', 'code' => 'sizes_stopped' ) ) ), 1, 'stopped', 'live stopped counting (emergency stop on live)' ),
+) as $label => $case ) {
+	ss_disk_forget();
+	$GLOBALS['ss_disk_requests'] = array();
+	$answers                     = $case[0];
+	$GLOBALS['ss_test_remote_post'] = function ( $url, $args ) use ( &$answers ) {
+		$next                          = array_shift( $answers );
+		$GLOBALS['ss_disk_requests'][] = json_decode( $args['body'], true );
+		return array(
+			'response' => array( 'code' => null === $next ? 500 : $next[0] ),
+			'body'     => wp_json_encode( null === $next ? array( 'error' => 'unexpected' ) : $next[1] ),
+		);
+	};
+	$said_back = Disk_Space::check( $incremental );
+	ss_assert_same( $case[1], count( $GLOBALS['ss_disk_requests'] ), "{$label}: requests" );
+	ss_assert_same( 'unknown', $said_back['status'], "{$label}: size unknown, nothing refused" );
+	ss_assert_same( $case[2], $said_back['reason'], "{$label}: the reason" );
+	ss_assert( false !== strpos( implode( ' ', Disk_Space::lines( $said_back ) ), $case[3] ), "{$label}: what the line says" );
+}
+
 foreach ( array(
 	'attempts 1' => array( array( 'attempts' => 1 ), 1 ),
 	'default'    => array( array(), 3 ),
@@ -795,6 +923,17 @@ $started = Sync_Runner::start_job( $uploads_only, false, 1 );
 ss_assert( is_wp_error( $started ) && 'disk_space_short' === $started->get_error_code(), 'start_job refuses a selection that does not fit' );
 ss_assert( ! is_array( Job::get() ), 'and creates no job' );
 
+// Second review, finding 7: a running sync is said first, without counting.
+ss_disk_forget();
+update_option( Auth::OPT_IS_SANDBOX, 1 );
+$GLOBALS['ss_disk_requests'] = array();
+$running                     = Job::create( array( 'dirs' => array( 'uploads' ) ), 1, false );
+Job::save( $running );
+$second = Sync_Runner::start_job( $uploads_only, false, 1 );
+ss_assert( is_wp_error( $second ) && 'job_running' === $second->get_error_code(), 'a start while a sync runs says so' );
+ss_assert_same( 0, count( $GLOBALS['ss_disk_requests'] ), 'and does not ask live to count' );
+delete_option( Job::OPT );
+
 ss_test_section( 'Disk space: what is said' );
 
 $said = array(
@@ -826,7 +965,11 @@ ss_assert( 0 === strpos( Disk_Space::refusal( $said, 'admin' ), 'Sync not starte
 ss_assert( false === strpos( Disk_Space::refusal( $said, 'admin' ), 'wp sandbox-sync' ), 'the admin refusal hands out no command' );
 ss_assert( false !== strpos( Disk_Space::refusal( $said, 'cli' ), '--skip-disk-check' ), 'the command-line refusal names the override' );
 ss_assert( 0 === strpos( Disk_Space::refusal( $said, 'dry-run' ), 'A run with this selection would be refused: ' ), 'a dry run says what a run would do' );
-ss_assert( (bool) preg_grep( '/^Needed: no new space\. Enough space\.$/', Disk_Space::lines( array_merge( $said, array( 'status' => 'fits', 'need' => 0, 'headroom' => 0 ) ) ) ), 'nothing to add is said plainly' );
+ss_assert( in_array( 'Free space looks sufficient for this selection (estimate: no new space needed, ' . size_format( 5000, 1 ) . ' free). The sync checks again as it copies.', Disk_Space::lines( array_merge( $said, array( 'status' => 'fits', 'need' => 0, 'headroom' => 0 ) ) ), true ), 'nothing to add is said plainly, as an estimate' );
+ss_assert( in_array( 'Free space looks sufficient for this selection (estimate: about ' . size_format( 4000, 1 ) . ' needed, ' . size_format( 5000, 1 ) . ' free). The sync checks again as it copies.', Disk_Space::lines( array_merge( $said, array( 'status' => 'fits', 'need' => 4000 ) ) ), true ), 'a positive result is an estimate' );
+foreach ( array( 'short', 'fits', 'unknown' ) as $status ) {
+	ss_assert( ! preg_grep( '/Enough space/', Disk_Space::lines( array_merge( $said, array( 'status' => $status ) ) ) ), "never \"Enough space\" ({$status})" );
+}
 ss_assert( (bool) preg_grep( '/SANDBOX_SYNC_TEST_FREE_SPACE/', Disk_Space::lines( array_merge( $said, array( 'simulated' => true ) ) ) ), 'simulated free space says where it comes from' );
 
 ss_assert_same( 1048576, Disk_Space::simulated_free( 1048576 ), 'the test constant: a positive number of bytes' );

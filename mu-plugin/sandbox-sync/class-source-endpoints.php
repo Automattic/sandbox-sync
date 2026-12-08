@@ -798,7 +798,7 @@ class Source_Endpoints {
 			self::respond_json(
 				array(
 					'error' => 'The size count was stopped on live (emergency stop).',
-					'code'  => 'transfer_cancelled',
+					'code'  => 'sizes_stopped',
 				),
 				409
 			);

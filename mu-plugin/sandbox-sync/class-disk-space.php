@@ -3,34 +3,36 @@
  * Free disk space on the sandbox, compared with the selected files before a
  * sync starts.
  *
- * The files step checks free space per directory, once the job runs. On a
- * sandbox with less disk than live's uploads that check used to fail after
- * the database and code steps had taken their time. This comparison runs
- * before anything starts, from the admin page, the start request and the
- * command line.
+ * The files step checks free space per directory, once the job runs. The four
+ * file plans run first, so on a sandbox with less disk than live's uploads
+ * that check used to fail after the earlier directories had been planned and
+ * fetched. This comparison runs before anything starts, from the admin page,
+ * the start request and the command line.
  *
- * It asks for what the files step's own checks will ask for, in the order the
- * job runs them, and where that depends on what the job finds, for the least
- * it can find. So it never refuses a sync that would fit:
- *  - plugins, mu-plugins and themes are staged one after the other. A stage
- *    is cloned from the sandbox when the sync is incremental (always for
- *    plugins), and the check then wants twice what is fetched on top. A
- *    directory that turns out up to date loses its stage before the next one
- *    starts; one that changed keeps it, a complete copy of live's, until the
- *    swap. Only a top-level entry whose size differs from live's is certain to
- *    change, so only such directories add up.
+ * It asks for the least the files step's own checks can ask for, in the order
+ * the job runs them, so it never refuses a sync that would fit. When that
+ * least fits, the verdict is an estimate: a file changed without changing size
+ * is fetched, and the job checks again as it copies.
+ *  - plugins, mu-plugins and themes are staged one after the other. The job
+ *    first clones the entries it stages (incremental syncs, always plugins/,
+ *    and any directory where a symlink must be kept) and checks the clone.
+ *    Then, once the stage has lost what live does not have, it checks twice
+ *    what it fetches on top of the stage. Per entry that is at least live's
+ *    size plus what the entry grew by (all of it in a full sync). A directory
+ *    found up to date loses its stage before the next one; one that certainly
+ *    changes keeps a copy of live's until the swap.
  *  - uploads on the fast path (incremental) take only the partitions never
  *    synced or whose generations moved, the job's own rule; they count by what
- *    they grow, and that path keeps no margin. A full sync fetches every
- *    selected upload again, and its check wants that plus room for the
- *    download batches and the margin.
+ *    they grow, and that path keeps no margin. Otherwise every selected file
+ *    is compared, chosen as the job chooses it, and the check wants what is
+ *    fetched plus room for the download batches and the margin.
  * The database is not compared: managed database services keep their storage
  * where PHP cannot measure it (see docs/COMPATIBILITY.md).
  *
  * Live reports the sizes through the bearer-only `sizes` action. A live
  * release without it answers "Unknown action": the size is unknown, and
  * nothing is refused. A count cut short is a minimum: it can refuse, but it
- * never says that a sync fits.
+ * never says that free space looks sufficient.
  */
 
 namespace SandboxSync;
@@ -49,10 +51,13 @@ class Disk_Space {
 	// Seconds the sandbox spends counting its own files.
 	const LOCAL_BUDGET = 15;
 
-	// Seconds the counts for one selection are kept on the sandbox, so that
+	// Seconds live's answer for one selection is kept on the sandbox, so that
 	// the page, the start request and the command line do not each make live
-	// count again. Free space is read afresh every time.
+	// count again. Free space and the sandbox's own files are read every time.
 	const CACHE_TTL = 180;
+
+	// Seconds to wait before asking a live that is busy counting once more.
+	const BUSY_WAIT = 5;
 
 	const CODE_DIRS = array( 'plugins', 'mu-plugins', 'themes' );
 
@@ -167,6 +172,7 @@ class Disk_Space {
 				'source_id'   => $source_id,
 				'generations' => $generations,
 				'partitions'  => $measured['partitions'],
+				'years'       => $measured['years'],
 				'unchanged'   => $unchanged,
 				'complete'    => $measured['complete'],
 			);
@@ -179,16 +185,18 @@ class Disk_Space {
 
 	/**
 	 * Bytes per top-level entry of a code directory. Symlinks are skipped, as
-	 * the sync skips them.
+	 * the sync skips them; top-level ones are named, because the job decides
+	 * what to set aside with them.
 	 *
 	 * @param string         $base_dir Directory to count.
 	 * @param float|callable $deadline microtime() at which counting stops, or a clock().
-	 * @return array{tops:array<string,int>,complete:bool}
+	 * @return array{tops:array<string,int>,links:string[],complete:bool}
 	 */
 	public static function measure_tops( $base_dir, $deadline ) {
 		$clock    = is_callable( $deadline ) ? $deadline : self::clock( $deadline, null );
 		$measured = array(
 			'tops'     => array(),
+			'links'    => Files::top_level_listing( $base_dir )['links'],
 			'complete' => true,
 		);
 		foreach ( Files::walk( $base_dir ) as $file ) {
@@ -204,17 +212,20 @@ class Disk_Space {
 
 	/**
 	 * Bytes of each listed uploads partition, read from the disk. A count cut
-	 * short keeps what it counted.
+	 * short keeps what it counted. Of "other", the bytes that sit in a year
+	 * folder are also given per year: outside the fast path the job selects
+	 * them with that year (file_in_scope()), on it with "other".
 	 *
 	 * @param string         $base_dir Uploads directory.
 	 * @param string[]       $scopes   YYYY/MM partitions and/or "other".
 	 * @param float|callable $deadline microtime() at which counting stops, or a clock().
-	 * @return array{partitions:array<string,int>,complete:bool}
+	 * @return array{partitions:array<string,int>,years:array<string,int>,complete:bool}
 	 */
 	public static function measure_partitions( $base_dir, $scopes, $deadline ) {
 		$clock    = is_callable( $deadline ) ? $deadline : self::clock( $deadline, null );
 		$measured = array(
 			'partitions' => array(),
+			'years'      => array(),
 			'complete'   => true,
 		);
 		foreach ( $scopes as $scope ) {
@@ -225,9 +236,43 @@ class Disk_Space {
 					return $measured;
 				}
 				$measured['partitions'][ $scope ] += (int) $file['s'];
+				if ( 'other' === $scope && preg_match( '#^(\d{4})/#', $file['p'], $year ) ) {
+					$measured['years'][ $year[1] ] = ( $measured['years'][ $year[1] ] ?? 0 ) + (int) $file['s'];
+				}
 			}
 		}
 		return $measured;
+	}
+
+	/**
+	 * Bytes of an uploads selection the way the job selects files outside
+	 * the fast path: a file in a year folder goes with that year.
+	 *
+	 * @param array      $measured  measure_partitions() result (or live's answer).
+	 * @param array|null $selection Uploads selection, null for all.
+	 */
+	private static function selected_bytes( $measured, $selection ) {
+		$total = 0;
+		$years = array_map( 'intval', (array) ( $measured['years'] ?? array() ) );
+		foreach ( (array) $measured['partitions'] as $scope => $bytes ) {
+			$scope = (string) $scope;
+			if ( 'other' === $scope ) {
+				if ( null === $selection || in_array( 'other', $selection, true ) ) {
+					$total += max( 0, (int) $bytes - array_sum( $years ) );
+				}
+			} elseif ( Uploads_State::scope_selected( $scope, $selection ) ) {
+				$total += max( 0, (int) $bytes );
+			}
+		}
+		foreach ( $years as $year => $bytes ) {
+			foreach ( null === $selection ? array( (string) $year ) : $selection as $entry ) {
+				if ( (string) $year === $entry || 0 === strpos( $entry, $year . '/' ) ) {
+					$total += max( 0, $bytes );
+					break;
+				}
+			}
+		}
+		return $total;
 	}
 
 	/**
@@ -378,8 +423,10 @@ class Disk_Space {
 	 * want at that point, counting the stages earlier directories leave.
 	 *
 	 * @param array $in order; incremental; uploads_fast;
-	 *                  code: dir => [ live => top => bytes, local => top => bytes,
-	 *                  local_present => tops on the sandbox, local_complete ];
+	 *                  code: dir => [ live => top => bytes, local => top => bytes of
+	 *                  the entries the job stages, staged => those entries' names,
+	 *                  links => whether the sandbox holds a symlink among them,
+	 *                  local_complete ];
 	 *                  uploads: [ live, local (null when not counted) ] over the touched
 	 *                  partitions, or null; live_complete; free_content; free_uploads;
 	 *                  same_volume.
@@ -424,28 +471,44 @@ class Disk_Space {
 			if ( ! isset( $in['code'][ $dir ] ) ) {
 				continue;
 			}
-			$code  = $in['code'][ $dir ];
-			$live  = array_sum( $code['live'] );
-			$clone = array_sum( array_intersect_key( $code['local'], $code['live'] ) );
+			$code = $in['code'][ $dir ];
 			if ( empty( $code['local_complete'] ) ) {
 				$incomplete = true;
 			}
-			if ( ! empty( $in['incremental'] ) ) {
-				// At least the bytes a top-level entry grew by are fetched.
-				$fetch = 0;
-				foreach ( $code['live'] as $top => $bytes ) {
-					if ( ! in_array( (string) $top, $code['local_present'], true ) ) {
-						$fetch += $bytes;
-					} elseif ( ! empty( $code['local_complete'] ) ) {
-						$fetch += max( 0, $bytes - (int) ( $code['local'][ $top ] ?? 0 ) );
-					}
+			// The job clones the staged entries first when the sync is
+			// incremental, for plugins/, or when a symlink must be kept.
+			$clone = ! empty( $in['incremental'] ) || 'plugins' === $dir || ! empty( $code['links'] );
+			if ( $clone ) {
+				$require( $used + array_sum( $code['local'] ) + self::MARGIN, self::MARGIN );
+			}
+			// Then, once the stage has lost what live does not have, it wants
+			// twice what it fetches on top of the stage. Per entry the stage
+			// and the fetch hold at least live's size, and the fetch at least
+			// what the entry grew by (all of it in a full sync, or when the
+			// entry is not staged). A same-size change is not seen: hence the
+			// least need, and an estimate when it fits.
+			$second  = 0;
+			$fetched = 0;
+			foreach ( $code['live'] as $top => $bytes ) {
+				$top    = (string) $top;
+				$staged = $clone && in_array( $top, $code['staged'], true );
+				if ( empty( $in['incremental'] ) || ! $staged ) {
+					$fetch = $bytes;
+				} elseif ( ! empty( $code['local_complete'] ) ) {
+					$fetch = max( 0, $bytes - (int) ( $code['local'][ $top ] ?? 0 ) );
+				} else {
+					$fetch = 0;
 				}
-				$require( $used + $clone + 2 * $fetch + self::MARGIN, self::MARGIN );
-				$used += $fetch > 0 ? $live : 0;
-			} else {
-				// Everything is fetched again; only plugins/ is sure to be cloned.
-				$require( $used + ( 'plugins' === $dir ? $clone : 0 ) + 2 * $live + self::MARGIN, self::MARGIN );
-				$used += $live;
+				$second  += $bytes + $fetch;
+				$fetched += $fetch;
+			}
+			$require( $used + $second + self::MARGIN, self::MARGIN );
+			// A directory the job finds up to date loses its stage before the
+			// next one; one that certainly changes (something fetched, or a
+			// staged entry live does not have) keeps live's copy until the swap.
+			$removed = array_diff( $code['staged'], array_map( 'strval', array_keys( $code['live'] ) ) );
+			if ( empty( $in['incremental'] ) || $fetched > 0 || ! empty( $removed ) ) {
+				$used += array_sum( $code['live'] );
 			}
 		}
 
@@ -539,56 +602,34 @@ class Disk_Space {
 	}
 
 	/**
-	 * Live's counts and the sandbox's, for one selection. Kept briefly; a
-	 * sync that ended since makes them stale, so its report is part of the key.
-	 * An answer without sizes is not kept.
+	 * Live's counts and the sandbox's, for one selection. Only live's answer
+	 * is kept (live_answer()); the sandbox's files are counted every time,
+	 * like its free space, so space freed here counts at the next comparison.
 	 */
 	private static function counts( $selection ) {
-		$report = get_option( Sync_Runner::OPT_LAST_REPORT );
-		$key    = 'sandbox_sync_disk_' . md5(
-			(string) wp_json_encode(
-				array(
-					$selection,
-					is_array( $report ) ? array( $report['job_id'] ?? '', $report['finished_at'] ?? 0 ) : null,
-				)
-			)
-		);
-		$cached = get_transient( $key );
-		if ( is_array( $cached ) ) {
-			return $cached;
-		}
-
 		$code_dirs = array_values( array_intersect( $selection['dirs'], self::CODE_DIRS ) );
 		$uploads   = in_array( 'uploads', $selection['dirs'], true );
+		$fast      = self::fast_uploads( $selection );
 		$local     = $uploads ? Uploads_State::snapshot() : array();
 		$local     = is_array( $local ) ? $local : array();
 		$cursor    = Uploads_State::cursor();
 		$known     = self::known_generations( $selection, $local, $cursor );
-		$answer    = Client::post_json(
-			'sizes',
+		$asked     = $selection['uploads'];
+		if ( $uploads && ! $fast && is_array( $asked ) && ! in_array( 'other', $asked, true ) ) {
+			// Outside the fast path a year also takes the files directly in
+			// its folder, which live counts under "other".
+			$asked[] = 'other';
+		}
+		$answer = self::live_answer(
 			array(
 				'dirs'      => $selection['dirs'],
-				'uploads'   => $selection['uploads'],
-				'known'     => (object) $known['known'],
+				'uploads'   => $asked,
+				'known'     => $known['known'],
 				'source_id' => $known['source_id'],
-			),
-			array(),
-			array(
-				'timeout'  => self::LIVE_BUDGET + 30,
-				'attempts' => 1,
 			)
 		);
-		if ( is_wp_error( $answer ) ) {
-			$reason = 'error';
-			if ( 'http_400' === $answer->get_error_code() && false !== stripos( $answer->get_error_message(), 'Unknown action' ) ) {
-				$reason = 'old';
-			} elseif ( 'http_429' === $answer->get_error_code() ) {
-				$reason = 'busy';
-			}
-			return array(
-				'reason' => $reason,
-				'error'  => $answer->get_error_message(),
-			);
+		if ( isset( $answer['reason'] ) ) {
+			return $answer;
 		}
 		$live_uploads = $answer['uploads'] ?? null;
 		if ( ( ! empty( $code_dirs ) && ( ! isset( $answer['dirs'] ) || ! is_array( $answer['dirs'] ) ) )
@@ -603,57 +644,151 @@ class Disk_Space {
 		$live_complete = true;
 		$code          = array();
 		foreach ( $code_dirs as $dir ) {
-			$listing  = self::local_listing( WP_CONTENT_DIR . '/' . $dir );
-			$reported = isset( $answer['dirs'][ $dir ]['tops'] ) && is_array( $answer['dirs'][ $dir ]['tops'] ) ? $answer['dirs'][ $dir ]['tops'] : array();
-			$tops     = array();
-			foreach ( $reported as $top => $bytes ) {
+			$target  = WP_CONTENT_DIR . '/' . $dir;
+			$listing = Files::top_level_listing( $target );
+			$entries = array_merge( $listing['dirs'], $listing['files'] );
+			$reply   = isset( $answer['dirs'][ $dir ] ) && is_array( $answer['dirs'][ $dir ] ) ? $answer['dirs'][ $dir ] : array();
+			// What the job stages: plugins/ and themes/ set some entries
+			// aside first, with the same rule; mu-plugins/ stages everything.
+			$staged = null;
+			if ( isset( Sync_Runner::KEPT_DIRS[ $dir ] ) ) {
+				$plan   = Sync_Runner::set_aside_plan( $dir, $target, array_map( 'strval', (array) ( $reply['links'] ?? array() ) ), 'plugins' === $dir ? $selection['plugins'] : null );
+				$staged = $plan['staged_tops'];
+			}
+			$staged_entries = null === $staged ? $entries : array_values( array_intersect( $entries, $staged ) );
+			$tops           = array();
+			foreach ( isset( $reply['tops'] ) && is_array( $reply['tops'] ) ? $reply['tops'] : array() as $top => $bytes ) {
 				$top = (string) $top;
-				// A live entry the sandbox holds as a symlink is skipped by
-				// the sync, and so is a plugin outside the selection.
-				if ( in_array( $top, $listing['links'], true ) || ( 'plugins' === $dir && is_array( $selection['plugins'] ) && ! in_array( $top, $selection['plugins'], true ) ) ) {
+				// The sync skips a live entry the sandbox holds as a symlink, a
+				// plugin outside the selection and the protected plugins.
+				if ( in_array( $top, $listing['links'], true )
+					|| ( 'plugins' === $dir && ( in_array( $top, Sync_Runner::PROTECTED_PLUGINS, true ) || ( is_array( $selection['plugins'] ) && ! in_array( $top, $selection['plugins'], true ) ) ) ) ) {
 					continue;
 				}
 				$tops[ $top ] = max( 0, (int) $bytes );
 			}
-			$live_complete  = $live_complete && ! empty( $answer['dirs'][ $dir ]['complete'] );
-			$counted        = self::measure_tops( WP_CONTENT_DIR . '/' . $dir, $clock );
-			$code[ $dir ]   = array(
+			$live_complete = $live_complete && ! empty( $reply['complete'] );
+			$counted       = self::measure_tops( $target, $clock );
+			$local_bytes   = array();
+			foreach ( $staged_entries as $entry ) {
+				$local_bytes[ $entry ] = (int) ( $counted['tops'][ $entry ] ?? 0 );
+			}
+			$code[ $dir ] = array(
 				'live'           => $tops,
-				'local'          => array_intersect_key( $counted['tops'], $tops ),
-				'local_present'  => array_values( array_intersect( $listing['entries'], array_map( 'strval', array_keys( $tops ) ) ) ),
+				'local'          => $local_bytes,
+				'staged'         => $staged_entries,
+				'links'          => ! empty( Files::symlink_paths( $target, $staged ) ),
 				'local_complete' => $counted['complete'],
 			);
 		}
 
 		$uploads_counts = null;
 		if ( $uploads ) {
-			$partitions = self::touched_partitions( $selection, $live_uploads, $local, $cursor );
-			$live_bytes = 0;
-			foreach ( $partitions['touched'] as $scope ) {
-				if ( isset( $live_uploads['partitions'][ $scope ] ) ) {
-					$live_bytes += max( 0, (int) $live_uploads['partitions'][ $scope ] );
-				} elseif ( in_array( $scope, (array) ( $live_uploads['unchanged'] ?? array() ), true ) ) {
-					// Live skipped a partition the sync will touch after all.
-					$live_complete = false;
+			$base = WP_CONTENT_DIR . '/uploads';
+			if ( $fast ) {
+				$partitions = self::touched_partitions( $selection, $live_uploads, $local, $cursor );
+				$live_bytes = 0;
+				foreach ( $partitions['touched'] as $scope ) {
+					if ( isset( $live_uploads['partitions'][ $scope ] ) ) {
+						$live_bytes += max( 0, (int) $live_uploads['partitions'][ $scope ] );
+					} elseif ( in_array( $scope, (array) ( $live_uploads['unchanged'] ?? array() ), true ) ) {
+						// Live skipped a partition the sync will touch after all.
+						$live_complete = false;
+					}
 				}
+				$counted     = self::measure_partitions( $base, $partitions['touched'], $clock );
+				$local_bytes = $counted['complete'] ? array_sum( $counted['partitions'] ) : null;
+				$touched     = count( $partitions['touched'] );
+				$selected    = count( $partitions['all'] );
+			} else {
+				// Every selected file is compared, chosen as the job chooses it.
+				$scopes = array( 'other' );
+				foreach ( array_merge( array_keys( $live_uploads['partitions'] ), Uploads_State::discover_scopes( $base ) ) as $scope ) {
+					$scope = (string) $scope;
+					if ( 'other' !== $scope && Uploads_State::valid_scope( $scope ) && Uploads_State::scope_selected( $scope, $selection['uploads'] ) && ! in_array( $scope, $scopes, true ) ) {
+						$scopes[] = $scope;
+					}
+				}
+				$live_bytes  = self::selected_bytes( $live_uploads, $selection['uploads'] );
+				$counted     = self::measure_partitions( $base, $scopes, $clock );
+				$local_bytes = $counted['complete'] ? self::selected_bytes( $counted, $selection['uploads'] ) : null;
+				$touched     = count( $scopes );
+				$selected    = $touched;
 			}
 			$live_complete  = $live_complete && ! empty( $live_uploads['complete'] );
-			$counted        = self::measure_partitions( WP_CONTENT_DIR . '/uploads', $partitions['touched'], $clock );
 			$uploads_counts = array(
 				'live'     => $live_bytes,
-				'local'    => $counted['complete'] ? array_sum( $counted['partitions'] ) : null,
-				'touched'  => count( $partitions['touched'] ),
-				'selected' => count( $partitions['all'] ),
+				'local'    => $local_bytes,
+				'touched'  => $touched,
+				'selected' => $selected,
 			);
 		}
 
-		$counts = array(
+		return array(
 			'code'          => $code,
 			'uploads'       => $uploads_counts,
 			'live_complete' => $live_complete,
 		);
-		set_transient( $key, $counts, self::CACHE_TTL );
-		return $counts;
+	}
+
+	/**
+	 * Live's answer to `sizes`, kept for CACHE_TTL per request. A sync that
+	 * ended since makes it stale, so its report is part of the key. An answer
+	 * without sizes is not kept. Live counts one selection at a time: when it
+	 * is busy, it is asked once more after a short wait.
+	 *
+	 * @return array Live's answer, or reason (old, busy, stopped, error) and error.
+	 */
+	private static function live_answer( $request ) {
+		$report = get_option( Sync_Runner::OPT_LAST_REPORT );
+		$key    = 'sandbox_sync_disk_' . md5(
+			(string) wp_json_encode(
+				array(
+					$request,
+					is_array( $report ) ? array( $report['job_id'] ?? '', $report['finished_at'] ?? 0 ) : null,
+				)
+			)
+		);
+		$cached = get_transient( $key );
+		if ( is_array( $cached ) ) {
+			return $cached;
+		}
+		$body          = $request;
+		$body['known'] = (object) $request['known'];
+		for ( $attempt = 0; ; $attempt++ ) {
+			$answer = Client::post_json(
+				'sizes',
+				$body,
+				array(),
+				array(
+					'timeout'  => self::LIVE_BUDGET + 30,
+					'attempts' => 1,
+				)
+			);
+			if ( ! is_wp_error( $answer ) ) {
+				break;
+			}
+			$data   = $answer->get_error_data();
+			$source = is_array( $data ) && isset( $data['source_code'] ) ? (string) $data['source_code'] : '';
+			if ( 'sizes_busy' === $source && 0 === $attempt ) {
+				sleep( max( 0, (int) apply_filters( 'sandbox_sync_sizes_busy_wait', self::BUSY_WAIT ) ) );
+				continue;
+			}
+			$reason = 'error';
+			if ( 'http_400' === $answer->get_error_code() && false !== stripos( $answer->get_error_message(), 'Unknown action' ) ) {
+				$reason = 'old';
+			} elseif ( 'sizes_busy' === $source ) {
+				$reason = 'busy';
+			} elseif ( 'sizes_stopped' === $source ) {
+				$reason = 'stopped';
+			}
+			return array(
+				'reason' => $reason,
+				'error'  => $answer->get_error_message(),
+			);
+		}
+		set_transient( $key, $answer, self::CACHE_TTL );
+		return $answer;
 	}
 
 	/**
@@ -674,6 +809,8 @@ class Disk_Space {
 				$why = 'live runs an older Sandbox Sync release that does not report it';
 			} elseif ( 'busy' === $result['reason'] ) {
 				$why = 'live is busy counting another selection';
+			} elseif ( 'stopped' === $result['reason'] ) {
+				$why = 'live stopped counting (emergency stop on live)';
 			} elseif ( 'malformed' === $result['reason'] ) {
 				$why = 'live sent an answer this release cannot read';
 			} else {
@@ -699,13 +836,18 @@ class Disk_Space {
 		} elseif ( null !== $live && $result['local_uploads'] > 0 ) {
 			$lines[] = sprintf( 'Already on the sandbox in those uploads: about %s.', self::size( $result['local_uploads'] ) );
 		}
+		if ( 'fits' === $result['status'] ) {
+			// The least the sync can need fits. A file changed without
+			// changing size can make it need more, so this is no promise.
+			$lines[] = sprintf( 'Free space looks sufficient for this selection (estimate: %s needed, %s free). The sync checks again as it copies.', self::estimate_text( $result ), self::free_text( $result ) );
+			$lines[] = 'The database is not counted.';
+			return $lines;
+		}
 		$lines[] = sprintf( 'Free on sandbox: %s.', self::free_text( $result ) );
 
 		$need = self::need_text( $result );
 		if ( 'short' === $result['status'] ) {
 			$lines[] = sprintf( 'Needed: %s. Not enough space.', $need );
-		} elseif ( 'fits' === $result['status'] ) {
-			$lines[] = sprintf( 'Needed: %s. Enough space.', $need );
 		} elseif ( ! empty( $result['incomplete'] ) ) {
 			$lines[] = sprintf( 'Needed: %s so far. The check is incomplete, so this does not say the sync fits.', $need );
 		} else {
@@ -790,22 +932,6 @@ class Disk_Space {
 		return false === $content || false === $uploads || $content['dev'] === $uploads['dev'];
 	}
 
-	/** @return array{entries:string[],links:string[]} Top-level names of a directory, symlinks apart. */
-	private static function local_listing( $dir ) {
-		$listing = array(
-			'entries' => array(),
-			'links'   => array(),
-		);
-		foreach ( (array) @scandir( $dir ) as $entry ) {
-			$entry = (string) $entry;
-			if ( '' === $entry || '.' === $entry || '..' === $entry ) {
-				continue;
-			}
-			$listing[ is_link( $dir . '/' . $entry ) ? 'links' : 'entries' ][] = $entry;
-		}
-		return $listing;
-	}
-
 	private static function free_text( $result ) {
 		$text = ! empty( $result['same_volume'] )
 			? self::size( $result['free_content'] )
@@ -826,6 +952,17 @@ class Disk_Space {
 			$text .= sprintf( ', including %s kept free for working files', self::size( $result['headroom'] ) );
 		}
 		return $text;
+	}
+
+	/** "about N" (per volume when two), or "no new space". */
+	private static function estimate_text( $result ) {
+		$need = (int) $result['need'];
+		if ( 0 === $need && empty( $result['need_uploads'] ) ) {
+			return 'no new space';
+		}
+		return empty( $result['same_volume'] )
+			? sprintf( 'about %s in wp-content and %s in uploads', self::size( $need ), self::size( $result['need_uploads'] ) )
+			: sprintf( 'about %s', self::size( $need ) );
 	}
 
 	private static function size( $bytes ) {

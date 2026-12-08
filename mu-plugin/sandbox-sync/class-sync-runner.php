@@ -451,13 +451,6 @@ class Sync_Runner {
 	// -- Job lifecycle -----------------------------------------------------------
 
 	/**
-	 * Why this site may not run a sync at all, or null when it may. Checked
-	 * by start_job(), and by the command line before it contacts live or
-	 * warns about what a sync removes.
-	 *
-	 * @return \WP_Error|null
-	 */
-	/**
 	 * Refuses a start the disk space comparison says cannot fit, whatever
 	 * asked for it: the admin page, the command line or a direct request.
 	 * skip_disk_check in the options is the person's choice to start anyway.
@@ -476,6 +469,28 @@ class Sync_Runner {
 		return new \WP_Error( 'disk_space_short', Disk_Space::refusal( $result, 'start' ), $result );
 	}
 
+	/**
+	 * A sync that is running and alive, which a new start must not replace.
+	 * A job without a heartbeat for STALE_JOB_SECONDS is not: start_job()
+	 * takes it over.
+	 *
+	 * @param array|null $job Job::get().
+	 * @return \WP_Error|null job_running.
+	 */
+	private static function running_refusal( $job ) {
+		if ( Job::is_active( $job ) && ( time() - (int) $job['heartbeat'] ) < self::STALE_JOB_SECONDS ) {
+			return new \WP_Error( 'job_running', 'A sync is already running. Cancel it first or wait for it to finish.' );
+		}
+		return null;
+	}
+
+	/**
+	 * Why this site may not run a sync at all, or null when it may. Checked
+	 * by start_job(), and by the command line before it contacts live or
+	 * warns about what a sync removes.
+	 *
+	 * @return \WP_Error|null
+	 */
 	public static function sync_refusal() {
 		if ( ! Auth::get_connection() ) {
 			return new \WP_Error( 'not_connected', 'This site is not connected to a source site.' );
@@ -516,7 +531,13 @@ class Sync_Runner {
 		if ( is_wp_error( $refusal ) ) {
 			return $refusal;
 		}
-		// Before the start lock: the comparison can wait on live for a while.
+		// A running sync is said first, without counting anything. The start
+		// lock below repeats the test; the comparison stays ahead of the
+		// lock, because it can wait on live for a while.
+		$running = self::running_refusal( Job::get() );
+		if ( is_wp_error( $running ) ) {
+			return $running;
+		}
 		$refusal = self::disk_refusal( $options );
 		if ( is_wp_error( $refusal ) ) {
 			return $refusal;
@@ -529,8 +550,9 @@ class Sync_Runner {
 		try {
 			$existing = Job::get();
 			if ( Job::is_active( $existing ) ) {
-				if ( ( time() - (int) $existing['heartbeat'] ) < self::STALE_JOB_SECONDS ) {
-					return new \WP_Error( 'job_running', 'A sync is already running. Cancel it first or wait for it to finish.' );
+				$running = self::running_refusal( $existing );
+				if ( is_wp_error( $running ) ) {
+					return $running;
 				}
 				// Dead job (no heartbeat for a long time): mark failed, clean up, move on.
 				$existing['status'] = Job::S_FAILED;

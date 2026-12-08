@@ -471,7 +471,13 @@ class CLI {
 		if ( is_wp_error( $result ) ) {
 			\WP_CLI::error( $result->get_error_message() );
 		}
-		\WP_CLI::success( sprintf( 'Emergency stop signalled to %d source transfer(s).', (int) $result['transfers_cancelled'] ) );
+		\WP_CLI::success(
+			sprintf(
+				'Emergency stop signalled to %d source transfer(s)%s.',
+				(int) $result['transfers_cancelled'],
+				! empty( $result['size_count_stopped'] ) ? ' and to the size count running on this site' : ''
+			)
+		);
 	}
 
 	/**
