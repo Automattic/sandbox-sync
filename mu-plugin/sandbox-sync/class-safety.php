@@ -1452,16 +1452,18 @@ class Safety {
 			return new \WP_Error( 'no_hub', 'This sandbox has no hub address of its own, so Newspack Manager points at the same hub as live. Define NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE in wp-config.php first.' );
 		}
 
-		// No allowlist means outbound requests are not blocked: nothing to open.
-		$allowed = get_option( self::OPT_BLOCK_HTTP );
-		if ( is_array( $allowed ) ) {
-			update_option( self::OPT_BLOCK_HTTP, array_values( array_unique( array_merge( $allowed, $origins ) ) ), false );
-		}
+		// Offline mode first: the step that can fail. Opening the service
+		// before it would leave WordPress.com reachable after an error.
 		if ( 'jetpack' === $key ) {
 			$online = self::lift_jetpack_offline_mode();
 			if ( is_wp_error( $online ) ) {
 				return $online;
 			}
+		}
+		// No allowlist means outbound requests are not blocked: nothing to open.
+		$allowed = get_option( self::OPT_BLOCK_HTTP );
+		if ( is_array( $allowed ) ) {
+			update_option( self::OPT_BLOCK_HTTP, array_values( array_unique( array_merge( $allowed, $origins ) ) ), false );
 		}
 		return Connections::label( $key ) . ' can reach its service until the next sync. Connect it on this sandbox now; later syncs keep a connection that is this sandbox\'s own.';
 	}

@@ -341,6 +341,14 @@ Safety::allow_connection( 'apple-news' );
 ss_assert_same( array( 'https://live.example', 'https://news-api.apple.com' ), get_option( Safety::OPT_BLOCK_HTTP ), 'opening it twice lists it once' );
 ss_assert( ! is_wp_error( Safety::allow_connection( 'jetpack' ) ), 'Jetpack can be opened where there is no wp-config.php block to change' );
 ss_assert( in_array( 'https://jetpack.wordpress.com', (array) get_option( Safety::OPT_BLOCK_HTTP ), true ), 'and WordPress.com joins the allowlist' );
+// Offline mode set through the WP-CLI fallback, which cannot be undone
+// here (no wp-config.php under the test ABSPATH): the action fails, and
+// must leave WordPress.com as blocked as it found it.
+update_option( Safety::OPT_BLOCK_HTTP, array( 'https://live.example' ) );
+update_option( Safety::OPT_APPLIED_CONFIG, array( 'JETPACK_DEV_DEBUG' ) );
+ss_assert( is_wp_error( Safety::allow_connection( 'jetpack' ) ), 'opening Jetpack fails when its offline mode cannot be lifted' );
+ss_assert_same( array( 'https://live.example' ), get_option( Safety::OPT_BLOCK_HTTP ), 'and WordPress.com stays blocked: a failed action opens nothing' );
+delete_option( Safety::OPT_APPLIED_CONFIG );
 ss_assert_same( 'no_hub', is_wp_error( Safety::allow_connection( 'manager' ) ) ? Safety::allow_connection( 'manager' )->get_error_code() : null, 'Newspack Manager is not opened without a hub address of the sandbox\'s own' );
 
 $safety_running_job = \SandboxSync\Job::create( array(), 1, false );
