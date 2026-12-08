@@ -555,6 +555,16 @@ ss_assert_same(
 	'two providers with credentials open two services'
 );
 ss_assert_same( array(), Connections::allowed_origins( array( 'esp' => 'kept' ), array() ), 'a kept ESP without credentials opens nothing' );
+ss_assert_same(
+	array( 'https://api.tryletterhead.com' ),
+	Connections::allowed_origins( array( 'esp' => 'kept' ), array( 'newspack_newsletters_letterhead_api_key' => 'test-key' ) ),
+	'a kept Letterhead key opens Letterhead\'s API'
+);
+ss_assert_same(
+	array(),
+	array_values( array_diff( Connections::ESP_CREDENTIALS, array_keys( Connections::ESP_ORIGINS ) ) ),
+	'every ESP credential names its service: one that counts as kept must be able to reach it'
+);
 ss_assert( in_array( 'https://api.beehiiv.com', Connections::origins( 'esp' ), true ) && in_array( 'https://*.api.mailchimp.com', Connections::origins( 'esp' ), true ), 'setting an ESP up may reach any supported provider: which one is not known yet' );
 ss_assert( in_array( 'https://api.stripe.com', Connections::allowed_origins( array( 'stripe' => 'kept' ) ), true ), 'kept Stripe opens the Stripe API' );
 

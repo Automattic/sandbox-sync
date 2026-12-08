@@ -298,6 +298,9 @@ class Connections {
 		'newspack_newsletters_constant_contact_api_access_token'   => array( 'https://api.cc.email', 'https://authz.constantcontact.com' ),
 		'newspack_newsletters_constant_contact_api_refresh_token'  => array( 'https://api.cc.email', 'https://authz.constantcontact.com' ),
 		'newspack_newsletters_campaign_monitor_api_key'            => array( 'https://api.createsend.com' ),
+		// Promotions served into newsletters, not an email provider. Its key
+		// is kept with the ESP all the same, and must reach the service.
+		'newspack_newsletters_letterhead_api_key'                  => array( 'https://api.tryletterhead.com' ),
 		'newspack_integration_settings_beehiiv_api_key'            => array( 'https://api.beehiiv.com' ),
 	);
 
