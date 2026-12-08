@@ -52,6 +52,12 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 - The first sync after upgrading to 0.2.0 has no record of earlier syncs yet, so it still removes what live does not have. A first sync limited to some plugins removes none: the unselected plugins only the sandbox has are kept, then and afterwards. The start confirmation in wp-admin and `wp sandbox-sync run` both name what that is before the sync starts. Where live's directory cannot be listed (an older release does not list its themes), they say that any sandbox-only entries go, without naming them.
 - A Newspack Manager branch build is kept too, from the first sync, with its `<slug>--symlink` backup beside it: live runs that package as a symlink, so the real directory on the sandbox can only be a local build. For a theme build this needs live to run 0.2.0 or later as well.
 
+### Uploads periods
+
+The uploads picker lists live's years and months, all ticked (`--uploads=` on the command line, everything by default). Leave every period ticked for a normal sync: a period is copied in full the first time it is synced, and after that, while **Skip unchanged tables and files** is ticked (no `--full`), a sync visits only the periods with changes. Untick a period only to leave it out of this sandbox on purpose, for example to save disk space; files of that period already on the sandbox stay.
+
+Changes are tracked when WordPress uploads, edits or deletes media, on live or on the sandbox. Files written another way, such as over SFTP, by a migration script or by a plugin that bypasses the media functions, are not noticed until a sync with **Rescan all selected uploads folders** ticked (`--audit-uploads`).
+
 ### Sandbox safety (post-activation)
 
 Default-on rules scrub secrets, risky plugins, mail/HTTP, Woo automations, and search indexing; optional cron disable; safety and selected live wp-config constants written to the real site wp-config.php. Users and editorial content are left as synced from live. See Architecture / admin UI / `wp sandbox-sync safety-rules` for what each rule changes.
@@ -109,8 +115,8 @@ The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OV
   - Database on/off; excluded tables; schema-only tables.
   - Directories: plugins, mu-plugins, themes, uploads.
   - Skip unchanged tables and files; run in background.
-  - Adopt existing uploads / rescan all uploads (advanced).
-  - Plugin picker, uploads year/month scopes, wp-config constants to replicate.
+  - Adopt existing uploads / rescan all selected uploads folders (advanced).
+  - Plugin picker, uploads year/month scopes ([which to tick](#uploads-periods)), wp-config constants to replicate.
   - The plugin picker shows the sandbox version next to the live version where they differ, marks plugins that are symlinks on the sandbox as kept (the live copy is skipped), and names the release channel those links point to: Release, Alpha, Canary, or a branch build. The start confirmation and the sync history carry the counts.
   - Sandbox connections: which of the sandbox's own connections to keep, where the last sync left each, and the action that opens a service for setup.
   - Safety rule checkboxes.
@@ -285,7 +291,7 @@ docs/               Architecture, compatibility, threat model, recovery
 
 - Single-site only (multisite rejected).
 - Best-effort consistency while live keeps writing.
-- Fast uploads trusts WordPress media hooks; use upload rescan/audit after raw SFTP writes.
+- Fast uploads trusts WordPress media hooks; use upload rescan/audit after raw SFTP writes (see [Uploads periods](#uploads-periods)).
 - Posts row-delta planning scans complete lightweight post indexes and clones local `posts`/`postmeta` tables; it reduces network transfer, not destination database copy/binlog work. Changes that bypass normal post-modified semantics can require a full sync/audit.
 - Platform egress/snapshots are out of band; WordPress hooks cannot replace them.
 - The disk space comparison before a sync leaves out the database, and can let through a sync that still runs out of space part-way: it compares the least the sync can need (a file changed without changing size is not seen), and files live adds during the run, uploads replaced or removed (removed ones wait in a quarantine until the sync ends) and working archives are not counted. The checks made while files are copied stop such a sync as before.
