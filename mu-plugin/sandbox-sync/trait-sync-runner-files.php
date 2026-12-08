@@ -1047,8 +1047,8 @@ trait Sync_Runner_Files {
 			if ( false === $free_before && ! apply_filters( 'sandbox_sync_allow_unknown_file_capacity', false, $clone_bytes, $dir ) ) {
 				return new \WP_Error( 'file_capacity_unknown', "Cannot verify free space before staging {$dir}/. Configure sandbox_sync_allow_unknown_file_capacity only when platform capacity is independently enforced." );
 			}
-			if ( false !== $free_before && $free_before < $clone_bytes + ( 64 * 1024 * 1024 ) ) {
-				return new \WP_Error( 'disk_space', sprintf( '%s/ needs approximately %.1f MB to clone the active tree before transfer; only %.1f MB is free.', $dir, ( $clone_bytes + ( 64 * 1024 * 1024 ) ) / 1048576, $free_before / 1048576 ) );
+			if ( false !== $free_before && $free_before < $clone_bytes + Disk_Space::MARGIN ) {
+				return new \WP_Error( 'disk_space', sprintf( '%s/ needs approximately %.1f MB to clone the active tree before transfer; only %.1f MB is free.', $dir, ( $clone_bytes + Disk_Space::MARGIN ) / 1048576, $free_before / 1048576 ) );
 			}
 		}
 		$staged = $in_place_uploads
@@ -1238,8 +1238,8 @@ trait Sync_Runner_Files {
 		}
 		$free_bytes = disk_free_space( WP_CONTENT_DIR );
 		$required   = $in_place_uploads
-			? $plan->fetch_bytes + ( Client::parallel_downloads() * Files::BATCH_MAX_BYTES ) + ( 64 * 1024 * 1024 )
-			: ( 2 * $plan->fetch_bytes ) + ( 64 * 1024 * 1024 );
+			? $plan->fetch_bytes + Disk_Space::batch_headroom() + Disk_Space::MARGIN
+			: ( 2 * $plan->fetch_bytes ) + Disk_Space::MARGIN;
 		if ( false === $free_bytes && ! apply_filters( 'sandbox_sync_allow_unknown_file_capacity', false, $required, $dir ) ) {
 			self::discard_file_stage( $job, $dir );
 			return new \WP_Error( 'file_capacity_unknown', "Cannot verify free space for {$dir}/ archives and extracted data." );
@@ -2588,7 +2588,7 @@ trait Sync_Runner_Files {
 
 		if ( $clone_active && is_dir( $target ) ) {
 			$free_bytes = @disk_free_space( WP_CONTENT_DIR );
-			$required   = $clone_bytes + ( 64 * 1048576 );
+			$required   = $clone_bytes + Disk_Space::MARGIN;
 			if ( false !== $free_bytes && $free_bytes < $required ) {
 				return new \WP_Error( 'disk_space', sprintf( '%s/ staging requires approximately %.1f MB before downloads; only %.1f MB is available.', $dir, $required / 1048576, $free_bytes / 1048576 ) );
 			}

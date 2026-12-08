@@ -457,6 +457,25 @@ class Sync_Runner {
 	 *
 	 * @return \WP_Error|null
 	 */
+	/**
+	 * Refuses a start the disk space comparison says cannot fit, whatever
+	 * asked for it: the admin page, the command line or a direct request.
+	 * skip_disk_check in the options is the person's choice to start anyway.
+	 * A comparison made in the last minutes for the same selection is reused.
+	 *
+	 * @return \WP_Error|null disk_space_short, with the check() result as data.
+	 */
+	public static function disk_refusal( $options ) {
+		if ( ! empty( $options['skip_disk_check'] ) ) {
+			return null;
+		}
+		$result = Disk_Space::check( $options );
+		if ( 'short' !== $result['status'] ) {
+			return null;
+		}
+		return new \WP_Error( 'disk_space_short', Disk_Space::refusal( $result, 'start' ), $result );
+	}
+
 	public static function sync_refusal() {
 		if ( ! Auth::get_connection() ) {
 			return new \WP_Error( 'not_connected', 'This site is not connected to a source site.' );
@@ -494,6 +513,11 @@ class Sync_Runner {
 	 */
 	public static function start_job( $options, $background, $user_id ) {
 		$refusal = self::sync_refusal();
+		if ( is_wp_error( $refusal ) ) {
+			return $refusal;
+		}
+		// Before the start lock: the comparison can wait on live for a while.
+		$refusal = self::disk_refusal( $options );
 		if ( is_wp_error( $refusal ) ) {
 			return $refusal;
 		}
@@ -607,7 +631,7 @@ class Sync_Runner {
 				$clean['uploads_scope'] = array();
 				foreach ( $options['uploads_scope'] as $scope ) {
 					$scope = trim( (string) $scope );
-					if ( 'other' === $scope || preg_match( '#^\d{4}(/\d{2})?$#', $scope ) ) {
+					if ( Uploads_State::valid_selection_entry( $scope ) ) {
 						$clean['uploads_scope'][] = $scope;
 					}
 				}

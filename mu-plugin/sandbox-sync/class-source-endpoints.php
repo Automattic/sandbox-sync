@@ -178,6 +178,12 @@ class Source_Endpoints {
 			}
 		}
 
+		// A size count runs outside any transfer, so it is stopped on its own.
+		$stopped = self::stop_size_count();
+		if ( is_wp_error( $stopped ) ) {
+			return $stopped;
+		}
+
 		// Versions before 0.12 wrote an application-wide write-freeze file.
 		// Current code never reads it, but remove the leftover so nothing
 		// stale lingers in wp-content after an upgrade.
@@ -186,7 +192,77 @@ class Source_Endpoints {
 			@unlink( $legacy_freeze );
 		}
 
-		return array( 'transfers_cancelled' => $cancelled );
+		return array(
+			'transfers_cancelled' => $cancelled,
+			'size_count_stopped'  => $stopped,
+		);
+	}
+
+	private static function size_count_path() {
+		return WP_CONTENT_DIR . '/.sandbox-sync-sizes.php';
+	}
+
+	/**
+	 * Claims the one size count live runs at a time. Counting walks the whole
+	 * selection, so a second request waits for the first rather than adding a
+	 * second walk next to it.
+	 *
+	 * @return true|\WP_Error sizes_busy while another count runs.
+	 */
+	public static function begin_size_count() {
+		return Source_State::transaction(
+			self::size_count_path(),
+			function ( $active ) {
+				if ( is_array( $active ) ) {
+					return new \WP_Error( 'sizes_busy', 'Live is already counting a selection. Try again in a moment.' );
+				}
+				return array(
+					'state' => array(
+						'expires_at'       => time() + Disk_Space::LIVE_BUDGET + 60,
+						'cancel_requested' => false,
+					),
+					'value' => true,
+				);
+			}
+		);
+	}
+
+	public static function end_size_count() {
+		return Source_State::transaction(
+			self::size_count_path(),
+			function () {
+				return array(
+					'state' => null,
+					'value' => true,
+				);
+			}
+		);
+	}
+
+	/** Whether the emergency stop asked the running size count to end. */
+	public static function size_count_stopped() {
+		$active = Source_State::read( self::size_count_path() );
+		return is_array( $active ) && ! empty( $active['cancel_requested'] );
+	}
+
+	/** @return bool|\WP_Error Whether a running count was told to stop. */
+	private static function stop_size_count() {
+		return Source_State::transaction(
+			self::size_count_path(),
+			function ( $active ) {
+				if ( ! is_array( $active ) ) {
+					return array(
+						'state' => null,
+						'value' => false,
+					);
+				}
+				$active['cancel_requested'] = true;
+				return array(
+					'state' => $active,
+					'value' => true,
+				);
+			}
+		);
 	}
 
 	private static function handle_transfer() {
@@ -690,8 +766,9 @@ class Source_Endpoints {
 	/**
 	 * Size of a selection, asked before a sync starts and so outside any
 	 * transfer session, like the plugins and uploads_scopes listings. Stat
-	 * only, no file content is read, and counting stops at a fixed budget:
-	 * the answer then says it is incomplete, and is a minimum.
+	 * only, no file content is read. One count runs at a time, the emergency
+	 * stop ends it, and counting stops at a fixed budget: the answer then says
+	 * it is incomplete, and is a minimum.
 	 */
 	private static function handle_sizes() {
 		if ( isset( $_SERVER['CONTENT_LENGTH'] ) && (int) $_SERVER['CONTENT_LENGTH'] > 262144 ) {
@@ -701,8 +778,32 @@ class Source_Endpoints {
 		if ( is_wp_error( $request ) ) {
 			self::respond_json( array( 'error' => $request->get_error_message() ), 400 );
 		}
+		$begun = self::begin_size_count();
+		if ( is_wp_error( $begun ) ) {
+			self::respond_json(
+				array(
+					'error' => $begun->get_error_message(),
+					'code'  => $begun->get_error_code(),
+				),
+				'sizes_busy' === $begun->get_error_code() ? 429 : 500
+			);
+		}
 		set_time_limit( Disk_Space::LIVE_BUDGET + 60 );
-		self::respond_json( Disk_Space::live_sizes( $request['dirs'], $request['uploads'], microtime( true ) + Disk_Space::LIVE_BUDGET ) );
+		try {
+			$sizes = Disk_Space::live_sizes( $request, microtime( true ) + Disk_Space::LIVE_BUDGET, array( __CLASS__, 'size_count_stopped' ) );
+		} finally {
+			self::end_size_count();
+		}
+		if ( ! empty( $sizes['cancelled'] ) ) {
+			self::respond_json(
+				array(
+					'error' => 'The size count was stopped on live (emergency stop).',
+					'code'  => 'transfer_cancelled',
+				),
+				409
+			);
+		}
+		self::respond_json( $sizes );
 	}
 
 	/** Returns generations without walking or hashing media payloads. */

@@ -150,6 +150,11 @@ class Uploads_State {
 		return 'other' === $scope || ( is_string( $scope ) && (bool) preg_match( '#^\d{4}/(0[1-9]|1[0-2])$#', $scope ) );
 	}
 
+	/** One entry of an uploads selection: YYYY, YYYY/MM or "other". */
+	public static function valid_selection_entry( $entry ) {
+		return is_string( $entry ) && ( 'other' === $entry || (bool) preg_match( '#^\d{4}(/(0[1-9]|1[0-2]))?\z#', $entry ) );
+	}
+
 	/**
 	 * Whether a partition belongs to an uploads selection: null for all of
 	 * them, or a list of YYYY, YYYY/MM and "other" entries.

@@ -242,6 +242,8 @@ class CLI {
 		// that a refused site is not measured; a dry run is told either way.
 		$disk = null;
 		if ( ! empty( $assoc_args['skip-disk-check'] ) ) {
+			// start_job() compares too; this tells it the choice was made.
+			$options['skip_disk_check'] = true;
 			\WP_CLI::log( 'Disk space: not compared (--skip-disk-check).' );
 		} elseif ( Auth::get_connection() && ( ! is_wp_error( $refusal ) || ! empty( $assoc_args['dry-run'] ) ) ) {
 			$disk  = Disk_Space::check( $options );
@@ -255,9 +257,9 @@ class CLI {
 		}
 		if ( is_array( $disk ) && 'short' === $disk['status'] ) {
 			if ( empty( $assoc_args['dry-run'] ) ) {
-				\WP_CLI::error( Disk_Space::refusal( $disk, true ) );
+				\WP_CLI::error( Disk_Space::refusal( $disk, 'cli' ) );
 			}
-			\WP_CLI::warning( Disk_Space::refusal( $disk, true, true ) );
+			\WP_CLI::warning( Disk_Space::refusal( $disk, 'dry-run' ) );
 		}
 
 		if ( ! empty( $assoc_args['dry-run'] ) ) {
@@ -313,7 +315,12 @@ class CLI {
 		}
 
 		// CLI drives the job inline; no cron worker needed.
+		// start_job() compares again, with the counts above and free space
+		// read now, so space used up during the prompt is still caught.
 		$job = Sync_Runner::start_job( $options, false, get_current_user_id() );
+		if ( is_wp_error( $job ) && 'disk_space_short' === $job->get_error_code() ) {
+			\WP_CLI::error( Disk_Space::refusal( $job->get_error_data(), 'cli' ) );
+		}
 		if ( is_wp_error( $job ) ) {
 			\WP_CLI::error( $job->get_error_message() );
 		}

@@ -174,16 +174,16 @@ class Admin_Page {
 				break;
 
 			case 'disk_check':
-				// Run when Start is pressed, before the confirmation: counting
-				// live's selection takes too long to repeat on every change of
-				// the form. A short result refuses the start on the page.
+				// Run ahead of Start, when the page loads and when the
+				// selection changes, so Start finds the answer ready. The
+				// counts are kept for the start request to reuse.
 				$raw_options = isset( $_POST['options'] ) ? json_decode( wp_unslash( $_POST['options'] ), true ) : array();
 				set_time_limit( Disk_Space::LIVE_BUDGET + Disk_Space::LOCAL_BUDGET + 60 );
 				$checked = Disk_Space::check( is_array( $raw_options ) ? $raw_options : array() );
 				wp_send_json_success(
 					array(
 						'lines'   => Disk_Space::lines( $checked ),
-						'refusal' => 'short' === $checked['status'] ? Disk_Space::refusal( $checked, false ) : '',
+						'refusal' => 'short' === $checked['status'] ? Disk_Space::refusal( $checked, 'admin' ) : '',
 					)
 				);
 				break;
@@ -193,7 +193,20 @@ class Admin_Page {
 				$raw_options = is_array( $raw_options ) ? $raw_options : array();
 				$background  = ! empty( $_POST['background'] ) && '0' !== $_POST['background'];
 
+				// skip_disk_check in the options is the Start anyway choice.
 				$job = Sync_Runner::start_job( $raw_options, $background, get_current_user_id() );
+				if ( is_wp_error( $job ) && 'disk_space_short' === $job->get_error_code() ) {
+					$checked = $job->get_error_data();
+					wp_send_json_error(
+						array(
+							'message' => Disk_Space::refusal( $checked, 'admin' ),
+							'disk'    => array(
+								'lines'   => Disk_Space::lines( $checked ),
+								'refusal' => Disk_Space::refusal( $checked, 'admin' ),
+							),
+						)
+					);
+				}
 				if ( is_wp_error( $job ) ) {
 					wp_send_json_error( array( 'message' => $job->get_error_message() ) );
 				}
@@ -316,6 +329,8 @@ class Admin_Page {
 				'tables'     => Start_Confirmation::local_tables(),
 				// The sandbox's connections: where the last sync left each one.
 				'connections' => Connections::status(),
+				// How long a free space comparison stays good for Start.
+				'diskTtl'     => Disk_Space::CACHE_TTL,
 			),
 			JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
 		);
@@ -524,8 +539,7 @@ class Admin_Page {
 							<button class="button button-primary" id="sbs-start" <?php disabled( ! $is_sandbox ); ?>>Start sync from live</button>
 							<button class="button" id="sbs-cancel" style="display:none;">Cancel sync</button>
 						</p>
-						<?php $disk_hint = Disk_Space::page_hint(); ?>
-						<p class="description" id="sbs-disk-hint" data-initial="<?php echo esc_attr( $disk_hint ); ?>"><?php echo esc_html( $disk_hint ); ?></p>
+						<p class="description" id="sbs-disk-hint"><?php echo esc_html( Disk_Space::page_hint() ); ?></p>
 
 						<div id="sbs-job" style="display:none;">
 							<h3>Sync job <code id="sbs-job-id"></code></h3>

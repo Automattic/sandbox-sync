@@ -275,6 +275,8 @@ function is_wp_error( $thing ) {
 // -- Classes under test --------------------------------------------------------
 
 define( 'SANDBOX_SYNC_TEST_MU_DIR', dirname( __DIR__ ) . '/mu-plugin/sandbox-sync' );
+// Before the classes: their disk_free_space() calls must resolve to the shim.
+require_once __DIR__ . '/shim-disk-free-space.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-env.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-error-info.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-start-confirmation.php';
