@@ -4,7 +4,7 @@ Pull a live WordPress site into a sandbox over authenticated HTTPS: selected dat
 
 One must-use plugin is installed on **both** the live site and each sandbox. The sandbox initiates every sync; the live site is never paused. Multiple sandboxes can pair to one source.
 
-**Status:** 0.1.0 initial public release. The protocol and configuration remain pre-1.0 and may change between minor releases. Review [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) and the remaining [production-readiness backlog](BACKLOG.md) before using sensitive production data.
+**Status:** 0.2.0. The protocol and configuration remain pre-1.0 and may change between minor releases. Review [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) and the remaining [production-readiness backlog](BACKLOG.md) before using sensitive production data.
 
 | Doc | Contents |
 |-----|----------|
@@ -48,8 +48,8 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 - Uploads: in-place + quarantine; year-streamed first baseline; per-partition cursor; adopt and full-audit modes.
 - Symlinks never followed, synced, overwritten, or deleted.
 - Plugins and themes that only the sandbox has are kept. An entry of `plugins/` or `themes/` that is neither on live nor written by an earlier sync is left where it is, not copied or moved, so work done in it while a sync runs is not lost. A kept plugin that was active stays active. An entry live removes after a sync is still removed from the sandbox.
-- The first sync after upgrading has no record of earlier syncs yet, so it still removes what live does not have. A first sync limited to some plugins removes none: the unselected plugins only the sandbox has are kept, then and afterwards. The start confirmation in wp-admin and `wp sandbox-sync run` both name what that is before the sync starts. Where live's directory cannot be listed (an older release does not list its themes), they say that any sandbox-only entries go, without naming them.
-- A Newspack Manager branch build is kept too, from the first sync, with its `<slug>--symlink` backup beside it: live runs that package as a symlink, so the real directory on the sandbox can only be a local build. For a theme build this needs live to run this release as well.
+- The first sync after upgrading to 0.2.0 has no record of earlier syncs yet, so it still removes what live does not have. A first sync limited to some plugins removes none: the unselected plugins only the sandbox has are kept, then and afterwards. The start confirmation in wp-admin and `wp sandbox-sync run` both name what that is before the sync starts. Where live's directory cannot be listed (an older release does not list its themes), they say that any sandbox-only entries go, without naming them.
+- A Newspack Manager branch build is kept too, from the first sync, with its `<slug>--symlink` backup beside it: live runs that package as a symlink, so the real directory on the sandbox can only be a local build. For a theme build this needs live to run 0.2.0 or later as well.
 
 ### Sandbox safety (post-activation)
 
@@ -67,14 +67,14 @@ A sync never leaves live's connections on the sandbox, whichever safety rules ar
 | Stripe | The WooCommerce Stripe Gateway settings | Stripe API, for test keys only |
 | Newspack Manager | The key the sandbox's own hub issued to it | That hub |
 
-Each is a tickbox in the sync options, ticked by default (`--erase-connections=` on the command line). Ticked means: keep the sandbox's own connection, leave its plugin active, and let it reach its service through the outbound HTTP block. Unticked means: erase it.
+Each is a tickbox in the sync options, ticked by default (`--erase-connections=` on the command line). Ticked means: keep the sandbox's own connection, leave its plugin active (for Newspack Manager, only on a sandbox with a hub address of its own, see below), and let it reach its service through the outbound HTTP block. Unticked means: erase it.
 
 Two rules apply whatever is ticked:
 
-- **The first sync that meets a connection erases it.** A sandbox is usually a clone of live, so until then its connections are live's. That includes the first sync after upgrading to this release.
+- **The first sync that meets a connection erases it.** A sandbox is usually a clone of live, so until then its connections are live's. That includes the first sync after upgrading to 0.2.0.
 - **A connection that is the same account as live's is erased.** The sync compares what identifies the account: Jetpack's site ID, the Apple News channel and key, the ESP credential or account identifier, the hub key. A sync without the database has no options of live's to compare with, so it leaves a connection decided before as it is; the next sync with the database compares it. The finished job says which connection was not kept, and why.
 
-Stripe is kept working only in test mode, and only requests signed with a test key reach Stripe from a sandbox, whichever plugin sends them. Outside test mode every key is kept, and the gateway is disabled in its settings and deactivated.
+Stripe is kept working only in test mode, and only requests signed with a test key reach Stripe from a sandbox, whichever plugin sends them. Outside test mode every key is kept, the gateway is disabled in its settings, and the risky-plugins rule deactivates it.
 
 After an erase, a service is blocked like everything else. To set a connection up, use **Allow … until the next sync** next to it (or `wp sandbox-sync allow-connection <connection>`), connect it, and later syncs keep it. The action is offered once a sync has recorded the connection: before that, what the sandbox holds for it could be live's.
 
@@ -104,7 +104,7 @@ The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OV
   - The plugin picker shows the sandbox version next to the live version where they differ, marks plugins that are symlinks on the sandbox as kept (the live copy is skipped), and names the release channel those links point to: Release, Alpha, Canary, or a branch build. The start confirmation and the sync history carry the counts.
   - Sandbox connections: which of the sandbox's own connections to keep, where the last sync left each, and the action that opens a service for setup.
   - Safety rule checkboxes.
-- Start sync (with confirmation), live progress + step log, Cancel.
+- Start sync (with confirmation), live progress + step log, Cancel. The job panel shows a running sync, and the one that just ended until the page is reloaded; earlier syncs are in the history.
 - Sync history with per-job log **View**.
 
 While the activation guard is up, the frontend returns 503; this admin screen and its AJAX ticks stay available.
@@ -113,7 +113,7 @@ While the activation guard is up, the frontend returns 503; this admin screen an
 
 ## CLI (`wp sandbox-sync`)
 
-Run on the appropriate site (`--path=`). Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default), with any plugin selection, uploads scope, excluded tables and replicated constants.
+Run on the appropriate site (`--path=`). Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default), with any plugin selection, uploads scope, excluded tables, replicated constants, and the connections it erases.
 
 | Command | Role | Purpose |
 |---------|------|---------|
@@ -121,7 +121,7 @@ Run on the appropriate site (`--path=`). Destructive `run` asks for confirmation
 | `connect <url> <key>` | Sandbox | Pair with live |
 | `mark-sandbox` / `mark-sandbox --off` | Sandbox | Direction flag |
 | `run` | Sandbox | Run a sync (foreground slices) |
-| `status` | Either | Connection, flag, job, paired sandboxes |
+| `status` | Either | Connection, flag, job, paired sandboxes, where the last sync left each sandbox connection |
 | `cancel` | Sandbox | Cooperative cancel |
 | `cleanup` | Sandbox | Clear a finished/failed job and work dirs |
 | `history` | Sandbox | Recent reports |
