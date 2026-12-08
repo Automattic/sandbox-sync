@@ -15,6 +15,7 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Checks, protocol bumps, release gate |
 | [BACKLOG.md](BACKLOG.md) | Production-readiness work after 0.1.0 |
+| [Bootstrapping a new sandbox](#bootstrapping-a-new-sandbox) | Creating the first sandbox: blank site or clone, first sync, checks |
 
 ---
 
@@ -271,7 +272,52 @@ Confirm in wp-admin (**Tools → Sandbox Sync**) or:
 wp eval 'echo SANDBOX_SYNC_VERSION;'
 ```
 
-Then pair and sync as usual (UI or CLI above). Local dev can keep using `scripts/install.sh` (symlinks) instead of the tarball.
+Then pair and sync as usual (UI or CLI above). For a sandbox that does not exist yet, see [Bootstrapping a new sandbox](#bootstrapping-a-new-sandbox). Local dev can keep using `scripts/install.sh` (symlinks) instead of the tarball.
+
+---
+
+## Bootstrapping a new sandbox
+
+The plugin runs on the sandbox and also fills it, so the sandbox has to exist as a WordPress site before its first sync. There are two ways to get one. Both end with the same checks.
+
+### Blank site (recommended)
+
+1. Create an empty Newspack site at the sandbox's URL. Give it disk space for all of live's uploads: the first sync copies them.
+2. Install the mu-plugin on both sites, as in [Deploy](#deploy). Live may have it already.
+3. On live, click **Generate pairing key** (`wp sandbox-sync generate-key`).
+4. On the sandbox, enter live's URL and the key, and click **Connect** (`wp sandbox-sync connect <url> <key>`). Then tick **This site is a sandbox** (`wp sandbox-sync mark-sandbox`), which shows once the sandbox is connected.
+5. To keep Newspack Manager on the sandbox, give it a [hub address](#newspack-manager-hub) now.
+6. Start a sync with everything selected, as the form opens. Leave **Skip unchanged tables and files** ticked (no `--full`): a first sync replaces every table anyway, and without it no record of the uploads copy is kept, so the next sync would copy them all again. The first uploads copy streams year by year and can run for hours on a large site, so leave **Run in background** ticked, or run `wp sandbox-sync run --user=<login>` in a terminal session that stays open. Background mode needs a working WP-Cron ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
+
+### Clone first, then adopt
+
+1. Create the sandbox the existing way: a platform clone of live or a restored backup. The mu-plugin comes with it when live has it; otherwise install it on both sites.
+2. Pair it and tick **This site is a sandbox**, as in steps 3 and 4 above. A clone of a live site that already has sandboxes lists them under **This site as a source (live)** and refuses to be synced into. Revoke them there, on the sandbox (`wp sandbox-sync revoke` on the sandbox): this changes only the clone's copy, and live keeps its sandboxes.
+3. To keep Newspack Manager on the sandbox, give it a [hub address](#newspack-manager-hub) now.
+4. Start a sync with **Adopt existing uploads in never-synced folders** ticked (`--adopt-uploads`) and **Skip unchanged tables and files** left ticked. The files already on disk are the baseline: each period is compared with live by file size and modification time, and only missing or changed files are fetched. A copy that did not keep modification times fetches those files again.
+
+The first sync erases the sandbox's connections (Jetpack, Apple News, newsletter ESP, Stripe, Newspack Manager), because a clone holds live's (see [Sandbox connections](#sandbox-connections)), and removes the plugins and themes live does not have. Before it starts, the confirmation in wp-admin and the `wp sandbox-sync run` prompt name those plugins and themes, and each row under **Sandbox connections** says that the next sync erases it.
+
+### After the first sync
+
+On the sandbox, check:
+
+- **This site is a sandbox** is still ticked, and the admin bar shows SANDBOX ENVIRONMENT.
+- The step log, or **View** in the sync history, has "Applied … safety rule(s)" and a `Safety:` line for each rule.
+- **Settings → Reading** has **Discourage search engines from indexing this site** ticked.
+- Under **Sandbox connections**, each connection reads "After the last sync: erased: …" or "nothing to keep, this sandbox has no credentials for it". On the command line, `wp sandbox-sync status` has a `Connections:` line naming the erased ones, and none when there was nothing to erase.
+
+To set a connection up with test accounts, click **Allow … until the next sync** next to it (`wp sandbox-sync allow-connection <connection>`), connect it on its own settings page, and later syncs keep it.
+
+### Newspack Manager hub
+
+For Newspack Manager to stay active across syncs, and with it integrations that run through Manager such as beehiiv, the sandbox needs a hub address of its own. Define `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` in the sandbox's `wp-config.php`, set to the hub's address (the team's internal docs give it), and leave **Newspack Manager** ticked under **Sandbox connections**. Without the constant, the sandbox points at the same hub as live, the Newspack Manager row says so, and each sync deactivates Manager. Add the line before the first sync, so that Manager stays active from the start.
+
+### Release channel
+
+A sandbox used to try prerelease Newspack code switches channels through Newspack Manager, so Manager has to be active (see above). After the first sync, pick **Alpha**, **Canary** or **Branch** in **Tools → Newspack Release Channels** on the sandbox, or run `wp newspack-manager install-packages alpha` (or `canary`, or a branch name). The choice persists across syncs: Manager's packages are symlinks, which a sync never touches, and since 0.2.0 a branch build is kept too (see [Files](#files)). The plugin picker names the channel the sandbox is on.
+
+The Release Channels page opens only for Newspack's dedicated admin user. The database swap keeps the password and session of the user who starts the sync and replaces the other users with live's, so start syncs as that user in wp-admin, or pass `--user=<login>` to `wp sandbox-sync run`.
 
 ---
 
