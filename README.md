@@ -107,7 +107,7 @@ The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OV
 - Start sync (with confirmation), live progress + step log, Cancel. The job panel shows a running sync, and the one that just ended until the page is reloaded; earlier syncs are in the history.
 - Sync history with per-job log **View**.
 
-While the activation guard is up, the frontend returns 503; this admin screen and its AJAX ticks stay available. A sync that fails after the database swap without putting the earlier tables back leaves the guard up and email and outbound requests blocked, and says so; the next sync takes the guard over until it completes (see [docs/RECOVERY.md](docs/RECOVERY.md)).
+While the activation guard is up, the frontend returns 503; this admin screen and its AJAX ticks stay available. A sync that fails after the database swap without putting the earlier tables back leaves the sandbox closed: the guard stays up for an hour, email and outbound requests stay blocked, and this screen says so until a sync with the database completes or `wp sandbox-sync restore-earlier-tables` puts the earlier tables back (see [docs/RECOVERY.md](docs/RECOVERY.md)).
 
 ---
 
@@ -124,6 +124,7 @@ Run on the appropriate site (`--path=`). Destructive `run` asks for confirmation
 | `status` | Either | Connection, flag, job, paired sandboxes, where the last sync left each sandbox connection |
 | `cancel` | Sandbox | Cooperative cancel |
 | `cleanup` | Sandbox | Clear a finished/failed job and work dirs |
+| `restore-earlier-tables` | Sandbox | Put back the tables a failed sync kept, and open the sandbox on them |
 | `history` | Sandbox | Recent reports |
 | `log <job_id>` | Sandbox | Dump durable job log file |
 | `disconnect` | Sandbox | Drop source connection |
