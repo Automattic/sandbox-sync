@@ -80,3 +80,6 @@
 #sbs-job-statusline strong { display: block; font-size: 13px; }
 .sbs-status-line { display: block; color: #3c434a; }
 .sbs-status-note { display: block; color: #787c82; font-size: 12px; margin-top: 2px; }
+
+/* What the remembered options leave unprotected, above the form. */
+#sbs-remembered-warning { color: #b32d2e; }

@@ -11,6 +11,10 @@ const syncOptions = config.syncOptions || null;
 // The pickers open with the last sync's selection until the options are
 // reset: from then on they open with the defaults.
 let useRemembered = !! ( syncOptions && syncOptions.remembered );
+// Live's plugin, uploads and constants lists: 'pending' until live answers,
+// then 'loaded' or 'failed'. The remembered selection in them is applied only
+// once they are shown.
+let sourceMeta = 'pending';
 
 function post( data ) {
 	const body = new URLSearchParams( Object.assign( { action: 'sandbox_sync', _ajax_nonce: nonce }, data ) );
@@ -322,14 +326,22 @@ function loadSourceMeta() {
 	if ( ! pluginsList ) { return; }
 	post( { op: 'fetch_source_meta' } ).then( ( res ) => {
 		if ( ! res.success ) {
+			sourceMeta = 'failed';
 			pluginsList.textContent = 'Could not load from live: ' + res.data.message;
 			document.getElementById( 'sbs-constants-list' ).textContent = 'Could not load from live: ' + res.data.message;
 			document.getElementById( 'sbs-uploads-list' ).textContent = 'Could not load from live: ' + res.data.message;
 			return;
 		}
 
+		sourceMeta = 'loaded';
 		// The last sync's selection, applied to live's current lists.
 		const picked = useRemembered && res.data.picked ? res.data.picked : null;
+		// A list that now ticks all of live's entries is no longer named as
+		// "not the defaults".
+		if ( useRemembered && res.data.remembered && res.data.remembered.line ) {
+			document.getElementById( 'sbs-remembered-text' ).textContent = res.data.remembered.line;
+			document.getElementById( 'sbs-reset-options' ).style.display = res.data.remembered.differences.length ? '' : 'none';
+		}
 		renderUploads( res.data.uploads, picked ? picked.uploads : null );
 		firstSyncRemovals = res.data.first_sync_removals || firstSyncRemovals;
 
@@ -344,6 +356,7 @@ function loadSourceMeta() {
 
 		updateHints();
 	} ).catch( ( err ) => {
+		sourceMeta = 'failed';
 		pluginsList.textContent = 'Could not load from live: ' + err.message;
 	} );
 }
@@ -478,7 +491,27 @@ onClick( 'sbs-reset-options', ( event ) => {
 	updateHints();
 	document.getElementById( 'sbs-remembered-text' ).textContent = 'The form shows the default options. The next sync started is remembered instead.';
 	document.getElementById( 'sbs-reset-options' ).style.display = 'none';
+	hideRememberedWarning();
 } );
+
+function hideRememberedWarning() {
+	const warning = document.getElementById( 'sbs-remembered-warning' );
+	if ( warning ) { warning.style.display = 'none'; }
+}
+
+// Lists the remembered selection needs that live has not shown yet. Without
+// them the start request would read "all plugins, all uploads, no
+// constants", run another sync than the line above the form promises, and
+// replace the remembered selection with it.
+function rememberedListsMissing() {
+	if ( ! useRemembered || ! syncOptions || 'loaded' === sourceMeta ) { return []; }
+	const state = syncOptions.state;
+	return [
+		null !== state.plugins ? 'plugins' : '',
+		null !== state.uploads_scope ? 'uploads' : '',
+		state.config_constants.length ? 'wp-config.php constants' : '',
+	].filter( Boolean );
+}
 
 // Once a sync starts, the form holds the options it remembers.
 function rememberedStarted() {
@@ -487,6 +520,8 @@ function rememberedStarted() {
 	line.style.display = '';
 	document.getElementById( 'sbs-remembered-text' ).textContent = 'The form shows the options of the sync started just now.';
 	document.getElementById( 'sbs-reset-options' ).style.display = '';
+	// It described the remembered options; the section hints describe these.
+	hideRememberedWarning();
 }
 
 // -- Job panel -------------------------------------------------------
@@ -788,6 +823,17 @@ function diskRefusalNotice( message ) {
 
 // anyway: the person chose to start without the comparison.
 function startSync( anyway ) {
+	// Said in the notice bar, never in the confirmation.
+	const missing = rememberedListsMissing();
+	if ( missing.length ) {
+		const lists = missing.length > 1 ? missing.slice( 0, -1 ).join( ', ' ) + ' and ' + missing[ missing.length - 1 ] : missing[ 0 ];
+		return notice(
+			'failed' === sourceMeta
+				? 'The ' + lists + ' lists could not be loaded from live, so the last sync\'s selection in them cannot be applied. Reload the page to try again, or use Reset to defaults to sync with the defaults.'
+				: 'The ' + lists + ' lists are still loading from live. Start the sync once they are shown, so that it uses the last sync\'s selection.',
+			false
+		);
+	}
 	const options = collectOptions();
 	const dirs = options.dirs;
 	const safety = options.safety;

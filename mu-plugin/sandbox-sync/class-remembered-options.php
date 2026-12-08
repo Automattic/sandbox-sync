@@ -59,6 +59,9 @@ class Remembered_Options {
 		$record['connections_offered'] = Connections::keys();
 		$record['via']                 = 'cli' === $via ? 'cli' : 'page';
 		$record['saved_at']            = time();
+		// A copy of this database on another host is another sandbox, whose
+		// form should not open with this one's choices (as Connections::record()).
+		$record['host'] = Connections::site_host();
 		if ( 'cli' !== $via ) {
 			$record['background'] = (bool) $background;
 		} else {
@@ -71,11 +74,16 @@ class Remembered_Options {
 	}
 
 	/**
-	 * @return array|null The stored record, or null when there is none.
+	 * @return array|null The stored record, or null when there is none or it
+	 *                    was written on another host.
 	 */
 	public static function stored() {
 		$record = get_option( self::OPT );
-		return is_array( $record ) ? $record : null;
+		$host   = Connections::site_host();
+		if ( ! is_array( $record ) || ! isset( $record['host'] ) || '' === $host || $host !== $record['host'] ) {
+			return null;
+		}
+		return $record;
 	}
 
 	/** @return array The form's options when nothing is remembered. */
@@ -146,13 +154,18 @@ class Remembered_Options {
 	/**
 	 * The form sections in which $state is not the default.
 	 *
-	 * @param array $state As form_state() returns it.
+	 * @param array    $state  As form_state() returns it.
+	 * @param string[] $covers Keys whose list ticks everything live has now
+	 *                         (picked()): the pickers then show all, as by default.
 	 * @return string[] Section labels, in form order.
 	 */
-	public static function differences( $state ) {
+	public static function differences( $state, $covers = array() ) {
 		$defaults = self::defaults();
 		$labels   = array();
 		foreach ( self::LABELS as $key => $label ) {
+			if ( in_array( $key, $covers, true ) ) {
+				continue;
+			}
 			$value   = $state[ $key ] ?? null;
 			$default = $defaults[ $key ];
 			if ( is_array( $value ) && is_array( $default ) ) {
@@ -176,7 +189,8 @@ class Remembered_Options {
 	 * @param string[] $plugins   Plugin top-level names live offers.
 	 * @param mixed    $uploads   Live's uploads layout: years (year, months) and other.
 	 * @param string[] $constants Constant names live offers.
-	 * @return array{plugins:string[],uploads:string[],constants:string[]}
+	 * @return array{plugins:string[],uploads:string[],constants:string[],covers:string[]} covers: keys
+	 *               (plugins, uploads_scope) whose list ticks everything live has now.
 	 */
 	public static function picked( $state, $plugins, $uploads, $constants ) {
 		$plugins = array_values( array_unique( array_map( 'strval', (array) $plugins ) ) );
@@ -202,11 +216,55 @@ class Remembered_Options {
 			$periods[] = 'other';
 		}
 
-		return array(
+		$picked = array(
 			'plugins'   => null === ( $state['plugins'] ?? null ) ? $plugins : array_values( array_intersect( $plugins, $state['plugins'] ) ),
 			'uploads'   => $periods,
 			'constants' => array_values( array_intersect( array_map( 'strval', (array) $constants ), (array) ( $state['config_constants'] ?? array() ) ) ),
+			'covers'    => array(),
 		);
+		// A list that ticks everything live has now looks like the default.
+		if ( is_array( $state['plugins'] ?? null ) && count( $picked['plugins'] ) === count( $plugins ) ) {
+			$picked['covers'][] = 'plugins';
+		}
+		if ( is_array( $scope ) && count( $periods ) === count( self::picked( array( 'uploads_scope' => null ), array(), $uploads, array() )['uploads'] ) ) {
+			$picked['covers'][] = 'uploads_scope';
+		}
+		return $picked;
+	}
+
+	/**
+	 * What the remembered options leave unprotected, said as a warning above
+	 * the form: safety rules on by default that are off, and connections set
+	 * to erase. The sentences are the command line's (Start_Confirmation),
+	 * with labels instead of keys.
+	 *
+	 * @param array $state As form_state() returns it.
+	 * @return string[]
+	 */
+	public static function warnings( $state ) {
+		$strings  = Start_Confirmation::strings();
+		$warnings = array();
+		$rules    = Safety::rules();
+		$safety   = (array) ( $state['safety'] ?? array() );
+		if ( empty( array_intersect( $safety, array_keys( $rules ) ) ) ) {
+			$warnings[] = ucfirst( $strings['safety_none'] );
+		} else {
+			$off = array_diff( Safety::default_keys(), $safety );
+			if ( ! empty( $off ) ) {
+				$labels     = array_map(
+					static function ( $key ) use ( $rules ) {
+						return $rules[ $key ]['label'];
+					},
+					$off
+				);
+				$warnings[] = ucfirst( sprintf( $strings['safety_off'], implode( ', ', $labels ) ) ) . '.';
+			}
+		}
+		$erased = array_diff( Connections::keys(), (array) ( $state['connections'] ?? array() ) );
+		if ( ! empty( $erased ) ) {
+			$warnings[] = ucfirst( sprintf( $strings['connections_erased'], implode( ', ', array_map( array( Connections::class, 'label' ), $erased ) ) ) ) . '.';
+		}
+		return $warnings;
 	}
 
 	/**
@@ -246,6 +304,7 @@ class Remembered_Options {
 			'saved_at'    => null !== $record ? (int) ( $record['saved_at'] ?? 0 ) : 0,
 			'via'         => null !== $record && 'cli' === ( $record['via'] ?? '' ) ? 'cli' : 'page',
 			'differences' => self::differences( $state ),
+			'warnings'    => null !== $record ? self::warnings( $state ) : array(),
 		);
 	}
 }

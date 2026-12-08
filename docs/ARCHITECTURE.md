@@ -138,6 +138,9 @@ The secrets rule works from three sources. Options matching its name patterns (`
 - **All or some.** A plugin or uploads selection is stored as the start request has it: `null` for all, a list otherwise. All ticks what live has when the page loads, new entries included; a list ticks the entries it names that live still has. An uploads year in the list ticks every month of that year.
 - **Later releases.** The record lists the safety rules and connections the form offered. One it does not list opens with its default, so a new safety rule is not left off because an older sync could not tick it.
 - **Not stored.** The uploads rescan and adopt boxes each repair one sync and are left unticked.
+- **Lists from live.** The pickers apply a remembered list only once live's lists are on the page. Until then, or when they fail to load, the start request would read "all plugins, all uploads, no constants", so the page refuses to start while a remembered selection depends on a list it does not show; Reset to defaults lifts that. Once live answers, a list that ticks everything live has is no longer named as "not the defaults".
+- **Warning.** Safety rules on by default that are off, and connections set to erase, are named above the form in the command line's wording, with labels; their sections open. The start confirmation is unchanged.
+- **Host.** The record holds the host it was written on, as the connections record does. A copy of the database on another host is another sandbox, so its form opens with the defaults.
 
 ### Posts/postmeta row delta (protocol 14+)
 
@@ -219,7 +222,7 @@ Traversal and import work checkpoints its lease, cancellation state, and progres
 | Options `sandbox_sync_history`, `sandbox_sync_last_report`, `sandbox_sync_table_state` | History, last report, incremental table checksums |
 | Option `sandbox_sync_uploads_cursor` | Per-source, per-partition uploads generations applied by this sandbox |
 | Options `sandbox_sync_synced_plugins`, `sandbox_sync_synced_themes` | Top-level entries the last sync wrote to `plugins/` and `themes/`; any other entry found there is sandbox-only and kept |
-| Option `sandbox_sync_last_options` | Options of the last sync started on this sandbox, from the page or the CLI; the sync form opens with them |
+| Option `sandbox_sync_last_options` | Options of the last sync started on this sandbox, from the page or the CLI, and the host it was written on; the sync form opens with them |
 | Option `sandbox_sync_connections` | Last outcome per sandbox connection and the host it was written on; a connection without an entry is erased by the next sync |
 | `wp-content/.sandbox-sync-work/<job>/` | Manifests, batches, uploads quarantine |
 | `wp-content/.sandbox-sync-stage-<job>-{plugins,mu-plugins,themes}` | Code stages |

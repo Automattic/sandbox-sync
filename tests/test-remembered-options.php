@@ -64,6 +64,7 @@ ss_assert( is_array( $remembered_job ), 'the job starts' );
 $remembered = Remembered_Options::stored();
 ss_assert( is_array( $remembered ), 'a started sync stores its options' );
 ss_assert_same( 'page', $remembered['via'] ?? null, 'the record says the sync was started from the page' );
+ss_assert_same( Connections::site_host(), $remembered['host'] ?? null, 'and the host it was written on' );
 ss_assert( isset( $remembered['saved_at'] ) && abs( time() - (int) $remembered['saved_at'] ) < 5, 'and when' );
 ss_assert_same( array( 'plugins', 'uploads' ), $remembered['dirs'] ?? null, 'directories are stored as the start request cleaned them' );
 ss_assert_same( false, $remembered['incremental'] ?? null, 'a full sync is remembered as one' );
@@ -157,6 +158,16 @@ $remembered_picked                   = Remembered_Options::picked( $remembered_l
 ss_assert_same( array( 'akismet' ), $remembered_picked['plugins'], 'after a sync of some plugins, a plugin live added since stays unticked, and one live removed is dropped' );
 ss_assert_same( array( '2026/11', '2025/01', '2025/02' ), $remembered_picked['uploads'], 'a remembered year ticks all its months, new ones included; a remembered month ticks that month; a new month in a listed month\'s year stays unticked' );
 ss_assert_same( array( 'NEWSPACK_FOO' ), $remembered_picked['constants'], 'a remembered constant is ticked; one live no longer offers is dropped' );
+ss_assert_same( array(), $remembered_picked['covers'], 'lists that leave out some of what live has cover nothing' );
+
+$remembered_full                  = $remembered_all;
+$remembered_full['plugins']       = array( 'akismet', 'new-on-live', 'removed-from-live' );
+$remembered_full['uploads_scope'] = array( '2026', '2025', '2024', 'other' );
+$remembered_picked                = Remembered_Options::picked( $remembered_full, array( 'akismet', 'new-on-live' ), $remembered_uploads, array() );
+ss_assert_same( array( 'plugins', 'uploads_scope' ), $remembered_picked['covers'], 'a list that ticks everything live has now covers it' );
+ss_assert_same( array(), Remembered_Options::differences( $remembered_full, $remembered_picked['covers'] ), 'and the line does not name it as not the defaults' );
+ss_assert_same( array( 'plugins', 'uploads' ), Remembered_Options::differences( $remembered_full ), 'while it still differs before live has answered' );
+ss_assert_same( array(), Remembered_Options::picked( $remembered_all, array( 'akismet' ), $remembered_uploads, array() )['covers'], 'a selection of all needs no covering: it is the default' );
 
 $remembered_list['plugins'] = array();
 ss_assert_same( array(), Remembered_Options::picked( $remembered_list, array( 'akismet' ), $remembered_uploads, array() )['plugins'], 'a sync of no plugins is remembered as none' );
@@ -166,6 +177,7 @@ ss_test_section( 'Remembered options: safety rules and connections added later' 
 update_option(
 	Remembered_Options::OPT,
 	array(
+		'host'                => Connections::site_host(),
 		'safety'              => array( 'scrub_secrets', 'retired_rule' ),
 		'safety_offered'      => array( 'scrub_secrets', 'deactivate_plugins', 'retired_rule' ),
 		'connections'         => array( 'jetpack' ),
@@ -188,6 +200,7 @@ ss_assert_same( array( 'plugins', 'mu-plugins', 'themes', 'uploads' ), $remember
 update_option(
 	Remembered_Options::OPT,
 	array(
+		'host'        => Connections::site_host(),
 		'safety'      => array( 'scrub_secrets' ),
 		'connections' => array(),
 	)
@@ -205,6 +218,7 @@ ss_assert_same( Remembered_Options::defaults(), Remembered_Options::form_state()
 update_option(
 	Remembered_Options::OPT,
 	array(
+		'host'               => Connections::site_host(),
 		'db'                 => 'yes',
 		'dirs'               => 'plugins',
 		'plugins'            => array( '../../etc', array( 'nested' ), 'akismet' ),
@@ -224,6 +238,44 @@ ss_assert_same( array(), $remembered_state['config_constants'], 'invalid constan
 ss_assert_same( array(), $remembered_state['excluded_tables'], 'invalid table names are dropped' );
 ss_assert_same( array( 'logs' ), $remembered_state['schema_only_tables'], 'schema-only names are cleaned as a start request cleans them' );
 ss_assert_same( true, $remembered_state['background'], 'a background value that is not a boolean gets the default' );
+
+ss_test_section( 'Remembered options: a record from another host' );
+
+Auth::save_connection( 'https://live.example', 'test-token' );
+Auth::set_sandbox_flag( true );
+delete_option( Remembered_Options::OPT );
+$remembered_options = $runner_defaults;
+$remembered_options['safety'] = array( 'scrub_secrets' );
+ss_assert( is_array( ss_remembered_start( $remembered_options, false, 'page' ) ), 'a sync starts on this host' );
+ss_assert_same( array( 'scrub_secrets' ), Remembered_Options::form_state()['safety'], 'its options are remembered here' );
+$remembered_home                 = $GLOBALS['ss_test_home_url'];
+$GLOBALS['ss_test_home_url'] = 'https://copy.example';
+ss_assert_same( null, Remembered_Options::stored(), 'a copy of the database on another host remembers nothing' );
+ss_assert_same( Remembered_Options::defaults(), Remembered_Options::form_state(), 'its form opens with the defaults' );
+ss_assert_same( false, Remembered_Options::page_config()['remembered'], 'and has no line above it' );
+$GLOBALS['ss_test_home_url'] = $remembered_home;
+$remembered_record           = get_option( Remembered_Options::OPT );
+unset( $remembered_record['host'] );
+update_option( Remembered_Options::OPT, $remembered_record );
+ss_assert_same( null, Remembered_Options::stored(), 'a record that names no host is not trusted either' );
+Auth::disconnect();
+
+ss_test_section( 'Remembered options: the warning above the form' );
+
+$remembered_warn = Remembered_Options::defaults();
+ss_assert_same( array(), Remembered_Options::warnings( $remembered_warn ), 'the defaults warn of nothing' );
+$remembered_warn['safety']      = array_values( array_diff( Safety::default_keys(), array( 'block_email', 'discourage_search' ) ) );
+$remembered_warn['connections'] = array_values( array_diff( Connections::keys(), array( 'stripe' ) ) );
+ss_assert_same(
+	array( 'Safety rules off: Block outgoing email, Discourage search engines.', 'Connections erased: Stripe.' ),
+	Remembered_Options::warnings( $remembered_warn ),
+	'the safety rules that are off and the connections set to erase are named'
+);
+$remembered_warn['safety'][] = 'disable_cron';
+ss_assert_same( 'Safety rules off: Block outgoing email, Discourage search engines.', Remembered_Options::warnings( $remembered_warn )[0], 'a rule that is off by default is not named when it is ticked or not' );
+$remembered_warn['safety']      = array();
+$remembered_warn['connections'] = Connections::keys();
+ss_assert_same( array( 'No safety rules: production credentials will stay live!' ), Remembered_Options::warnings( $remembered_warn ), 'no rule at all gets the start confirmation\'s own warning' );
 
 ss_test_section( 'Remembered options: the line above the form' );
 

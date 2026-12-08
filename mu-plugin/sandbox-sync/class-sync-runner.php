@@ -519,11 +519,13 @@ class Sync_Runner {
 	}
 
 	/**
-	 * The options of a start request as a job keeps them: known values only,
-	 * defaults for what is missing. Also reads back the remembered options
-	 * of the last sync (Remembered_Options), so both are cleaned alike.
+	 * The options of a start request as a job keeps them: known values only.
+	 * A missing list gets its default, but `db` and `incremental` are off
+	 * unless given, although both are on by default. Also reads back the
+	 * remembered options of the last sync (Remembered_Options), which merges
+	 * default_options() in first, so both are cleaned alike.
 	 *
-	 * @param array $options Partial options, merged over defaults.
+	 * @param array $options Partial options.
 	 * @return array
 	 */
 	public static function clean_options( $options ) {

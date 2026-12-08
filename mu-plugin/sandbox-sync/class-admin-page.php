@@ -144,19 +144,29 @@ class Admin_Page {
 				// channel, so the picker shows what a sync would change or keep.
 				$compared           = Plugin_Compare::compare( (array) ( $plugins['plugins'] ?? array() ), Plugin_Compare::read_local() );
 				$plugins['plugins'] = $compared['rows'];
+				// The last sync's selection applied to live's current lists. Only
+				// the rows the picker lets one tick count: a symlink never travels.
+				$selectable = array();
+				foreach ( (array) $plugins['plugins'] as $row ) {
+					if ( empty( $row['symlink'] ) && empty( $row['sandbox_symlink'] ) && isset( $row['top'] ) ) {
+						$selectable[] = $row['top'];
+					}
+				}
+				$sync_options = Remembered_Options::page_config();
+				$picked       = Remembered_Options::picked( $sync_options['state'], $selectable, $uploads, wp_list_pluck( (array) $constants['constants'], 'name' ) );
+				// A list that now ticks all of live's entries no longer reads as
+				// "not the defaults" in the line above the form.
+				$sync_options['differences'] = Remembered_Options::differences( $sync_options['state'], $picked['covers'] );
 				wp_send_json_success(
 					array(
 						'plugins'   => $plugins['plugins'],
 						'channel'   => $compared['channel'],
 						'constants' => $constants['constants'],
 						'uploads'   => $uploads,
-						// What the pickers tick: the last sync's selection
-						// applied to live's current lists.
-						'picked'    => Remembered_Options::picked(
-							Remembered_Options::form_state(),
-							wp_list_pluck( (array) $plugins['plugins'], 'top' ),
-							$uploads,
-							wp_list_pluck( (array) $constants['constants'], 'name' )
+						'picked'    => $picked,
+						'remembered' => array(
+							'line'        => Remembered_Options::summary( $sync_options ),
+							'differences' => $sync_options['differences'],
 						),
 						// Sandbox-only plugins and themes a sync started now would keep,
 						// and those it would still remove while no sync is recorded.
@@ -454,6 +464,9 @@ class Admin_Page {
 							</span>
 							<a href="#" id="sbs-reset-options"<?php echo $sync_options['differences'] ? '' : ' style="display:none;"'; ?>>Reset to defaults</a>
 						</p>
+						<?php if ( $sync_options['warnings'] ) : ?>
+							<p class="description" id="sbs-remembered-warning"><?php echo esc_html( implode( ' ', $sync_options['warnings'] ) ); ?></p>
+						<?php endif; ?>
 						<p>
 							<label><input type="checkbox" class="sbs-opt" id="sbs-opt-db" <?php checked( $form['db'] ); ?>> Database</label>
 							<?php foreach ( Source_Endpoints::SYNCABLE_DIRS as $dir ) : ?>
@@ -526,7 +539,8 @@ class Admin_Page {
 								</div>
 							</details>
 
-							<details class="sbs-acc">
+							<?php // Open when the last sync erased a connection, so the unticked box is seen. ?>
+							<details class="sbs-acc"<?php echo array_diff( Connections::keys(), $form['connections'] ) ? ' open' : ''; ?>>
 								<summary>Sandbox connections <span class="sbs-acc-hint" id="sbs-connections-hint"></span></summary>
 								<div class="sbs-acc-body">
 									<p class="description">A sync never leaves live's connections on this sandbox. Tick a connection to keep the one this sandbox has set up for itself; untick it to erase it. Whatever is ticked, the first sync that meets a connection erases it, and so does a sync that finds it is the same account as live's. To set a connection up afterwards, allow its service here, connect it, and later syncs keep it.</p>
