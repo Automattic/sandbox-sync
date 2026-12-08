@@ -335,7 +335,7 @@ class Admin_Page {
 						);
 						?>
 					</p>
-					<p><?php echo esc_html( 'To fix it, start a sync with Database ticked (and the options, users and usermeta tables not excluded): it replaces the database, runs the safety rules, and drops the tables the failed sync kept. Or put the earlier tables back from the command line with wp sandbox-sync restore-earlier-tables.' ); ?></p>
+					<p><?php echo esc_html( 'To fix it, start a sync with Database ticked, without excluding the options, users or usermeta tables or any table the failed sync replaced: it replaces the database, erases every connection as on a first sync, runs the safety rules, and drops the tables the failed sync kept. Or put the earlier tables back from the command line with wp sandbox-sync restore-earlier-tables.' ); ?></p>
 				</div>
 			<?php endif; ?>
 

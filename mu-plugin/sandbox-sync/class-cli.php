@@ -222,7 +222,7 @@ class CLI {
 			\WP_CLI::error( $closed_refusal->get_error_message() );
 		}
 		if ( null !== Sync_Runner::left_swapped() && empty( $assoc_args['dry-run'] ) ) {
-			\WP_CLI::warning( 'A failed sync left this sandbox closed. This sync imports every table in full, keeps the sandbox closed to visitors until it completes, and drops the tables the failed sync kept.' );
+			\WP_CLI::warning( 'A failed sync left this sandbox closed. This sync imports every table in full, erases every connection as on a first sync, keeps the sandbox closed to visitors until it completes, and drops the tables the failed sync kept.' );
 		}
 		$first_sync_dirs = is_wp_error( $refusal ) ? array() : Sync_Runner::first_sync_dirs( $options );
 		if ( ! empty( $first_sync_dirs ) ) {

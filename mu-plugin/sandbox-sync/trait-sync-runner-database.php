@@ -1433,9 +1433,12 @@ trait Sync_Runner_Database {
 			if ( is_wp_error( $live ) ) {
 				return $live;
 			}
+			// Over a sandbox a failed sync left closed, the options in place
+			// are live's copy from that sync, not the sandbox's own: every
+			// connection is met as on a first sync, and none is kept.
 			$job['connections'] = Connections::decide_all(
 				Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null ),
-				Connections::record(),
+				empty( $job['inherited_closed'] ) ? Connections::record() : array(),
 				$sandbox,
 				$live
 			);
@@ -2000,6 +2003,22 @@ trait Sync_Runner_Database {
 		$present = array();
 		foreach ( array_unique( (array) $job['working_tables'] ) as $table ) {
 			if ( is_string( $table ) && 0 === strpos( $table, self::BACKUP_PREFIX ) && self::table_exists( $table ) ) {
+				$present[] = $table;
+			}
+		}
+		return $present;
+	}
+
+	/**
+	 * The job's registered working tables that exist.
+	 *
+	 * @param array $job Job.
+	 * @return string[]
+	 */
+	private static function existing_working_tables( $job ) {
+		$present = array();
+		foreach ( array_unique( (array) ( isset( $job['working_tables'] ) ? $job['working_tables'] : array() ) ) as $table ) {
+			if ( is_string( $table ) && self::table_exists( $table ) ) {
 				$present[] = $table;
 			}
 		}

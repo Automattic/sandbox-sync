@@ -11,6 +11,7 @@
  */
 
 use SandboxSync\Auth;
+use SandboxSync\Connections;
 use SandboxSync\Job;
 use SandboxSync\Safety;
 use SandboxSync\Sync_Runner;
@@ -86,6 +87,12 @@ final class SS_Test_Swap_Wpdb {
 
 	/** @var bool Run the next RENAME TABLE, then report it as failed (connection lost after the server applied it). */
 	public $rename_applied_but_reports_failure = false;
+
+	/** @var int|null RENAME TABLE statements let through before the database refuses the rest (a lock timeout). */
+	public $refuse_renames_after = null;
+
+	/** @var int RENAME TABLE statements received. */
+	public $renames = 0;
 
 	/** @var bool The process is gone: nothing it sends reaches the database. */
 	public $dead = false;
@@ -252,6 +259,11 @@ final class SS_Test_Swap_Wpdb {
 		}
 		$this->before( $sql );
 		if ( 0 === strpos( $sql, 'RENAME TABLE ' ) ) {
+			++$this->renames;
+			if ( null !== $this->refuse_renames_after && $this->renames > $this->refuse_renames_after ) {
+				$this->last_error = 'Lock wait timeout exceeded; try restarting transaction';
+				return false;
+			}
 			preg_match_all( '/`([^`]+)` TO `([^`]+)`/', $sql, $pairs, PREG_SET_ORDER );
 			$this->pdo->exec( 'BEGIN' );
 			foreach ( $pairs as $pair ) {
@@ -883,6 +895,156 @@ $swap_history = get_option( Sync_Runner::OPT_HISTORY );
 ss_assert_same( $swap_job['id'], is_array( $swap_history ) ? end( $swap_history )['job_id'] : null, 'the abandoned job is in the history' );
 $swap_new = Sync_Runner::start_job( array( 'db' => true ), false, 0 );
 ss_assert( is_array( $swap_new ) && $swap_job['id'] === $swap_new['inherited_closed'], 'the next start creates a sync that takes the closed sandbox over' );
+
+ss_test_section( 'Swap recovery: the restore waits for any other sync to be settled' );
+list( $swap_db, $swap_job ) = ss_swap_unrecorded();
+Sync_Runner::process_slice( 5 );
+ss_swap_connect();
+$swap_other = Sync_Runner::start_job( array( 'db' => true ), false, 0 );
+ss_assert( is_array( $swap_other ), 'a sync with the database starts over the closed sandbox' );
+// It imports live's tables and stalls before its swap.
+ss_swap_seed_shadows( $swap_db, $swap_other['id'] );
+$swap_other['working_tables'] = array(
+	Sync_Runner::working_table_name( 'shadow', $swap_other['id'], 'wp_options' ),
+	Sync_Runner::working_table_name( 'shadow', $swap_other['id'], 'wp_posts' ),
+);
+Job::save( $swap_other );
+$GLOBALS['ss_test_clock_offset'] += Sync_Runner::STALE_JOB_SECONDS + 60;
+ss_swap_new_request();
+$swap_refused = Sync_Runner::restore_earlier_tables();
+ss_assert( is_wp_error( $swap_refused ) && 'job_not_settled' === $swap_refused->get_error_code(), 'the restore refuses while that sync has not finished, however long it has been quiet' );
+ss_assert( is_wp_error( $swap_refused ) && false !== strpos( $swap_refused->get_error_message(), 'wp sandbox-sync cleanup' ), 'and says what to do first' );
+ss_assert_same( 'live', ss_swap_row( $swap_db, 'wp_options', 'blogname' ), 'it renames nothing' );
+$swap_other_row           = Job::get();
+$swap_other_row['status'] = Job::S_FAILED;
+Job::save( $swap_other_row );
+ss_assert( is_wp_error( Sync_Runner::restore_earlier_tables() ), 'nor once that sync is over while its own tables are still there' );
+ss_assert( ! is_wp_error( Sync_Runner::cleanup() ), 'cleanup settles that sync' );
+ss_swap_new_request();
+ss_assert_same( 2, Sync_Runner::restore_earlier_tables(), 'then the restore puts the tables back' );
+ss_assert_same( 'sandbox', ss_swap_row( $swap_db, 'wp_options', 'blogname' ), 'the sandbox has its own options again' );
+ss_assert_same( array(), ss_swap_working_tables( $swap_db ), 'and no table of either sync is left' );
+
+ss_test_section( 'Swap recovery: restoring when the failed sync had not replaced the options table' );
+$swap_db                     = ss_swap_site();
+$swap_job                    = ss_swap_job( $swap_db, array( 'activate', 'bad' ) );
+$swap_job['imported']        = array( 'wp_posts' );
+$swap_job['prepared_tables'] = array( 'wp_posts' );
+Job::save( $swap_job );
+$swap_db->query( 'DROP TABLE `' . Sync_Runner::working_table_name( 'shadow', $swap_job['id'], 'wp_options' ) . '`' );
+$swap_db->refuse_renames_after = 1;
+$swap_after                    = Sync_Runner::process_slice( 5 );
+ss_assert( 'database_left_swapped' === $swap_after['error_info']['code'] && null !== Sync_Runner::left_swapped(), 'a sync that swapped only the posts table and could not roll back leaves the sandbox closed' );
+ss_assert_same( 'live post', ss_swap_post( $swap_db ), 'on live\'s posts' );
+$swap_db->refuse_renames_after = null;
+ss_swap_new_request();
+ss_assert_same( 1, Sync_Runner::restore_earlier_tables(), 'the restore puts the posts table back' );
+ss_assert_same( 'sandbox post', ss_swap_post( $swap_db ), 'the sandbox has its own posts again' );
+ss_assert_same( null, Sync_Runner::left_swapped(), 'the closed state is gone' );
+ss_assert_same( false, is_file( ss_swap_guard_path() ), 'the traffic guard is lifted' );
+ss_assert_same( false, get_option( Safety::OPT_BLOCK_EMAIL ), 'the email block is back to how it was before that sync' );
+$swap_after = Job::get();
+ss_assert_same( 'earlier_tables_restored', $swap_after['error_info']['code'], 'the job says its earlier tables are back' );
+ss_assert_same( array(), ss_swap_working_tables( $swap_db ), 'no working table is left' );
+
+ss_test_section( 'Swap recovery: the sync that ends the closed state imports every table the failed sync replaced' );
+list( $swap_db, $swap_job ) = ss_swap_unrecorded();
+Sync_Runner::process_slice( 5 );
+ss_swap_connect();
+foreach ( array( 'posts', 'WP_POSTS' ) as $swap_excluded ) {
+	$swap_refused = Sync_Runner::start_job( array( 'db' => true, 'excluded_tables' => array( $swap_excluded ) ), false, 0 );
+	ss_assert( is_wp_error( $swap_refused ) && 'closed_needs_database' === $swap_refused->get_error_code() && false !== strpos( $swap_refused->get_error_message(), 'wp_posts' ), "a sync excluding {$swap_excluded}, which the failed sync replaced, is refused and the table named" );
+}
+$swap_new = Sync_Runner::start_job( array( 'db' => true, 'excluded_tables' => array( 'comments' ) ), false, 0 );
+ss_assert( is_array( $swap_new ), 'excluding a table the failed sync did not replace is allowed' );
+
+ss_test_section( 'Swap recovery: the sync that ends the closed state keeps no connection' );
+foreach ( array( false, true ) as $swap_inherits ) {
+	$swap_db  = ss_swap_site();
+	$swap_job = ss_swap_job( $swap_db, array( 'activate' ) );
+	if ( $swap_inherits ) {
+		$swap_job['inherited_closed'] = 'abcdef123456';
+	}
+	$swap_job['options']['connections'] = Connections::keys();
+	$swap_none                          = array();
+	foreach ( Connections::keys() as $swap_key ) {
+		$swap_none[ $swap_key ] = Connections::NONE;
+	}
+	update_option( Connections::OPT_STATE, Connections::state_to_store( $swap_none ) );
+	$swap_shadow = Sync_Runner::working_table_name( 'shadow', $swap_job['id'], 'wp_options' );
+	// In place: live's Jetpack connection from the failed sync. Incoming:
+	// live's after it reconnected.
+	foreach ( array( 'wp_options' => array( 1234567, 'LIVE.TOKEN.BEFORE' ), $swap_shadow => array( 7654321, 'LIVE.TOKEN.NOW' ) ) as $swap_table => $swap_values ) {
+		foreach ( array( 'jetpack_options' => array( 'id' => $swap_values[0], 'master_user' => 1 ), 'jetpack_private_options' => array( 'blog_token' => $swap_values[1] ) ) as $swap_name => $swap_value ) {
+			$swap_db->pdo->exec( "INSERT INTO `{$swap_table}` (option_name, option_value, autoload) VALUES (" . $swap_db->pdo->quote( $swap_name ) . ', ' . $swap_db->pdo->quote( serialize( $swap_value ) ) . ", 'off')" );
+		}
+	}
+	Job::save( $swap_job );
+	Job::acquire_slice_lock( $swap_job['id'] );
+	$swap_carry = new ReflectionMethod( Sync_Runner::class, 'carry_kept_connections' );
+	if ( PHP_VERSION_ID < 80100 ) {
+		$swap_carry->setAccessible( true );
+	}
+	$swap_carry->invokeArgs( null, array( &$swap_job, $swap_shadow ) );
+	Job::release_slice_lock();
+	if ( $swap_inherits ) {
+		ss_assert_same( Connections::ERASED_FIRST_SYNC, $swap_job['connections']['jetpack'], 'over a closed sandbox, a connection in the options in place is erased as on a first sync' );
+		ss_assert_same( array( 'blog_token' => 'LIVE.TOKEN.NOW' ), ss_swap_row( $swap_db, $swap_shadow, 'jetpack_private_options' ), 'and the options in place, live\'s earlier copy, are not carried over' );
+	} else {
+		ss_assert_same( Connections::KEPT, $swap_job['connections']['jetpack'], 'on an open sandbox the same options count as its own connection (control)' );
+	}
+}
+
+ss_test_section( 'Swap recovery: a sync found finished is completed, not rolled back' );
+list( $swap_db, $swap_job ) = ss_swap_unrecorded();
+Sync_Runner::process_slice( 5 );
+ss_swap_connect();
+$swap_new = Sync_Runner::start_job( array( 'db' => true ), false, 0 );
+ss_swap_seed_shadows( $swap_db, $swap_new['id'] );
+$swap_new['manifest']        = $swap_job['manifest'];
+$swap_new['imported']        = array( 'wp_options', 'wp_posts' );
+$swap_new['prepared_tables'] = array( 'wp_options', 'wp_posts' );
+$swap_new['steps']           = array( Job::make_step( 'activate', 'Activate' ), Job::make_step( 'finalize', 'Finalize' ) );
+$swap_new['current']         = 0;
+Job::save( $swap_new );
+Sync_Runner::process_slice( 0 );
+// The plugins directory was activated: the synced copy in place, the
+// sandbox's earlier one in the backup.
+$swap_dirs = array();
+foreach ( array( 'target' => 'synced.txt', 'backup' => 'earlier.txt' ) as $swap_role => $swap_file ) {
+	$swap_dirs[ $swap_role ] = WP_CONTENT_DIR . '/ss-swap-plugins-' . $swap_role;
+	ss_test_rmrf( $swap_dirs[ $swap_role ] );
+	mkdir( $swap_dirs[ $swap_role ], 0700, true );
+	file_put_contents( $swap_dirs[ $swap_role ] . '/' . $swap_file, 'x' );
+}
+$swap_new                         = Job::get();
+$swap_new['working_dirs']         = array(
+	'plugins' => array(
+		'activated'  => true,
+		'had_target' => true,
+		'target'     => $swap_dirs['target'],
+		'backup'     => $swap_dirs['backup'],
+		'stage'      => WP_CONTENT_DIR . '/ss-swap-plugins-stage',
+	),
+);
+$swap_new['synced_plugins_next']  = array( 'akismet' );
+Job::save( $swap_new );
+// Finalize dropped the backups and the worker died before saving.
+foreach ( $swap_new['prepared_tables'] as $swap_target ) {
+	$swap_db->query( 'DROP TABLE `' . Sync_Runner::working_table_name( 'backup', $swap_new['id'], $swap_target ) . '`' );
+}
+$GLOBALS['ss_test_clock_offset'] += 5;
+ss_swap_new_request();
+Job::request_cancel( $swap_new['id'] );
+$swap_after = Sync_Runner::process_slice( 5 );
+ss_assert_same( Job::S_DONE, $swap_after['status'], 'a cancel finds the sync finished and records it as done' );
+ss_assert( is_file( $swap_dirs['target'] . '/synced.txt' ), 'the synced plugins stay in place: no file rollback ran' );
+ss_assert_same( false, is_dir( $swap_dirs['backup'] ), 'the plugins rollback copy is removed, as finalize does' );
+ss_assert_same( array( 'akismet' ), get_option( Sync_Runner::OPT_SYNCED_PLUGINS ), 'what the sync wrote to plugins/ is recorded' );
+ss_assert_same( null, Sync_Runner::left_swapped(), 'the closed state this sync was the way out of is cleared' );
+ss_assert_same( array(), ss_swap_working_tables( $swap_db ), 'with the tables the failed sync kept' );
+ss_assert_same( false, is_file( ss_swap_guard_path() ), 'and the traffic guard is lifted' );
+ss_test_rmrf( $swap_dirs['target'] );
 
 @unlink( ss_swap_guard_path() );
 unset( $GLOBALS['ss_test_option_store'] );
