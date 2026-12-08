@@ -69,7 +69,7 @@ Every sync is a `Job` option: ordered steps, heartbeat, append-only log, and a r
 
 ### Stage database/code; update uploads in place
 
-- **Database:** import into `ssx_*` shadows → URL search-replace → one `RENAME TABLE` swap under the activation guard → safety rules → finalize drops `ssxbak_*` backups.
+- **Database:** import into `ssx_*` shadows → URL search-replace → one `RENAME TABLE` swap under the activation guard → safety rules → finalize drops `ssxbak_*` backups. Right before the rename the job, with its swap record, is written into the incoming options table too: a worker that dies after the rename leaves the next one only that table, and the record is what lets it carry on or roll back. A failure that cannot put the earlier tables back keeps the guard, the email and request blocks, and the working tables, and the next sync takes the guard over ([RECOVERY](RECOVERY.md)).
 - **plugins / mu-plugins / themes:** build a same-filesystem stage (sibling under `wp-content/`), SHA-256 validate against a second source manifest, then activate. On hosts that forbid renaming those directories (WP Cloud: `EPERM` on the directory inode), activation evacuates and promotes top-level children; protected symlinks stay in place. Rollback reverses the same mapping.
 - **uploads:** in-place install with quarantine for deletions (no full tree clone). First baseline streams by year; a per-partition cursor commits finished years early so a later failure does not redo them. Incremental mode uses generation journals; `--adopt-uploads` metadata-diffs an existing tree instead of clearing it.
 

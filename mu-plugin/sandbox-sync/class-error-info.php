@@ -10,6 +10,11 @@ defined( 'ABSPATH' ) || exit;
 
 class Error_Info {
 
+	/** Codes whose next step is not their category's. */
+	const CODE_REMEDIATION = array(
+		'database_left_swapped' => 'Run a new sync to bring the sandbox to a safe state, or put its earlier tables back as docs/RECOVERY.md describes.',
+	);
+
 	/** Converts a WP_Error into a redacted, actionable public record. */
 	public static function from_wp_error( $error ) {
 		if ( ! is_wp_error( $error ) ) {
@@ -17,7 +22,8 @@ class Error_Info {
 		}
 		$code     = (string) $error->get_error_code();
 		$category = self::category( $code );
-		return self::record( $code, $category, self::retryable( $code ), self::remediation( $category ), $error->get_error_message() );
+		$remediation = isset( self::CODE_REMEDIATION[ $code ] ) ? self::CODE_REMEDIATION[ $code ] : self::remediation( $category );
+		return self::record( $code, $category, self::retryable( $code ), $remediation, $error->get_error_message() );
 	}
 
 	/** Classifies an error code without requiring a WP_Error (unit-testable). */

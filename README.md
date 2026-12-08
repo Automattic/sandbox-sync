@@ -107,7 +107,7 @@ The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OV
 - Start sync (with confirmation), live progress + step log, Cancel. The job panel shows a running sync, and the one that just ended until the page is reloaded; earlier syncs are in the history.
 - Sync history with per-job log **View**.
 
-While the activation guard is up, the frontend returns 503; this admin screen and its AJAX ticks stay available.
+While the activation guard is up, the frontend returns 503; this admin screen and its AJAX ticks stay available. A sync that fails after the database swap without putting the earlier tables back leaves the guard up and email and outbound requests blocked, and says so; the next sync takes the guard over until it completes (see [docs/RECOVERY.md](docs/RECOVERY.md)).
 
 ---
 

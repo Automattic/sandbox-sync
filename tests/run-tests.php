@@ -19,6 +19,7 @@ require __DIR__ . '/test-db-codec.php';
 require __DIR__ . '/test-db-shell.php';
 require __DIR__ . '/test-plan.php';
 require __DIR__ . '/test-job.php';
+require __DIR__ . '/test-swap-recovery.php';
 require __DIR__ . '/test-connections.php';
 require __DIR__ . '/test-safety.php';
 require __DIR__ . '/test-table-delta.php';

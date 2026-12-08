@@ -505,15 +505,27 @@ class Sync_Runner {
 				$existing['error_info'] = Error_Info::from_wp_error( new \WP_Error( 'job_abandoned', $existing['error'] ) );
 				Job::save( $existing );
 				$rolled_back = self::rollback_database( $existing );
+				if ( self::must_stay_closed( $existing, $rolled_back ) ) {
+					self::keep_sandbox_closed( $existing, $rolled_back );
+					Job::save( $existing );
+				}
 				if ( is_wp_error( $rolled_back ) ) {
-					return $rolled_back;
+					return new \WP_Error( $existing['error_info']['code'], $existing['error'] );
 				}
 				self::rollback_file_dirs( $existing );
-				Safety::end_activation_guard( $existing['id'] );
+				if ( empty( $existing['kept_closed'] ) ) {
+					Safety::end_activation_guard( $existing['id'] );
+				}
 				Client::end_transfer_session();
-				Safety::restore_runtime_guard( isset( $existing['runtime_guard_previous'] ) ? $existing['runtime_guard_previous'] : array() );
+				if ( empty( $existing['kept_closed'] ) ) {
+					Safety::restore_runtime_guard( isset( $existing['runtime_guard_previous'] ) ? $existing['runtime_guard_previous'] : array() );
+				}
 				self::drop_working_tables( $existing );
 			}
+			// A sync that failed without putting the database back left the
+			// sandbox closed. The next sync is what puts it right, so it takes
+			// over the traffic guard and holds it until it completes.
+			$closed_by = is_array( $existing ) && ! Job::is_active( $existing ) && ! empty( $existing['kept_closed'] ) ? (string) $existing['id'] : '';
 
 			$defaults = self::default_options();
 			$clean    = array(
@@ -607,6 +619,17 @@ class Sync_Runner {
 			Client::reset_transfer_session();
 			$job                           = Job::create( $clean, $user_id, $background );
 			$job['runtime_guard_previous'] = Safety::engage_runtime_guard( $connection['source_url'] );
+			if ( '' !== $closed_by ) {
+				$job['inherited_closed'] = $closed_by;
+				Safety::end_activation_guard( $closed_by );
+				$guarded = Safety::begin_activation_guard( $job['id'] );
+				if ( is_wp_error( $guarded ) ) {
+					Job::log( $job, 'The previous sync left the sandbox closed, and its traffic guard could not be taken over: ' . $guarded->get_error_message() );
+				} else {
+					$job['activation_guard_active'] = true;
+					Job::log( $job, 'The previous sync left the sandbox closed; it stays closed to visitors until this sync completes.' );
+				}
+			}
 			Job::log(
 				$job,
 				sprintf(
@@ -659,16 +682,19 @@ class Sync_Runner {
 		$db_rolled               = self::rollback_database( $job );
 		$rolled                  = self::rollback_file_dirs( $job );
 		$session_closed          = Client::end_transfer_session();
-		Safety::end_activation_guard( $job['id'] );
-		Safety::restore_runtime_guard( isset( $job['runtime_guard_previous'] ) ? $job['runtime_guard_previous'] : array() );
 		Job::log( $job, sprintf( 'Job cancelled at a safe checkpoint; %d database table(s) and %d file directorie(s) rolled back.', is_wp_error( $db_rolled ) ? 0 : $db_rolled, $rolled ) );
 		if ( is_wp_error( $db_rolled ) ) {
 			$job['status'] = Job::S_FAILED;
-			$job['error']  = 'Cancellation reached a safe checkpoint, but database rollback failed: ' . $db_rolled->get_error_message();
-			$job['error_info'] = Error_Info::from_wp_error( new \WP_Error( 'rollback_failed', $job['error'] ) );
+			$job['error']  = 'Cancellation reached a safe checkpoint, but database rollback failed.';
 			Job::log( $job, 'DATABASE ROLLBACK FAILED: ' . $db_rolled->get_error_message() );
 		} else {
 			self::drop_working_tables( $job );
+		}
+		if ( self::must_stay_closed( $job, $db_rolled ) ) {
+			self::keep_sandbox_closed( $job, $db_rolled );
+		} else {
+			Safety::end_activation_guard( $job['id'] );
+			Safety::restore_runtime_guard( isset( $job['runtime_guard_previous'] ) ? $job['runtime_guard_previous'] : array() );
 		}
 		if ( is_wp_error( $session_closed ) ) {
 			Job::log( $job, 'SOURCE TRANSFER SESSION RELEASE FAILED (it will expire automatically): ' . $session_closed->get_error_message() );
@@ -676,6 +702,49 @@ class Sync_Runner {
 		Job::clear_cancel_request();
 		Job::save( $job );
 		self::write_report( $job, $job['status'] );
+	}
+
+	/**
+	 * Whether a job that stops without completing must leave the sandbox
+	 * closed: its database could not be put back, or it started from a
+	 * sandbox an earlier sync had left closed and did not put that right.
+	 *
+	 * @param array          $job       Job that failed or was cancelled.
+	 * @param int|\WP_Error $db_rolled rollback_database() result.
+	 * @return bool
+	 */
+	private static function must_stay_closed( $job, $db_rolled ) {
+		return is_wp_error( $db_rolled ) || ! empty( $job['inherited_closed'] );
+	}
+
+	/**
+	 * The sandbox may run on live's tables with no safety rule applied:
+	 * the swap ran and could not be undone, or an earlier sync left it so.
+	 * Lifting the traffic guard or the email and request blocks would open
+	 * it as it is, so the guard is renewed and the blocks stay, and the job
+	 * error says what state the sandbox is in. Working tables are dropped by
+	 * the caller only after a rollback that succeeded.
+	 *
+	 * @param array          $job       Job that failed or was cancelled.
+	 * @param int|\WP_Error $db_rolled rollback_database() result.
+	 */
+	private static function keep_sandbox_closed( &$job, $db_rolled ) {
+		$job['kept_closed'] = true;
+		$cause              = is_wp_error( $db_rolled )
+			? 'The database could not be put back: ' . $db_rolled->get_error_message()
+			: 'The sandbox is as an earlier failed sync left it.';
+		$state              = 'It may be running on live\'s data without the safety rules. It stays closed to visitors for the next hour, and email and outbound requests stay blocked until a sync completes.';
+		$job['error']       = trim( ( isset( $job['error'] ) ? (string) $job['error'] : '' ) . ' ' . $cause . ' ' . $state );
+		$job['error_info']  = Error_Info::from_wp_error( new \WP_Error( 'database_left_swapped', $job['error'] ) );
+		Job::log( $job, 'SANDBOX KEPT CLOSED: ' . $cause . ( is_wp_error( $db_rolled ) ? ' The traffic guard, the email and request blocks, and the working tables stay.' : ' The traffic guard and the email and request blocks stay.' ) );
+		$data = is_wp_error( $db_rolled ) ? $db_rolled->get_error_data() : null;
+		if ( is_array( $data ) && ! empty( $data['restore'] ) ) {
+			Job::log( $job, 'To put the earlier tables back (docs/RECOVERY.md): ' . $data['restore'] );
+		}
+		$guarded = Safety::begin_activation_guard( $job['id'] );
+		if ( is_wp_error( $guarded ) ) {
+			Job::log( $job, 'The traffic guard could not be renewed: ' . $guarded->get_error_message() );
+		}
 	}
 
 	/**
@@ -845,8 +914,12 @@ class Sync_Runner {
 					}
 					$rolled         = self::rollback_file_dirs( $job );
 					$session_closed = Client::end_transfer_session();
-					Safety::end_activation_guard( $job['id'] );
-					Safety::restore_runtime_guard( isset( $job['runtime_guard_previous'] ) ? $job['runtime_guard_previous'] : array() );
+					if ( self::must_stay_closed( $job, $db_rolled ) ) {
+						self::keep_sandbox_closed( $job, $db_rolled );
+					} else {
+						Safety::end_activation_guard( $job['id'] );
+						Safety::restore_runtime_guard( isset( $job['runtime_guard_previous'] ) ? $job['runtime_guard_previous'] : array() );
+					}
 					if ( $rolled > 0 ) {
 						Job::log( $job, sprintf( 'Rolled back %d activated file directorie(s).', $rolled ) );
 					}
