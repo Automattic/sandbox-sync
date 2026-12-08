@@ -245,3 +245,17 @@ ss_assert_same( array( 'my-theme' ), $kept_state['kept_themes'], 'the public job
 Job::delete();
 ss_test_rmrf( Job::log_dir() );
 ss_test_reset_options();
+
+ss_test_section( 'Job: the job the sync page opens with' );
+
+ss_test_reset_options();
+ss_assert_same( null, Job::page_state( Job::get() ), 'no job, no job panel' );
+$page_state_job = Job::create( array( 'dirs' => array( 'plugins' ) ), 1, false );
+ss_assert_same( Job::public_state( $page_state_job ), Job::page_state( $page_state_job ), 'a running job is shown, so the page reattaches to it' );
+foreach ( array( Job::S_DONE, Job::S_FAILED, Job::S_CANCELLED ) as $page_state_status ) {
+	$page_state_job['status'] = $page_state_status;
+	ss_assert_same( null, Job::page_state( $page_state_job ), "a {$page_state_status} job is not: it is in the sync history" );
+}
+Job::delete();
+ss_test_rmrf( Job::log_dir() );
+ss_test_reset_options();

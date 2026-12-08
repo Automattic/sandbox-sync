@@ -1192,7 +1192,15 @@ trait Sync_Runner_Database {
 	 */
 	private static function carry_kept_plugin_activation( &$job, $shadow_options ) {
 		global $wpdb;
-		$kept = self::kept_plugins_for_activation( $job );
+		$sandbox_only = self::kept_plugins_for_activation( $job );
+		// The plugin of a kept connection stays active too, if it was: live
+		// may have it switched off, and a connection without its plugin does
+		// not work.
+		$connected = Connections::carried_plugin_tops(
+			isset( $job['connections'] ) && is_array( $job['connections'] ) ? $job['connections'] : array(),
+			Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null )
+		);
+		$kept      = array_values( array_unique( array_merge( $sandbox_only, $connected ) ) );
 		if ( empty( $kept ) ) {
 			return true;
 		}
@@ -1217,8 +1225,211 @@ trait Sync_Runner_Database {
 		if ( false === $written ) {
 			return new \WP_Error( 'active_plugins_carry', 'Failed keeping sandbox-only plugins active across the swap: ' . $wpdb->last_error );
 		}
-		Job::log( $job, sprintf( 'Kept %d sandbox-only plugin(s) active across the database swap: %s.', count( $carried ), implode( ', ', $carried ) ) );
+		$of_connections = array();
+		foreach ( $carried as $index => $plugin ) {
+			$top = (string) strtok( $plugin, '/' );
+			if ( in_array( $top, $connected, true ) && ! in_array( $top, $sandbox_only, true ) ) {
+				$of_connections[] = $plugin;
+				unset( $carried[ $index ] );
+			}
+		}
+		if ( ! empty( $carried ) ) {
+			Job::log( $job, sprintf( 'Kept %d sandbox-only plugin(s) active across the database swap: %s.', count( $carried ), implode( ', ', $carried ) ) );
+		}
+		if ( ! empty( $of_connections ) ) {
+			Job::log( $job, sprintf( 'Kept %d plugin(s) of this sandbox\'s connections active across the database swap: %s.', count( $of_connections ), implode( ', ', $of_connections ) ) );
+		}
 		return true;
+	}
+
+	/**
+	 * Option values of one table, read as stored: option filters and caches
+	 * describe the running request, not the two tables a swap compares.
+	 *
+	 * @param string   $table Options table.
+	 * @param string[] $names Option names.
+	 * @return array|\WP_Error Option name => unserialized value, for the options that exist.
+	 */
+	private static function read_option_values( $table, $names ) {
+		global $wpdb;
+		$values = array();
+		foreach ( array_chunk( array_values( array_unique( $names ) ), 100 ) as $chunk ) {
+			$placeholders = implode( ', ', array_fill( 0, count( $chunk ), '%s' ) );
+			$rows         = $wpdb->get_results( $wpdb->prepare( "SELECT option_name, option_value FROM %i WHERE option_name IN ({$placeholders})", array_merge( array( $table ), $chunk ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Placeholder list is generated for the given names.
+			if ( null === $rows || '' !== (string) $wpdb->last_error ) {
+				return new \WP_Error( 'connection_read', 'Failed reading connection options: ' . $wpdb->last_error );
+			}
+			foreach ( $rows as $row ) {
+				$values[ $row['option_name'] ] = maybe_unserialize( $row['option_value'] );
+			}
+		}
+		return $values;
+	}
+
+	/**
+	 * Decides what this sync does with each sandbox connection, then writes
+	 * the kept ones into the shadow options table in place of live's.
+	 *
+	 * Decided once per job. The outcomes are saved through a checkpoint
+	 * before the shadow table changes: a replayed step would otherwise
+	 * compare the sandbox's settings with rows it had already put there
+	 * itself, find them identical, and erase what it meant to keep.
+	 *
+	 * Connections that are not kept need nothing here. Live's values swap
+	 * in, and the safety step erases them before traffic resumes.
+	 *
+	 * @param array  $job            Job; gains 'connections'.
+	 * @param string $shadow_options Shadow options table.
+	 * @return true|\WP_Error
+	 */
+	private static function carry_kept_connections( &$job, $shadow_options ) {
+		global $wpdb;
+
+		if ( ! isset( $job['connections'] ) || ! is_array( $job['connections'] ) ) {
+			$names = array();
+			foreach ( Connections::keys() as $key ) {
+				$names = array_merge( $names, Connections::identity_names( $key ) );
+			}
+			$sandbox = self::read_option_values( $wpdb->options, $names );
+			$live    = is_wp_error( $sandbox ) ? $sandbox : self::read_option_values( $shadow_options, $names );
+			if ( is_wp_error( $live ) ) {
+				return $live;
+			}
+			$job['connections'] = Connections::decide_all(
+				Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null ),
+				Connections::record(),
+				$sandbox,
+				$live
+			);
+			$checkpoint         = self::checkpoint( $job );
+			if ( is_wp_error( $checkpoint ) ) {
+				return $checkpoint;
+			}
+		}
+
+		$kept = array();
+		foreach ( $job['connections'] as $key => $outcome ) {
+			if ( Connections::protects( $outcome ) ) {
+				$kept[] = $key;
+			}
+		}
+		if ( empty( $kept ) ) {
+			return true;
+		}
+
+		$sandbox_names = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options}" );
+		$shadow_names  = '' !== (string) $wpdb->last_error ? array() : $wpdb->get_col( $wpdb->prepare( 'SELECT option_name FROM %i', $shadow_options ) );
+		// Neither table is ever empty. An empty list is a failed read: going
+		// on could leave live's rows inside a kept connection, or drop one.
+		if ( empty( $sandbox_names ) || empty( $shadow_names ) || '' !== (string) $wpdb->last_error ) {
+			return new \WP_Error( 'connection_read', 'Failed listing options to keep the sandbox connections: ' . $wpdb->last_error );
+		}
+		foreach ( $kept as $key ) {
+			// Live's side of the unit goes, whole: a setting live has and the
+			// sandbox does not belongs to live's account.
+			foreach ( array_chunk( Connections::option_names( $key, $shadow_names ), 100 ) as $chunk ) {
+				$placeholders = implode( ', ', array_fill( 0, count( $chunk ), '%s' ) );
+				if ( false === $wpdb->query( $wpdb->prepare( "DELETE FROM %i WHERE option_name IN ({$placeholders})", array_merge( array( $shadow_options ), $chunk ) ) ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Placeholder list is generated for the connection's option names.
+					return new \WP_Error( 'connection_preserve', 'Failed clearing live connection options from the shadow table: ' . $wpdb->last_error );
+				}
+			}
+
+			$rows = array();
+			foreach ( array_chunk( Connections::option_names( $key, $sandbox_names ), 100 ) as $chunk ) {
+				$placeholders = implode( ', ', array_fill( 0, count( $chunk ), '%s' ) );
+				$found        = $wpdb->get_results( $wpdb->prepare( "SELECT option_name, option_value, autoload FROM {$wpdb->options} WHERE option_name IN ({$placeholders})", $chunk ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Placeholder list is generated for the connection's option names.
+				if ( ! is_array( $found ) || '' !== (string) $wpdb->last_error ) {
+					return new \WP_Error( 'connection_read', 'Failed reading the sandbox connection options to keep: ' . $wpdb->last_error );
+				}
+				$rows = array_merge( $rows, $found );
+			}
+			if ( 'jetpack' === $key ) {
+				$rows = self::jetpack_rows_for_swap( $job, $rows );
+			}
+			foreach ( $rows as $row ) {
+				$inserted = $wpdb->query(
+					$wpdb->prepare(
+						'INSERT INTO %i (option_name, option_value, autoload) VALUES (%s, %s, %s)',
+						$shadow_options,
+						$row['option_name'],
+						$row['option_value'],
+						$row['autoload']
+					)
+				);
+				if ( false === $inserted ) {
+					return new \WP_Error( 'connection_preserve', "Failed keeping sandbox connection option {$row['option_name']}: " . $wpdb->last_error );
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * The sandbox's Jetpack rows, minus the user tokens that would belong to
+	 * someone else after the swap. A token is bound to a user ID, and the
+	 * users table is about to be live's: only an ID that has the same login
+	 * on both sides is still the same person. When this sync does not
+	 * replace the users table, every ID is.
+	 *
+	 * @param array   $job  Job; logged to when tokens are dropped.
+	 * @param array[] $rows Rows of jetpack_options and jetpack_private_options: option_name, option_value, autoload.
+	 * @return array[] The rows to write.
+	 */
+	private static function jetpack_rows_for_swap( &$job, $rows ) {
+		global $wpdb;
+		$values = array(
+			'jetpack_options'         => null,
+			'jetpack_private_options' => null,
+		);
+		foreach ( $rows as $row ) {
+			if ( array_key_exists( $row['option_name'], $values ) ) {
+				$values[ $row['option_name'] ] = maybe_unserialize( $row['option_value'] );
+			}
+		}
+		$private = $values['jetpack_private_options'];
+		$ids     = is_array( $private ) && isset( $private['user_tokens'] ) && is_array( $private['user_tokens'] ) ? array_map( 'intval', array_keys( $private['user_tokens'] ) ) : array();
+		if ( is_array( $values['jetpack_options'] ) && ! empty( $values['jetpack_options']['master_user'] ) ) {
+			$ids[] = (int) $values['jetpack_options']['master_user'];
+		}
+		$ids = array_values( array_unique( array_filter( $ids ) ) );
+		if ( empty( $ids ) ) {
+			return $rows;
+		}
+
+		$source_prefix = $job['manifest']['site']['prefix'];
+		$shadow_users  = self::working_table_name( 'shadow', $job['id'], self::target_table_name( $source_prefix, $source_prefix . 'users' ) );
+		$same          = $ids;
+		if ( self::table_exists( $shadow_users ) ) {
+			$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+			$logins       = array();
+			foreach ( array( $wpdb->users, $shadow_users ) as $index => $table ) {
+				$logins[ $index ] = array();
+				$found            = $wpdb->get_results( $wpdb->prepare( "SELECT ID, user_login FROM %i WHERE ID IN ({$placeholders})", array_merge( array( $table ), $ids ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Placeholder list is generated for integer IDs.
+				foreach ( is_array( $found ) ? $found : array() as $user ) {
+					$logins[ $index ][ (int) $user['ID'] ] = (string) $user['user_login'];
+				}
+			}
+			$same = array();
+			foreach ( $ids as $id ) {
+				if ( isset( $logins[0][ $id ], $logins[1][ $id ] ) && $logins[0][ $id ] === $logins[1][ $id ] ) {
+					$same[] = $id;
+				}
+			}
+		}
+
+		$filtered = Connections::filter_jetpack_tokens( $values['jetpack_options'], $private, $same );
+		if ( $filtered['options'] === $values['jetpack_options'] && $filtered['private'] === $private ) {
+			return $rows;
+		}
+		Job::log( $job, sprintf( 'Jetpack: the site connection is kept. %d user token(s) were dropped because their user ID is not the same person on live; those users reconnect to WordPress.com on this sandbox.', $filtered['dropped'] ) );
+		foreach ( $rows as $index => $row ) {
+			if ( 'jetpack_options' === $row['option_name'] ) {
+				$rows[ $index ]['option_value'] = maybe_serialize( $filtered['options'] );
+			} elseif ( 'jetpack_private_options' === $row['option_name'] ) {
+				$rows[ $index ]['option_value'] = maybe_serialize( $filtered['private'] );
+			}
+		}
+		return $rows;
 	}
 
 	/**
@@ -1264,6 +1475,13 @@ trait Sync_Runner_Database {
 				if ( false === $inserted ) {
 					return new \WP_Error( 'option_preserve', "Failed preserving sandbox option {$name}: " . $wpdb->last_error );
 				}
+			}
+
+			// The sandbox's own connections: decided here, where both its
+			// options and live's incoming ones can be read, then carried over.
+			$connections = self::carry_kept_connections( $job, $shadow_options );
+			if ( is_wp_error( $connections ) ) {
+				return $connections;
 			}
 
 			// Plugins only the sandbox has stay active: their activation lives

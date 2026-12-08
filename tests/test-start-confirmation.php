@@ -204,6 +204,35 @@ ss_assert_same(
 	'uploads options show nothing when uploads are not synced'
 );
 
+ss_test_section( 'Start confirmation: connections' );
+
+ss_assert_same(
+	Start_Confirmation::mode_lines( $confirm_options, $confirm_local ),
+	Start_Confirmation::mode_lines( array_merge( $confirm_options, array( 'connections' => array( 'jetpack', 'apple-news', 'esp', 'stripe', 'manager' ) ) ), $confirm_local ),
+	'keeping every connection, the default, adds no line'
+);
+$confirm_connection_lines = Start_Confirmation::mode_lines( array_merge( $confirm_options, array( 'connections' => array( 'jetpack', 'esp', 'manager' ) ) ), $confirm_local );
+ss_assert_same(
+	str_replace( '%s', 'Apple News, Stripe', $confirm_strings['connections_erased'] ?? '' ),
+	end( $confirm_connection_lines ),
+	'the connections a run erases by choice are named on the last line'
+);
+$confirm_connection_lines = Start_Confirmation::mode_lines(
+	array_merge(
+		$confirm_options,
+		array(
+			'db'          => false,
+			'connections' => array(),
+		)
+	),
+	$confirm_local
+);
+ss_assert_same(
+	str_replace( '%s', 'Jetpack, Apple News, Newsletter ESP, Stripe, Newspack Manager', $confirm_strings['connections_erased'] ?? '' ),
+	end( $confirm_connection_lines ),
+	'a run without the database erases unticked connections too, and says so'
+);
+
 ss_test_section( 'Start confirmation: safety rules' );
 
 $confirm_default_rules = Safety::default_keys();
@@ -278,7 +307,7 @@ foreach ( $confirm_strings as $confirm_key => $confirm_text ) {
 	// The admin script fills one list into each of these sentences and
 	// nothing anywhere else.
 	ss_assert_same(
-		in_array( $confirm_key, array( 'notice', 'files_incremental', 'files_full', 'plugins_limited', 'uploads_limited', 'constants', 'safety_off', 'excluded', 'excluded_unknown', 'excluded_ignored' ), true ) ? 1 : 0,
+		in_array( $confirm_key, array( 'notice', 'files_incremental', 'files_full', 'plugins_limited', 'uploads_limited', 'constants', 'connections_erased', 'safety_off', 'excluded', 'excluded_unknown', 'excluded_ignored' ), true ) ? 1 : 0,
 		substr_count( (string) $confirm_text, '%' ),
 		"the {$confirm_key} sentence has exactly the placeholders the admin script fills"
 	);

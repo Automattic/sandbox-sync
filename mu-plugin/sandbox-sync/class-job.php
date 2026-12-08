@@ -282,6 +282,18 @@ class Job {
 	}
 
 	/**
+	 * The job the sync page opens with: a running one, to reattach to. A
+	 * finished job is not shown again on the next visit, where it would read
+	 * as a sync just run: it is in the sync history, with its log.
+	 *
+	 * @param mixed $job Job::get().
+	 * @return array|null public_state(), or null for no job panel.
+	 */
+	public static function page_state( $job ) {
+		return self::is_active( $job ) ? self::public_state( $job ) : null;
+	}
+
+	/**
 	 * Redacted, UI-friendly view of the job (step args can contain long path
 	 * lists that would bloat every poll response).
 	 */
@@ -340,6 +352,12 @@ class Job {
 			// Sandbox-only entries this sync leaves in place (set by the plan steps).
 			'kept_plugins'     => isset( $job['kept_plugins'] ) && is_array( $job['kept_plugins'] ) ? array_values( $job['kept_plugins'] ) : array(),
 			'kept_themes'      => isset( $job['kept_themes'] ) && is_array( $job['kept_themes'] ) ? array_values( $job['kept_themes'] ) : array(),
+			// What the sync decided for each sandbox connection, and what to
+			// tell the person about those it was asked to keep and did not.
+			'connections'        => isset( $job['connections'] ) && is_array( $job['connections'] ) ? $job['connections'] : array(),
+			'connection_notices' => isset( $job['connections'] ) && is_array( $job['connections'] )
+				? Connections::not_kept_notices( $job['connections'], Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null ) )
+				: array(),
 		);
 	}
 

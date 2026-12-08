@@ -204,3 +204,161 @@ ss_assert( is_wp_error( $http_guard( false, array(), 'https://api.production.exa
 Safety::restore_runtime_guard( $previous );
 ss_assert_same( false, get_option( Safety::OPT_BLOCK_EMAIL ), 'email guard state restores after rollback' );
 ss_assert_same( false, get_option( Safety::OPT_BLOCK_HTTP ), 'HTTP guard state restores after rollback' );
+
+ss_test_section( 'Safety: outbound allowlist' );
+
+$safety_allowed = array( 'https://live.example', 'https://*.api.mailchimp.com', 'https://api.cc.email' );
+ss_assert( Safety::origin_allowed( 'https://live.example/wp-json/x?y=1', $safety_allowed ), 'a listed origin is allowed, whatever the path' );
+ss_assert( Safety::origin_allowed( 'HTTPS://LIVE.Example/', $safety_allowed ), 'scheme and host are compared without regard to case' );
+ss_assert( ! Safety::origin_allowed( 'https://live.example:8443/', $safety_allowed ), 'another port is another origin' );
+ss_assert( ! Safety::origin_allowed( 'http://live.example/', $safety_allowed ), 'another scheme is another origin' );
+ss_assert( Safety::origin_allowed( 'https://us21.api.mailchimp.com/3.0/ping', $safety_allowed ), 'a wildcard entry allows a subdomain' );
+ss_assert( Safety::origin_allowed( 'https://us21.api.mailchimp.com:443/3.0/ping', $safety_allowed ), 'with the default port spelled out too' );
+ss_assert( ! Safety::origin_allowed( 'https://xapi.mailchimp.com/', $safety_allowed ), 'a wildcard matches at a label boundary only' );
+ss_assert( ! Safety::origin_allowed( 'https://api.mailchimp.com/', $safety_allowed ), 'the bare suffix is not a subdomain of itself' );
+ss_assert( ! Safety::origin_allowed( 'https://api.mailchimp.com.example.org/', $safety_allowed ), 'the suffix must end the host' );
+ss_assert( ! Safety::origin_allowed( 'http://us21.api.mailchimp.com/', $safety_allowed ), 'a wildcard never allows plain http' );
+ss_assert( ! Safety::origin_allowed( 'https://us21.api.mailchimp.com:8443/', $safety_allowed ), 'a wildcard covers the default port only' );
+ss_assert( ! Safety::origin_allowed( 'https://live.example@evil.example/', $safety_allowed ), 'a listed host in the user part of a URL allows nothing' );
+ss_assert( ! Safety::origin_allowed( 'https://evil.example/?next=https://live.example', $safety_allowed ), 'nor in its query' );
+ss_assert( ! Safety::origin_allowed( 'not a url', $safety_allowed ), 'a string that is no URL is refused' );
+ss_assert( ! Safety::origin_allowed( 'https://live.example/', array() ), 'an empty list allows nothing' );
+
+ss_test_section( 'Safety: plugins to deactivate' );
+
+$safety_active = array(
+	'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php',
+	'stripe-extra/stripe-extra.php',
+	'newspack-manager/newspack-manager.php',
+	'akismet/akismet.php',
+);
+ss_assert_same(
+	array( 'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php', 'stripe-extra/stripe-extra.php', 'newspack-manager/newspack-manager.php' ),
+	Safety::plugins_to_deactivate( $safety_active, array( '*stripe*', 'newspack-manager' ), array() ),
+	'active plugins whose main file matches a pattern are deactivated'
+);
+ss_assert_same(
+	array( 'stripe-extra/stripe-extra.php' ),
+	Safety::plugins_to_deactivate( $safety_active, array( '*stripe*', 'newspack-manager' ), array( 'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php', 'newspack-manager/newspack-manager.php' ) ),
+	'a spared plugin is left active by its exact file; another plugin matching the same pattern is not'
+);
+ss_assert_same( array(), Safety::plugins_to_deactivate( false, array( '*stripe*' ), array() ), 'no activation list, nothing to deactivate' );
+ss_assert_same( array(), Safety::plugins_to_deactivate( array( 'STRIPE/Stripe.php', 7 ), array(), array() ), 'no patterns, nothing to deactivate' );
+ss_assert_same( array( 'STRIPE/Stripe.php' ), Safety::plugins_to_deactivate( array( 'STRIPE/Stripe.php', 7 ), array( '*stripe*' ), array() ), 'patterns are matched without regard to case, and entries that are no strings are skipped' );
+
+ss_test_section( 'Safety: connections moved out of the rule list' );
+
+ss_assert( ! isset( $rules['jetpack'] ) && ! isset( $rules['newsletters'] ), 'the Jetpack and newsletter rules are gone: the connection choices replace them' );
+ss_assert_same(
+	array( 'newspack_integration_settings_example_api_key', 'newspack_integration_settings_beehiiv_api_key' ),
+	Safety::match_patterns( Safety::SCRUB_OPTION_PATTERNS, array( 'newspack_integration_settings_example_api_key', 'newspack_integration_settings_beehiiv_api_key', 'newspack_integration_outgoing_fields_beehiiv', 'blogname' ) ),
+	'credentials saved through Newspack\'s integration settings are scrubbed like other secrets'
+);
+
+ss_test_section( 'Safety: constants a sync writes' );
+
+ss_assert_same(
+	array(
+		'JETPACK_DEV_DEBUG'   => true,
+		'WP_ENVIRONMENT_TYPE' => 'staging',
+	),
+	Safety::safety_constants( array( 'constants' ), array( 'jetpack' => 'erased_first_sync' ) ),
+	'the constants rule puts Jetpack in offline mode when its connection is not kept'
+);
+ss_assert_same(
+	array( 'WP_ENVIRONMENT_TYPE' => 'staging' ),
+	Safety::safety_constants( array( 'constants' ), array( 'jetpack' => 'kept' ) ),
+	'a kept Jetpack connection is not put in offline mode: it would not work'
+);
+ss_assert_same(
+	array(
+		'JETPACK_DEV_DEBUG'   => true,
+		'WP_ENVIRONMENT_TYPE' => 'staging',
+	),
+	Safety::safety_constants( array( 'constants' ), array() ),
+	'without outcomes the rule writes what it always wrote'
+);
+ss_assert_same( array(), Safety::safety_constants( array(), array( 'jetpack' => 'erased' ) ), 'no rule, no constants' );
+ss_assert_same( array( 'DISABLE_WP_CRON' => true ), Safety::safety_constants( array( 'disable_cron' ), array() ), 'the cron rule writes its own constant' );
+
+// The hub address is the sandbox's own line in wp-config.php.
+ss_assert( ! array_key_exists( 'NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE', Safety::safety_constants( array( 'constants' ), array() ) ), 'a sync writes no hub address' );
+
+ss_test_section( 'Safety: reading the managed block back' );
+
+$safety_block_constants = array(
+	'A_BOOL'   => true,
+	'OFF'      => false,
+	'AN_INT'   => 5,
+	'A_FLOAT'  => 1.5,
+	'A_STRING' => "it's a \\ path",
+);
+$safety_block_contents  = "<?php\ndefine( 'DB_NAME', 'wordpress' );\n" . Safety::build_config_block( $safety_block_constants ) . "\n/* That's all, stop editing! */\n";
+ss_assert_same( $safety_block_constants, Safety::parse_config_block( $safety_block_contents ), 'the managed block reads back as the constants it was built from, with their types' );
+ss_assert_same( array(), Safety::parse_config_block( "<?php\ndefine( 'DB_NAME', 'wordpress' );\n" ), 'a file without the block has no managed constants' );
+ss_assert_same( array(), Safety::parse_config_block( '' ), 'neither has an empty file' );
+$safety_block_multibyte = array(
+	'A_NAME'  => 'Ångström',
+	'A_WORD'  => 'хлеб',
+	'THE_END' => true,
+);
+ss_assert_same(
+	$safety_block_multibyte,
+	Safety::parse_config_block( Safety::build_config_block( $safety_block_multibyte ) ),
+	'a value with multibyte characters reads back whole: rewriting the block must not drop a constant'
+);
+
+ss_test_section( 'Safety: opening a connection for setup' );
+
+ss_test_reset_options();
+ss_assert_same( 'unknown_connection', is_wp_error( Safety::allow_connection( 'nope' ) ) ? Safety::allow_connection( 'nope' )->get_error_code() : null, 'an unknown connection is refused' );
+ss_assert_same( 'not_a_sandbox', is_wp_error( Safety::allow_connection( 'apple-news' ) ) ? Safety::allow_connection( 'apple-news' )->get_error_code() : null, 'a site that is not flagged as a sandbox opens nothing' );
+
+\SandboxSync\Auth::set_sandbox_flag( true );
+update_option( Safety::OPT_BLOCK_HTTP, array( 'https://live.example' ) );
+// Before a sync has dealt with a connection, what the sandbox holds for
+// it could be live's: its service must not be opened for that.
+ss_assert_same( 'not_recorded', is_wp_error( Safety::allow_connection( 'apple-news' ) ) ? Safety::allow_connection( 'apple-news' )->get_error_code() : null, 'a connection no sync has recorded yet is not opened' );
+ss_assert_same( array( 'https://live.example' ), get_option( Safety::OPT_BLOCK_HTTP ), 'and the allowlist stays as it was' );
+update_option(
+	\SandboxSync\Connections::OPT_STATE,
+	\SandboxSync\Connections::state_to_store(
+		array(
+			'jetpack'    => 'erased_first_sync',
+			'apple-news' => 'erased_first_sync',
+			'stripe'     => 'erased_first_sync',
+			'manager'    => 'erased_first_sync',
+		)
+	)
+);
+ss_assert_same(
+	'Apple News can reach its service until the next sync. Connect it on this sandbox now; later syncs keep a connection that is this sandbox\'s own.',
+	Safety::allow_connection( 'apple-news' ),
+	'opening a connection says what it did and what comes next'
+);
+ss_assert_same( array( 'https://live.example', 'https://news-api.apple.com' ), get_option( Safety::OPT_BLOCK_HTTP ), 'its service joins the allowlist' );
+Safety::allow_connection( 'apple-news' );
+ss_assert_same( array( 'https://live.example', 'https://news-api.apple.com' ), get_option( Safety::OPT_BLOCK_HTTP ), 'opening it twice lists it once' );
+ss_assert( ! is_wp_error( Safety::allow_connection( 'jetpack' ) ), 'Jetpack can be opened where there is no wp-config.php block to change' );
+ss_assert( in_array( 'https://jetpack.wordpress.com', (array) get_option( Safety::OPT_BLOCK_HTTP ), true ), 'and WordPress.com joins the allowlist' );
+// Offline mode set through the WP-CLI fallback, which cannot be undone
+// here (no wp-config.php under the test ABSPATH): the action fails, and
+// must leave WordPress.com as blocked as it found it.
+update_option( Safety::OPT_BLOCK_HTTP, array( 'https://live.example' ) );
+update_option( Safety::OPT_APPLIED_CONFIG, array( 'JETPACK_DEV_DEBUG' ) );
+ss_assert( is_wp_error( Safety::allow_connection( 'jetpack' ) ), 'opening Jetpack fails when its offline mode cannot be lifted' );
+ss_assert_same( array( 'https://live.example' ), get_option( Safety::OPT_BLOCK_HTTP ), 'and WordPress.com stays blocked: a failed action opens nothing' );
+delete_option( Safety::OPT_APPLIED_CONFIG );
+ss_assert_same( 'no_hub', is_wp_error( Safety::allow_connection( 'manager' ) ) ? Safety::allow_connection( 'manager' )->get_error_code() : null, 'Newspack Manager is not opened without a hub address of the sandbox\'s own' );
+
+$safety_running_job = \SandboxSync\Job::create( array(), 1, false );
+\SandboxSync\Job::save( $safety_running_job );
+ss_assert_same( 'job_running', is_wp_error( Safety::allow_connection( 'stripe' ) ) ? Safety::allow_connection( 'stripe' )->get_error_code() : null, 'nothing is opened while a sync is running: the sync owns the allowlist' );
+
+ss_test_reset_options();
+\SandboxSync\Auth::set_sandbox_flag( true );
+update_option( \SandboxSync\Connections::OPT_STATE, \SandboxSync\Connections::state_to_store( array( 'stripe' => 'erased_first_sync' ) ) );
+ss_assert( is_string( Safety::allow_connection( 'stripe' ) ), 'a sandbox that does not block outbound requests has nothing to open' );
+ss_assert_same( false, get_option( Safety::OPT_BLOCK_HTTP ), 'and gets no allowlist it did not have' );
+ss_test_reset_options();
+

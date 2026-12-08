@@ -115,6 +115,15 @@ class CLI {
 	 * [--no-safety]
 	 * : Apply no safety rules (also clears the email block / config
 	 *   constants from previous syncs). Production credentials stay live!
+	 *   The sandbox's connections are still handled: see
+	 *   --erase-connections.
+	 *
+	 * [--erase-connections=<connections>]
+	 * : Comma-separated connections of this sandbox to erase, or "all":
+	 *   jetpack, apple-news, esp, stripe, manager. By default each one is
+	 *   kept when it is the sandbox's own: an earlier sync has erased it
+	 *   once, and its settings are not the same account as live's. Live's
+	 *   connections never stay either way.
 	 *
 	 * [--plugins=<tops>]
 	 * : Comma-separated plugin directories (or single-file names) to sync;
@@ -178,6 +187,21 @@ class CLI {
 		}
 		if ( ! empty( $assoc_args['constants'] ) && is_string( $assoc_args['constants'] ) ) {
 			$options['config_constants'] = array_map( 'trim', explode( ',', $assoc_args['constants'] ) );
+		}
+		// Given without a list, the flag would erase nothing while reading as
+		// if it erased everything: refuse it.
+		if ( isset( $assoc_args['erase-connections'] ) && ( ! is_string( $assoc_args['erase-connections'] ) || '' === trim( $assoc_args['erase-connections'] ) ) ) {
+			\WP_CLI::error( sprintf( '--erase-connections needs a list of connections, or "all". Known connections: %s.', implode( ', ', Connections::keys() ) ) );
+		}
+		if ( ! empty( $assoc_args['erase-connections'] ) && is_string( $assoc_args['erase-connections'] ) ) {
+			$erase   = 'all' === trim( $assoc_args['erase-connections'] )
+				? Connections::keys()
+				: array_values( array_filter( array_map( 'trim', explode( ',', $assoc_args['erase-connections'] ) ) ) );
+			$unknown = array_diff( $erase, Connections::keys() );
+			if ( ! empty( $unknown ) ) {
+				\WP_CLI::error( sprintf( 'Unknown connection(s): %s. Known connections: %s.', implode( ', ', $unknown ), implode( ', ', Connections::keys() ) ) );
+			}
+			$options['connections'] = array_values( array_diff( Connections::keys(), $erase ) );
 		}
 
 		// The one case in which a sync still removes plugins and themes that
@@ -308,6 +332,34 @@ class CLI {
 	}
 
 	/**
+	 * Lets one sandbox connection reach its service until the next sync, to
+	 * set it up (run on the sandbox).
+	 *
+	 * A sync erases a connection the first time it meets it, and blocks
+	 * outbound requests, so the service cannot be connected again without
+	 * this. For Jetpack it also lifts offline mode. The next sync closes the
+	 * service again unless the connection is by then this sandbox's own.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <connection>
+	 * : One of: jetpack, apple-news, esp, stripe, manager.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp sandbox-sync allow-connection jetpack
+	 *
+	 * @subcommand allow-connection
+	 */
+	public function allow_connection( $args ) {
+		$result = Safety::allow_connection( isset( $args[0] ) ? (string) $args[0] : '' );
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		\WP_CLI::success( $result );
+	}
+
+	/**
 	 * Lists wp-config.php constants the live site offers for replication
 	 * (run on the sandbox).
 	 *
@@ -405,6 +457,7 @@ class CLI {
 						'paired_sources' => $paired_summary,
 						'job'            => Job::public_state( Job::get() ),
 						'last_report'    => get_option( Sync_Runner::OPT_LAST_REPORT ),
+						'connections'    => Connections::record(),
 					)
 				)
 			);
@@ -467,6 +520,10 @@ class CLI {
 				\WP_CLI::log( '              plugins: ' . Plugin_Compare::describe( $report['plugin_changes'], Job::S_DONE ) . '.' );
 			}
 		}
+		$connections = Connections::describe( Connections::record() );
+		if ( '' !== $connections ) {
+			\WP_CLI::log( 'Connections:  ' . $connections . '.' );
+		}
 	}
 
 	/**
@@ -509,6 +566,11 @@ class CLI {
 			);
 			if ( isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ) {
 				\WP_CLI::log( '    plugins: ' . Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ), $report ) . '.' );
+			}
+			// Only a finished sync left its outcomes in place: a failed one was rolled back.
+			$connections = Job::S_DONE === ( $report['status'] ?? '' ) ? Connections::describe( $report['connections'] ?? null ) : '';
+			if ( '' !== $connections ) {
+				\WP_CLI::log( '    connections: ' . $connections . '.' );
 			}
 		}
 	}

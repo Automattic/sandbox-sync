@@ -127,6 +127,11 @@ function updateHints() {
 	document.getElementById( 'sbs-schema-only-hint' ).textContent = schemaOnly.length ? schemaOnly.length + ' table(s)' : 'none';
 	const safetyChecked = document.querySelectorAll( '.sbs-safety:checked' ).length;
 	document.getElementById( 'sbs-safety-hint' ).textContent = safetyChecked + ' of ' + document.querySelectorAll( '.sbs-safety' ).length + ' rules';
+	const connectionsHint = document.getElementById( 'sbs-connections-hint' );
+	if ( connectionsHint ) {
+		const erased = Array.from( document.querySelectorAll( '.sbs-connection' ) ).filter( ( el ) => ! el.checked ).map( ( el ) => el.dataset.label );
+		connectionsHint.textContent = erased.length ? 'erased: ' + erased.join( ', ' ) : 'kept when this sandbox\'s own';
+	}
 }
 
 // Year checkboxes mirror their months (indeterminate on a mix),
@@ -361,12 +366,63 @@ document.addEventListener( 'change', ( event ) => {
 			if ( box.value === event.target.value ) { box.checked = event.target.checked; }
 		} );
 	}
-	if ( event.target.matches( '.sbs-plugin, .sbs-constant, .sbs-safety, .sbs-uploads-month, #sbs-uploads-other' ) ) { updateHints(); }
+	if ( event.target.matches( '.sbs-plugin, .sbs-constant, .sbs-safety, .sbs-connection, .sbs-uploads-month, #sbs-uploads-other' ) ) { updateHints(); }
 } );
 const excludedEl = document.getElementById( 'sbs-opt-excluded' );
 if ( excludedEl ) { excludedEl.addEventListener( 'input', updateHints ); }
 const schemaOnlyEl = document.getElementById( 'sbs-opt-schema-only' );
 if ( schemaOnlyEl ) { schemaOnlyEl.addEventListener( 'input', updateHints ); }
+
+// -- Sandbox connections ---------------------------------------------
+
+// Renders one row per connection: its tickbox, where the last sync left it,
+// what to watch out for, and the action that opens its service for setup. A
+// box the user had unticked stays unticked when the rows are read again.
+function renderConnections( connections ) {
+	const list = document.getElementById( 'sbs-connections-list' );
+	if ( ! list || ! connections ) { return; }
+	const unticked = Array.from( list.querySelectorAll( '.sbs-connection' ) ).filter( ( el ) => ! el.checked ).map( ( el ) => el.value );
+	list.innerHTML = Object.keys( connections ).map( ( key ) => {
+		const c = connections[ key ];
+		const warnings = ( c.warnings || [] ).map( ( text ) => '<br><span class="sbs-connection-warning">' + esc( text ) + '</span>' ).join( '' );
+		const action = c.open
+			? ''
+			: ( c.can_open
+				? '<span class="sbs-connection-action"><button type="button" class="button button-small sbs-allow-connection" data-key="' + esc( key ) + '">Allow ' + esc( c.label ) + ' until the next sync</button>'
+					+ '<span class="description">Its service is blocked on this sandbox. Allow it to set the connection up.</span></span>'
+				: '' );
+		return '<label class="sbs-rule"><input type="checkbox" class="sbs-connection" value="' + esc( key ) + '" data-label="' + esc( c.label ) + '"' + ( unticked.includes( key ) ? '' : ' checked' ) + '>'
+			+ '<span><strong>' + esc( c.label ) + '</strong><br>'
+			+ '<span class="description">' + esc( c.help ) + '</span><br>'
+			+ '<span class="sbs-connection-state">' + esc( c.state ) + '</span>'
+			+ warnings + action + '</span></label>';
+	} ).join( '' );
+}
+
+// A sync that just ended, or a setup action, changed what the rows say.
+function refreshConnections() {
+	if ( ! document.getElementById( 'sbs-connections-list' ) ) { return; }
+	post( { op: 'connection_status' } ).then( ( res ) => {
+		if ( res.success ) {
+			renderConnections( res.data.connections );
+			updateHints();
+		}
+	} ).catch( () => {} );
+}
+
+document.addEventListener( 'click', ( event ) => {
+	const button = event.target.closest( '.sbs-allow-connection' );
+	if ( ! button ) { return; }
+	event.preventDefault();
+	button.disabled = true;
+	post( { op: 'allow_connection', key: button.dataset.key } ).then( ( res ) => {
+		notice( res.data.message, res.success );
+		button.disabled = false;
+		if ( res.success ) { refreshConnections(); }
+	} ).catch( ( err ) => { button.disabled = false; fail( err ); } );
+} );
+
+renderConnections( config.connections );
 
 // -- Job panel -------------------------------------------------------
 
@@ -401,8 +457,15 @@ function renderJob( job ) {
 	document.getElementById( 'sbs-job-id' ).textContent = job.id;
 
 	const active  = 'running' === job.status;
-	// A sync that just ended changed the sandbox side of the plugin rows.
-	if ( jobIsActive && ! active ) { refreshPlugins(); }
+	// A job this page saw running that is no longer: it ended just now. A
+	// finished job found on page load is old news and announces nothing.
+	const justEnded = jobIsActive && ! active;
+	// A sync that just ended changed the sandbox side of the plugin rows,
+	// and where each connection stands.
+	if ( justEnded ) {
+		refreshPlugins();
+		refreshConnections();
+	}
 	jobIsActive = active;
 	const current = job.steps[ job.current ];
 	const uploadsActive = active && current && (
@@ -474,7 +537,12 @@ function renderJob( job ) {
 	if ( ! active && pollTimer ) {
 		clearTimeout( pollTimer );
 		pollTimer = null;
-		if ( 'done' === job.status ) { notice( 'Sync complete.', true ); }
+	}
+	// Announced on the change of state, not on the poll timer: the timer is
+	// already cleared by the time the poll that finds the job ended returns.
+	if ( justEnded ) {
+		// With the connections the sync was asked to keep and did not, and why.
+		if ( 'done' === job.status ) { notice( [ 'Sync complete.' ].concat( job.connection_notices || [] ).join( ' ' ), true ); }
 		if ( 'failed' === job.status ) {
 			notice( 'Sync failed: ' + job.error + ( job.error_info ? ' — ' + job.error_info.remediation : '' ), false );
 		}
@@ -534,6 +602,11 @@ onClick( 'sbs-start', () => {
 		safety: safety,
 		config_constants: constants,
 	};
+	// Left out when the rows are not on the page: the sync then keeps all.
+	const connectionBoxes = Array.from( document.querySelectorAll( '.sbs-connection' ) );
+	if ( connectionBoxes.length ) {
+		options.connections = connectionBoxes.filter( ( el ) => el.checked ).map( ( el ) => el.value );
+	}
 
 	// Plugins: omit when everything (or nothing loaded yet) is
 	// checked, so new plugins on live are included by default.
