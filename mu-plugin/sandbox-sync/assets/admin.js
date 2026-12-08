@@ -23,9 +23,10 @@ function post( data ) {
 		);
 }
 
+// ok: true for success, false for an error, 'info' for neither.
 function notice( message, ok ) {
 	const el = document.getElementById( 'sbs-notice' );
-	el.className = 'notice ' + ( ok ? 'notice-success' : 'notice-error' );
+	el.className = 'notice ' + ( 'info' === ok ? 'notice-info' : ( ok ? 'notice-success' : 'notice-error' ) );
 	el.style.display = '';
 	el.querySelector( 'p' ).textContent = message;
 }
@@ -101,15 +102,8 @@ function esc( text ) {
 	return div.innerHTML;
 }
 
-// Figures measured for one selection say nothing about another: any change
-// of the options puts back the line the page opened with.
-function resetDiskHint() {
-	const hint = document.getElementById( 'sbs-disk-hint' );
-	if ( hint && hint.dataset.initial ) { hint.textContent = hint.dataset.initial; }
-}
-
 function updateHints() {
-	resetDiskHint();
+	scheduleDiskCheck();
 	const pluginBoxes = document.querySelectorAll( '.sbs-plugin' );
 	const pluginsChecked = document.querySelectorAll( '.sbs-plugin:checked' ).length;
 	const pluginsHint = document.getElementById( 'sbs-plugins-hint' );
@@ -375,7 +369,7 @@ document.addEventListener( 'change', ( event ) => {
 		} );
 	}
 	if ( event.target.matches( '.sbs-plugin, .sbs-constant, .sbs-safety, .sbs-connection, .sbs-uploads-month, #sbs-uploads-other' ) ) { updateHints(); }
-	if ( event.target.matches( '.sbs-opt, #sbs-opt-incremental' ) ) { resetDiskHint(); }
+	if ( event.target.matches( '.sbs-opt, .sbs-opt-dir, #sbs-opt-incremental, #sbs-opt-uploads-audit' ) ) { scheduleDiskCheck(); }
 } );
 const excludedEl = document.getElementById( 'sbs-opt-excluded' );
 if ( excludedEl ) { excludedEl.addEventListener( 'input', updateHints ); }
@@ -552,6 +546,9 @@ function renderJob( job ) {
 	if ( justEnded ) {
 		// With the connections the sync was asked to keep and did not, and why.
 		if ( 'done' === job.status ) { notice( [ 'Sync complete.' ].concat( job.connection_notices || [] ).join( ' ' ), true ); }
+		// The sync used space and changed what the next one would copy.
+		diskCheck = null;
+		scheduleDiskCheck();
 		if ( 'failed' === job.status ) {
 			notice( 'Sync failed: ' + job.error + ( job.error_info ? ' — ' + job.error_info.remediation : '' ), false );
 		}
@@ -595,7 +592,8 @@ function resolveExcluded( lines ) {
 	return resolved;
 }
 
-onClick( 'sbs-start', () => {
+// The options a sync started now would get, read from the form.
+function collectOptions() {
 	const dirs = Array.from( document.querySelectorAll( '.sbs-opt-dir:checked' ) ).map( ( el ) => el.value );
 	const safety = Array.from( document.querySelectorAll( '.sbs-safety:checked' ) ).map( ( el ) => el.value );
 	const constants = Array.from( document.querySelectorAll( '.sbs-constant:checked' ) ).map( ( el ) => el.value );
@@ -629,7 +627,100 @@ onClick( 'sbs-start', () => {
 	if ( uploadsScope !== null ) {
 		options.uploads_scope = uploadsScope;
 	}
+	return options;
+}
 
+// -- Free space before a sync ----------------------------------------
+//
+// Compared ahead of Start: when the page opens and shortly after the
+// selection changes, so that Start finds the answer ready and opens the
+// confirmation at once. Counting live's files can take seconds. The server
+// keeps the counts for a few minutes and compares again when the sync
+// starts, so this only saves the wait; it is not what refuses.
+
+let diskCheck = null; // { key, state: running|done|failed, refusal, at }
+let diskTimer = null;
+let diskNotice = false;
+
+// Only the options that change what the files take.
+function diskKey( options ) {
+	return JSON.stringify( [ options.dirs, options.incremental, options.uploads_fast, options.uploads_full_audit, options.plugins || null, options.uploads_scope || null ] );
+}
+
+function diskHint( text ) {
+	const hint = document.getElementById( 'sbs-disk-hint' );
+	if ( hint ) { hint.textContent = text; }
+}
+
+// A refusal or a "still comparing" notice is about one selection.
+function clearDiskNotice() {
+	if ( ! diskNotice ) { return; }
+	document.getElementById( 'sbs-notice' ).style.display = 'none';
+	diskNotice = false;
+}
+
+function diskFresh( options ) {
+	return !! diskCheck && diskCheck.key === diskKey( options )
+		&& ( 'running' === diskCheck.state || Date.now() - diskCheck.at < ( config.diskTtl || 180 ) * 1000 - 15000 );
+}
+
+function scheduleDiskCheck() {
+	if ( ! document.getElementById( 'sbs-start' ) ) { return; }
+	clearTimeout( diskTimer );
+	diskTimer = setTimeout( () => {
+		const options = collectOptions();
+		if ( diskFresh( options ) ) { return; }
+		clearDiskNotice();
+		runDiskCheck( options );
+	}, 800 );
+}
+
+function runDiskCheck( options ) {
+	clearTimeout( diskTimer );
+	const key = diskKey( options );
+	const current = { key: key, state: 'running', refusal: '', at: Date.now() };
+	diskCheck = current;
+	if ( ! options.dirs.length ) {
+		current.state = 'done';
+		return;
+	}
+	diskHint( 'Comparing the selected files with free space on the sandbox…' );
+	const finish = ( state, text, refusal ) => {
+		if ( diskCheck !== current ) { return; } // The selection changed since.
+		current.state = state;
+		current.refusal = refusal || '';
+		current.at = Date.now();
+		diskHint( text );
+		if ( diskNotice ) { clearDiskNotice(); }
+	};
+	post( { op: 'disk_check', options: JSON.stringify( options ) } )
+		.then( ( res ) => {
+			if ( ! res.success ) { return finish( 'failed', 'Free space not compared: ' + ( res.data && res.data.message ? res.data.message : 'the check failed.' ) ); }
+			finish( 'done', ( res.data.lines || [] ).join( ' ' ), res.data.refusal );
+		} )
+		.catch( ( err ) => finish( 'failed', 'Free space not compared: ' + ( err && err.message ? err.message : 'the check failed.' ) ) );
+}
+
+// The refusal, with the choice to start the same selection anyway.
+function diskRefusalNotice( message, startAnyway ) {
+	notice( message, false );
+	diskNotice = true;
+	const button = document.createElement( 'button' );
+	button.type = 'button';
+	button.className = 'button';
+	button.style.marginLeft = '8px';
+	button.textContent = 'Start anyway';
+	button.addEventListener( 'click', () => {
+		clearDiskNotice();
+		startAnyway();
+	} );
+	document.getElementById( 'sbs-notice' ).querySelector( 'p' ).appendChild( button );
+}
+
+onClick( 'sbs-start', () => {
+	const options = collectOptions();
+	const dirs = options.dirs;
+	const safety = options.safety;
 	const background = document.getElementById( 'sbs-opt-background' ).checked;
 
 	// A short notice, not an account of the run: what is replaced, and the
@@ -646,45 +737,42 @@ onClick( 'sbs-start', () => {
 		+ text.notice.replace( '%s', replaced ) + '\n'
 		+ firstSyncNotice( dirs, options.plugins )
 		+ ( safety.length ? '' : '\n' + text.safety_none.charAt( 0 ).toUpperCase() + text.safety_none.slice( 1 ) + '\n' );
-	const start = () => {
+	const start = ( anyway ) => {
 		if ( ! window.confirm( summary.trim() ) ) { return; }
-		post( { op: 'start_job', options: JSON.stringify( options ), background: background ? '1' : '0' } )
+		const sent = anyway ? Object.assign( {}, options, { skip_disk_check: true } ) : options;
+		post( { op: 'start_job', options: JSON.stringify( sent ), background: background ? '1' : '0' } )
 			.then( ( res ) => {
-				if ( ! res.success ) { return notice( res.data.message, false ); }
+				if ( ! res.success ) {
+					// The server compared again, with free space read now.
+					if ( res.data && res.data.disk ) {
+						diskHint( ( res.data.disk.lines || [] ).join( ' ' ) );
+						return diskRefusalNotice( res.data.disk.refusal, () => start( true ) );
+					}
+					return notice( res.data.message, false );
+				}
+				clearDiskNotice();
 				renderedLogLines = 0;
 				document.getElementById( 'sbs-log' ).textContent = '';
 				renderJob( res.data.job );
 				startPolling();
 			} ).catch( fail );
 	};
-	if ( ! dirs.length ) { return start(); }
+	if ( ! dirs.length ) { return start( false ); }
 
-	// Free space is compared here, before the confirmation, and not on every
-	// change of the form: counting live's files takes seconds. The figures go
-	// on the line under the button; a selection that does not fit is refused
-	// with a notice on the page, and the confirmation stays as it is. A check
-	// that cannot be made does not hold the sync back.
-	const startButton = document.getElementById( 'sbs-start' );
-	const hint = document.getElementById( 'sbs-disk-hint' );
-	const notCompared = ( why ) => {
-		if ( hint ) { hint.textContent = 'Free space not compared: ' + why; }
-		start();
-	};
-	startButton.disabled = true;
-	if ( hint ) { hint.textContent = 'Comparing the selected files with free space on the sandbox…'; }
-	post( { op: 'disk_check', options: JSON.stringify( options ) } )
-		.then( ( res ) => {
-			startButton.disabled = false;
-			if ( ! res.success ) { return notCompared( res.data && res.data.message ? res.data.message : 'the check failed.' ); }
-			if ( hint ) { hint.textContent = ( res.data.lines || [] ).join( ' ' ); }
-			if ( res.data.refusal ) { return notice( res.data.refusal, false ); }
-			start();
-		} )
-		.catch( ( err ) => {
-			startButton.disabled = false;
-			notCompared( err && err.message ? err.message : 'the check failed.' );
-		} );
+	// The confirmation opens only on a comparison already made: a popup
+	// opened after a wait of seconds may be suppressed by the browser.
+	if ( ! diskFresh( options ) ) { runDiskCheck( options ); }
+	if ( 'running' === diskCheck.state ) {
+		notice( 'Free space is still being compared with the selected files. Press Start again when the line under the button shows the result.', 'info' );
+		diskNotice = true;
+		return;
+	}
+	if ( diskCheck.refusal ) { return diskRefusalNotice( diskCheck.refusal, () => start( true ) ); }
+	clearDiskNotice();
+	start( false );
 } );
+
+if ( document.getElementById( 'sbs-start' ) ) { scheduleDiskCheck(); }
 
 onClick( 'sbs-cancel', () => {
 	if ( ! window.confirm( 'Request cancellation? The worker will stop at a safe checkpoint and roll back activated database/files.' ) ) { return; }
