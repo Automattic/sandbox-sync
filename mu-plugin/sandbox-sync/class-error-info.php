@@ -12,7 +12,7 @@ class Error_Info {
 
 	/** Codes whose next step is not their category's. */
 	const CODE_REMEDIATION = array(
-		'database_left_swapped' => 'Run a new sync to bring the sandbox to a safe state, or put its earlier tables back as docs/RECOVERY.md describes.',
+		'database_left_swapped' => 'Run a sync with the database to bring the sandbox to a safe state, or put its earlier tables back with wp sandbox-sync restore-earlier-tables (docs/RECOVERY.md).',
 	);
 
 	/** Converts a WP_Error into a redacted, actionable public record. */
