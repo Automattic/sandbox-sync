@@ -150,6 +150,14 @@ class Admin_Page {
 						'channel'   => $compared['channel'],
 						'constants' => $constants['constants'],
 						'uploads'   => $uploads,
+						// What the pickers tick: the last sync's selection
+						// applied to live's current lists.
+						'picked'    => Remembered_Options::picked(
+							Remembered_Options::form_state(),
+							wp_list_pluck( (array) $plugins['plugins'], 'top' ),
+							$uploads,
+							wp_list_pluck( (array) $constants['constants'], 'name' )
+						),
 						// Sandbox-only plugins and themes a sync started now would keep,
 						// and those it would still remove while no sync is recorded.
 						'kept'                => Sync_Runner::preview_kept( $plugins ),
@@ -317,6 +325,9 @@ class Admin_Page {
 		$sandboxes   = Auth::get_sandboxes();
 		$is_sandbox  = Auth::is_sandbox_site();
 		$job         = Job::get();
+		// The form opens with the options of the last sync started here.
+		$sync_options = Remembered_Options::page_config();
+		$form         = $sync_options['state'];
 		$admin_config = wp_json_encode(
 			array(
 				// What the start confirmation says about a first sync until live
@@ -331,6 +342,7 @@ class Admin_Page {
 				'connections' => Connections::status(),
 				// How long a free space comparison stays good for Start.
 				'diskTtl'     => Disk_Space::CACHE_TTL,
+				'syncOptions' => $sync_options,
 			),
 			JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
 		);
@@ -436,19 +448,24 @@ class Admin_Page {
 						<p class="description" id="sbs-flag-warning" style="color:#b32d2e;<?php echo $is_sandbox ? 'display:none;' : ''; ?>">Syncing is blocked until this flag is enabled (direction guardrail).</p>
 
 						<h3>Sync options</h3>
-						<p>
-							<label><input type="checkbox" class="sbs-opt" id="sbs-opt-db" checked> Database</label>
-							&nbsp; <label><input type="checkbox" class="sbs-opt sbs-opt-dir" value="plugins" checked> plugins/</label>
-							&nbsp; <label><input type="checkbox" class="sbs-opt sbs-opt-dir" value="mu-plugins" checked> mu-plugins/</label>
-							&nbsp; <label><input type="checkbox" class="sbs-opt sbs-opt-dir" value="themes" checked> themes/</label>
-							&nbsp; <label><input type="checkbox" class="sbs-opt sbs-opt-dir" value="uploads" checked> uploads/</label>
+						<p class="description" id="sbs-remembered"<?php echo $sync_options['remembered'] ? '' : ' style="display:none;"'; ?>>
+							<span id="sbs-remembered-text">
+							<?php echo esc_html( Remembered_Options::summary( $sync_options ) ); ?>
+							</span>
+							<a href="#" id="sbs-reset-options"<?php echo $sync_options['differences'] ? '' : ' style="display:none;"'; ?>>Reset to defaults</a>
 						</p>
 						<p>
-							<label><input type="checkbox" id="sbs-opt-incremental" checked> Skip unchanged tables and files</label><br>
+							<label><input type="checkbox" class="sbs-opt" id="sbs-opt-db" <?php checked( $form['db'] ); ?>> Database</label>
+							<?php foreach ( Source_Endpoints::SYNCABLE_DIRS as $dir ) : ?>
+								&nbsp; <label><input type="checkbox" class="sbs-opt sbs-opt-dir" value="<?php echo esc_attr( $dir ); ?>" <?php checked( in_array( $dir, $form['dirs'], true ) ); ?>> <?php echo esc_html( $dir ); ?>/</label>
+							<?php endforeach; ?>
+						</p>
+						<p>
+							<label><input type="checkbox" id="sbs-opt-incremental" <?php checked( $form['incremental'] ); ?>> Skip unchanged tables and files</label><br>
 							<span class="description">Changed tables and files are replaced with the live version, posts one at a time; sandbox edits in what is replaced are lost. Untick to replace everything selected.</span>
 						</p>
 						<p>
-							<label><input type="checkbox" id="sbs-opt-background" checked> Run in background (keeps going if you close this tab)</label>
+							<label><input type="checkbox" id="sbs-opt-background" <?php checked( $form['background'] ); ?>> Run in background (keeps going if you close this tab)</label>
 						</p>
 						<p>
 							<label><input type="checkbox" id="sbs-opt-uploads-audit"> Rescan all selected uploads folders (advanced)</label>
@@ -497,15 +514,15 @@ class Admin_Page {
 								<summary>Excluded tables <span class="sbs-acc-hint" id="sbs-excluded-hint">none</span></summary>
 								<div class="sbs-acc-body">
 									<p class="description">One table per line, without the prefix (e.g. <code>actionscheduler_logs</code>). Excluded tables keep their current sandbox content. The summary line above names any entry that is not a table here.</p>
-									<textarea id="sbs-opt-excluded" rows="3" style="width:100%;"></textarea>
+									<textarea id="sbs-opt-excluded" rows="3" style="width:100%;"><?php echo esc_textarea( implode( "\n", $form['excluded_tables'] ) ); ?></textarea>
 								</div>
 							</details>
 
 							<details class="sbs-acc">
-								<summary>Schema-only tables <span class="sbs-acc-hint" id="sbs-schema-only-hint"><?php echo count( Sync_Runner::DEFAULT_SCHEMA_ONLY_TABLES ); ?> table(s)</span></summary>
+								<summary>Schema-only tables <span class="sbs-acc-hint" id="sbs-schema-only-hint"><?php echo esc_html( $form['schema_only_tables'] ? count( $form['schema_only_tables'] ) . ' table(s)' : 'none' ); ?></span></summary>
 								<div class="sbs-acc-body">
 									<p class="description">One table per line, without the prefix. These tables are recreated atomically from the live schema but contain no live rows. Use this for disposable logs, caches, recovery data and other tables whose production contents should not enter the sandbox.</p>
-									<textarea id="sbs-opt-schema-only" rows="3" style="width:100%;"><?php echo esc_textarea( implode( "\n", Sync_Runner::DEFAULT_SCHEMA_ONLY_TABLES ) ); ?></textarea>
+									<textarea id="sbs-opt-schema-only" rows="3" style="width:100%;"><?php echo esc_textarea( implode( "\n", $form['schema_only_tables'] ) ); ?></textarea>
 								</div>
 							</details>
 
@@ -517,13 +534,14 @@ class Admin_Page {
 								</div>
 							</details>
 
-							<details class="sbs-acc">
+							<?php // Open when the last sync left out a rule that is on by default, so the unticked box is seen. ?>
+							<details class="sbs-acc"<?php echo array_diff( Safety::default_keys(), $form['safety'] ) ? ' open' : ''; ?>>
 								<summary>Sandbox safety (keep/omit) <span class="sbs-acc-hint" id="sbs-safety-hint"></span></summary>
 								<div class="sbs-acc-body">
 									<p class="description">Applied after guarded database activation, before ordinary traffic resumes. These rules neutralize production integrations and secrets; they do <strong>not</strong> rewrite users or editorial content. Each checkbox describes exactly what it changes.</p>
 									<?php foreach ( Safety::rules() as $key => $rule ) : ?>
 										<label class="sbs-rule">
-											<input type="checkbox" class="sbs-safety" value="<?php echo esc_attr( $key ); ?>" <?php checked( $rule['default'] ); ?>>
+											<input type="checkbox" class="sbs-safety" value="<?php echo esc_attr( $key ); ?>" <?php checked( in_array( $key, $form['safety'], true ) ); ?>>
 											<span>
 												<strong><?php echo esc_html( $rule['label'] ); ?></strong><br>
 												<span class="description"><?php echo esc_html( $rule['desc'] ); ?></span>

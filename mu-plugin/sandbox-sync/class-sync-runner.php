@@ -519,14 +519,113 @@ class Sync_Runner {
 	}
 
 	/**
+	 * The options of a start request as a job keeps them: known values only,
+	 * defaults for what is missing. Also reads back the remembered options
+	 * of the last sync (Remembered_Options), so both are cleaned alike.
+	 *
+	 * @param array $options Partial options, merged over defaults.
+	 * @return array
+	 */
+	public static function clean_options( $options ) {
+		$defaults = self::default_options();
+		$clean    = array(
+			'db'                 => ! empty( $options['db'] ),
+			'incremental'        => ! empty( $options['incremental'] ),
+			'uploads_fast'       => ! array_key_exists( 'uploads_fast', $options ) || ! empty( $options['uploads_fast'] ),
+			'uploads_full_audit' => ! empty( $options['uploads_full_audit'] ),
+			'uploads_adopt'      => ! empty( $options['uploads_adopt'] ),
+			'dirs'               => array(),
+			'excluded_tables'    => array(),
+			'schema_only_tables' => array(),
+		);
+		$dirs     = isset( $options['dirs'] ) && is_array( $options['dirs'] ) ? $options['dirs'] : $defaults['dirs'];
+		foreach ( $dirs as $dir ) {
+			if ( in_array( $dir, Source_Endpoints::SYNCABLE_DIRS, true ) ) {
+				$clean['dirs'][] = $dir;
+			}
+		}
+		// The same reading of the entries as the start confirmation gave.
+		$local_tables             = Start_Confirmation::local_tables();
+		$excluded                 = Start_Confirmation::resolve_excluded( isset( $options['excluded_tables'] ) ? $options['excluded_tables'] : array(), $local_tables['tables'], $local_tables['prefix'] );
+		$clean['excluded_tables'] = array_merge( $excluded['kept'], $excluded['unknown'] );
+		$schema_only = isset( $options['schema_only_tables'] ) && is_array( $options['schema_only_tables'] )
+			? $options['schema_only_tables']
+			: $defaults['schema_only_tables'];
+		foreach ( array_filter( $schema_only, 'is_scalar' ) as $suffix ) {
+			$suffix = strtolower( trim( (string) $suffix ) );
+			if ( '' !== $suffix
+				&& preg_match( '/^[a-z0-9_]+$/', $suffix )
+				&& ! in_array( $suffix, $clean['excluded_tables'], true ) ) {
+				$clean['schema_only_tables'][] = $suffix;
+			}
+		}
+		$clean['excluded_tables']    = array_values( array_unique( $clean['excluded_tables'] ) );
+		$clean['schema_only_tables'] = array_values( array_unique( $clean['schema_only_tables'] ) );
+
+		// Safety rules: only known keys pass through. Absent key = defaults;
+		// an explicit empty array means "apply no rules" (still clears the
+		// email block / constants set by earlier syncs).
+		$clean['safety'] = array();
+		$safety          = array_key_exists( 'safety', $options ) && is_array( $options['safety'] ) ? $options['safety'] : $defaults['safety'];
+		foreach ( array_filter( $safety, 'is_string' ) as $key ) {
+			if ( array_key_exists( $key, Safety::rules() ) ) {
+				$clean['safety'][] = $key;
+			}
+		}
+
+		// Per-plugin selection: null/absent = all plugins.
+		$clean['plugins'] = null;
+		if ( isset( $options['plugins'] ) && is_array( $options['plugins'] ) ) {
+			$clean['plugins'] = array();
+			foreach ( array_filter( $options['plugins'], 'is_scalar' ) as $top ) {
+				$top = basename( trim( (string) $top ) );
+				if ( '' !== $top && preg_match( '/^[A-Za-z0-9._-]+$/', $top ) ) {
+					$clean['plugins'][] = $top;
+				}
+			}
+		}
+
+		// Uploads date scopes: null/absent = everything.
+		$clean['uploads_scope'] = null;
+		if ( isset( $options['uploads_scope'] ) && is_array( $options['uploads_scope'] ) ) {
+			$clean['uploads_scope'] = array();
+			foreach ( array_filter( $options['uploads_scope'], 'is_scalar' ) as $scope ) {
+				$scope = trim( (string) $scope );
+				if ( Uploads_State::valid_selection_entry( $scope ) ) {
+					$clean['uploads_scope'][] = $scope;
+				}
+			}
+		}
+
+		// Live wp-config.php constants to replicate (validated again against
+		// the source's offered list when the safety step runs).
+		$clean['config_constants'] = array();
+		if ( isset( $options['config_constants'] ) && is_array( $options['config_constants'] ) ) {
+			foreach ( array_filter( $options['config_constants'], 'is_scalar' ) as $name ) {
+				$name = trim( (string) $name );
+				if ( preg_match( '/^[A-Za-z_][A-Za-z0-9_]*$/', $name ) ) {
+					$clean['config_constants'][] = $name;
+				}
+			}
+		}
+
+		// Sandbox connections to keep: absent = all of them.
+		$clean['connections'] = Connections::clean_selection( array_key_exists( 'connections', $options ) ? $options['connections'] : null );
+
+		return $clean;
+	}
+
+	/**
 	 * Creates a new sync job after checking the direction guardrails.
 	 *
-	 * @param array $options    Partial options, merged over defaults.
-	 * @param bool  $background Schedule the cron worker.
-	 * @param int   $user_id    Admin whose session survives the swap.
+	 * @param array  $options    Partial options, merged over defaults.
+	 * @param bool   $background Schedule the cron worker.
+	 * @param int    $user_id    Admin whose session survives the swap.
+	 * @param string $via        'page' or 'cli': where the sync was started,
+	 *                           for the options the form remembers.
 	 * @return array|\WP_Error The created job.
 	 */
-	public static function start_job( $options, $background, $user_id ) {
+	public static function start_job( $options, $background, $user_id, $via = 'page' ) {
 		$refusal = self::sync_refusal();
 		if ( is_wp_error( $refusal ) ) {
 			return $refusal;
@@ -589,90 +688,7 @@ class Sync_Runner {
 				}
 			}
 
-			$defaults = self::default_options();
-			$clean    = array(
-				'db'                 => ! empty( $options['db'] ),
-				'incremental'        => ! empty( $options['incremental'] ),
-				'uploads_fast'       => ! array_key_exists( 'uploads_fast', $options ) || ! empty( $options['uploads_fast'] ),
-				'uploads_full_audit' => ! empty( $options['uploads_full_audit'] ),
-				'uploads_adopt'      => ! empty( $options['uploads_adopt'] ),
-				'dirs'               => array(),
-				'excluded_tables'    => array(),
-				'schema_only_tables' => array(),
-			);
-			$dirs     = isset( $options['dirs'] ) && is_array( $options['dirs'] ) ? $options['dirs'] : $defaults['dirs'];
-			foreach ( $dirs as $dir ) {
-				if ( in_array( $dir, Source_Endpoints::SYNCABLE_DIRS, true ) ) {
-					$clean['dirs'][] = $dir;
-				}
-			}
-			// The same reading of the entries as the start confirmation gave.
-			$local_tables             = Start_Confirmation::local_tables();
-			$excluded                 = Start_Confirmation::resolve_excluded( isset( $options['excluded_tables'] ) ? $options['excluded_tables'] : array(), $local_tables['tables'], $local_tables['prefix'] );
-			$clean['excluded_tables'] = array_merge( $excluded['kept'], $excluded['unknown'] );
-			$schema_only = isset( $options['schema_only_tables'] ) && is_array( $options['schema_only_tables'] )
-				? $options['schema_only_tables']
-				: $defaults['schema_only_tables'];
-			foreach ( $schema_only as $suffix ) {
-				$suffix = strtolower( trim( (string) $suffix ) );
-				if ( '' !== $suffix
-					&& preg_match( '/^[a-z0-9_]+$/', $suffix )
-					&& ! in_array( $suffix, $clean['excluded_tables'], true ) ) {
-					$clean['schema_only_tables'][] = $suffix;
-				}
-			}
-			$clean['excluded_tables']    = array_values( array_unique( $clean['excluded_tables'] ) );
-			$clean['schema_only_tables'] = array_values( array_unique( $clean['schema_only_tables'] ) );
-
-			// Safety rules: only known keys pass through. Absent key = defaults;
-			// an explicit empty array means "apply no rules" (still clears the
-			// email block / constants set by earlier syncs).
-			$clean['safety'] = array();
-			$safety          = array_key_exists( 'safety', $options ) && is_array( $options['safety'] ) ? $options['safety'] : $defaults['safety'];
-			foreach ( $safety as $key ) {
-				if ( array_key_exists( $key, Safety::rules() ) ) {
-					$clean['safety'][] = $key;
-				}
-			}
-
-			// Per-plugin selection: null/absent = all plugins.
-			$clean['plugins'] = null;
-			if ( isset( $options['plugins'] ) && is_array( $options['plugins'] ) ) {
-				$clean['plugins'] = array();
-				foreach ( $options['plugins'] as $top ) {
-					$top = basename( trim( (string) $top ) );
-					if ( '' !== $top && preg_match( '/^[A-Za-z0-9._-]+$/', $top ) ) {
-						$clean['plugins'][] = $top;
-					}
-				}
-			}
-
-			// Uploads date scopes: null/absent = everything.
-			$clean['uploads_scope'] = null;
-			if ( isset( $options['uploads_scope'] ) && is_array( $options['uploads_scope'] ) ) {
-				$clean['uploads_scope'] = array();
-				foreach ( $options['uploads_scope'] as $scope ) {
-					$scope = trim( (string) $scope );
-					if ( Uploads_State::valid_selection_entry( $scope ) ) {
-						$clean['uploads_scope'][] = $scope;
-					}
-				}
-			}
-
-			// Live wp-config.php constants to replicate (validated again against
-			// the source's offered list when the safety step runs).
-			$clean['config_constants'] = array();
-			if ( isset( $options['config_constants'] ) && is_array( $options['config_constants'] ) ) {
-				foreach ( $options['config_constants'] as $name ) {
-					$name = trim( (string) $name );
-					if ( preg_match( '/^[A-Za-z_][A-Za-z0-9_]*$/', $name ) ) {
-						$clean['config_constants'][] = $name;
-					}
-				}
-			}
-
-			// Sandbox connections to keep: absent = all of them.
-			$clean['connections'] = Connections::clean_selection( array_key_exists( 'connections', $options ) ? $options['connections'] : null );
+			$clean = self::clean_options( $options );
 
 			if ( ! $clean['db'] && empty( $clean['dirs'] ) ) {
 				return new \WP_Error( 'nothing_selected', 'Nothing selected: enable the database and/or at least one directory.' );
@@ -714,6 +730,9 @@ class Sync_Runner {
 				)
 			);
 			Job::save( $job );
+			// The form opens with these next time. Kept in an option that
+			// survives the swap (Auth::preserved_option_names()).
+			Remembered_Options::remember( $clean, $background, $via );
 
 			if ( $background ) {
 				self::schedule_worker();

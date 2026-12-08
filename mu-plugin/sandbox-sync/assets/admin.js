@@ -5,6 +5,12 @@ const ajaxUrl = 'admin-ajax.php';
 const config = window.SandboxSyncAdmin || {};
 const nonce = config.nonce || '';
 const initialJob = config.initialJob || null;
+// The options of the last sync started on this sandbox, and the defaults for
+// the reset link (Remembered_Options::page_config()).
+const syncOptions = config.syncOptions || null;
+// The pickers open with the last sync's selection until the options are
+// reset: from then on they open with the defaults.
+let useRemembered = !! ( syncOptions && syncOptions.remembered );
 
 function post( data ) {
 	const body = new URLSearchParams( Object.assign( { action: 'sandbox_sync', _ajax_nonce: nonce }, data ) );
@@ -155,8 +161,11 @@ function syncYearBoxes() {
 	} );
 }
 
-function renderUploads( data ) {
+// picks: the periods to tick ('YYYY' for a year without months, 'YYYY/MM',
+// 'other'), or null to tick all.
+function renderUploads( data, picks ) {
 	const list = document.getElementById( 'sbs-uploads-list' );
+	const ticked = ( period ) => ( ! picks || picks.includes( period ) ? ' checked' : '' );
 	const years = ( data && data.years ) || [];
 	if ( ! years.length && ! ( data && data.other ) ) {
 		list.textContent = 'No uploads found on the live site.';
@@ -164,11 +173,11 @@ function renderUploads( data ) {
 	}
 	let html = years.map( ( y ) => {
 		const months = ( y.months || [] ).map( ( m ) =>
-			'<label class="sbs-chip"><input type="checkbox" class="sbs-uploads-month" data-year="' + esc( y.year ) + '" value="' + esc( y.year + '/' + m ) + '" checked> ' + esc( m ) + '</label>'
+			'<label class="sbs-chip"><input type="checkbox" class="sbs-uploads-month" data-year="' + esc( y.year ) + '" value="' + esc( y.year + '/' + m ) + '"' + ticked( y.year + '/' + m ) + '> ' + esc( m ) + '</label>'
 		).join( '' );
 		return '<div class="sbs-year" data-year="' + esc( y.year ) + '">'
 			+ '<div class="sbs-year-row">'
-			+ '<label><input type="checkbox" class="sbs-uploads-year" data-year="' + esc( y.year ) + '"' + ( y.months.length ? ' data-has-months="1"' : '' ) + ' checked> ' + esc( y.year ) + '</label>'
+			+ '<label><input type="checkbox" class="sbs-uploads-year" data-year="' + esc( y.year ) + '"' + ( y.months.length ? ' data-has-months="1"' : ticked( y.year ) ) + '> ' + esc( y.year ) + '</label>'
 			+ '<span class="sbs-year-sum" data-year="' + esc( y.year ) + '"></span>'
 			+ ( months ? '<span class="sbs-year-chevron dashicons dashicons-arrow-down-alt2"></span>' : '' )
 			+ '</div>'
@@ -176,7 +185,7 @@ function renderUploads( data ) {
 			+ '</div>';
 	} ).join( '' );
 	if ( data.other ) {
-		html += '<div class="sbs-year"><label class="sbs-other-row"><input type="checkbox" id="sbs-uploads-other" checked> Other files <span class="sbs-meta">(root files, non-dated folders)</span></label></div>';
+		html += '<div class="sbs-year"><label class="sbs-other-row"><input type="checkbox" id="sbs-uploads-other"' + ticked( 'other' ) + '> Other files <span class="sbs-meta">(root files, non-dated folders)</span></label></div>';
 	}
 	list.innerHTML = html;
 
@@ -262,11 +271,13 @@ function pluginMeta( p ) {
 	return meta;
 }
 
-// Renders the plugin rows. A box the user had unticked stays unticked, so
-// reading the rows again after a sync does not undo the selection.
-function renderPlugins( data ) {
+// Renders the plugin rows. picks: the plugins to tick on first load. Without
+// it, a box the user had unticked stays unticked, so reading the rows again
+// after a sync does not undo the selection.
+function renderPlugins( data, picks ) {
 	const list = document.getElementById( 'sbs-plugins-list' );
 	const unticked = Array.from( list.querySelectorAll( '.sbs-plugin' ) ).filter( ( el ) => ! el.checked ).map( ( el ) => el.value );
+	const ticked = ( top ) => ( picks ? picks.includes( top ) : ! unticked.includes( top ) );
 	pluginRows = data.plugins || [];
 	sandboxChannel = data.channel || '';
 	const channelLine = sandboxChannel
@@ -283,7 +294,7 @@ function renderPlugins( data ) {
 				+ '<span>' + esc( p.name || p.top )
 				+ ' <span class="sbs-meta">' + meta + '</span></span></label>';
 		}
-		return '<label><input type="checkbox" class="sbs-plugin" value="' + esc( p.top ) + '"' + ( unticked.includes( p.top ) ? '' : ' checked' ) + '> '
+		return '<label><input type="checkbox" class="sbs-plugin" value="' + esc( p.top ) + '"' + ( ticked( p.top ) ? ' checked' : '' ) + '> '
 			+ '<span>' + esc( p.name || p.top ) + ' <span class="sbs-meta">' + meta + '</span></span></label>';
 	} ).join( '' ) : 'No plugins found on the live site.';
 }
@@ -317,14 +328,17 @@ function loadSourceMeta() {
 			return;
 		}
 
-		renderUploads( res.data.uploads );
+		// The last sync's selection, applied to live's current lists.
+		const picked = useRemembered && res.data.picked ? res.data.picked : null;
+		renderUploads( res.data.uploads, picked ? picked.uploads : null );
 		firstSyncRemovals = res.data.first_sync_removals || firstSyncRemovals;
 
-		renderPlugins( res.data );
+		renderPlugins( res.data, picked ? picked.plugins : null );
 
 		const constants = res.data.constants || [];
+		const constantsPicked = picked ? picked.constants : [];
 		document.getElementById( 'sbs-constants-list' ).innerHTML = constants.length ? constants.map( ( c ) =>
-			'<label><input type="checkbox" class="sbs-constant" value="' + esc( c.name ) + '"> '
+			'<label><input type="checkbox" class="sbs-constant" value="' + esc( c.name ) + '"' + ( constantsPicked.includes( c.name ) ? ' checked' : '' ) + '> '
 			+ '<span><code>' + esc( c.name ) + '</code></span></label>'
 		).join( '' ) : 'No replicable constants found in the live wp-config.php.';
 
@@ -383,12 +397,16 @@ if ( schemaOnlyEl ) { schemaOnlyEl.addEventListener( 'input', updateHints ); }
 // -- Sandbox connections ---------------------------------------------
 
 // Renders one row per connection: its tickbox, where the last sync left it,
-// what to watch out for, and the action that opens its service for setup. A
-// box the user had unticked stays unticked when the rows are read again.
+// what to watch out for, and the action that opens its service for setup.
+// The boxes open as the last sync left them. A box the user had unticked
+// stays unticked when the rows are read again.
 function renderConnections( connections ) {
 	const list = document.getElementById( 'sbs-connections-list' );
 	if ( ! list || ! connections ) { return; }
-	const unticked = Array.from( list.querySelectorAll( '.sbs-connection' ) ).filter( ( el ) => ! el.checked ).map( ( el ) => el.value );
+	const existing = Array.from( list.querySelectorAll( '.sbs-connection' ) );
+	const unticked = existing.filter( ( el ) => ! el.checked ).map( ( el ) => el.value );
+	const kept = ! existing.length && syncOptions ? syncOptions.state.connections : null;
+	const ticked = ( key ) => ( kept ? kept.includes( key ) : ! unticked.includes( key ) );
 	list.innerHTML = Object.keys( connections ).map( ( key ) => {
 		const c = connections[ key ];
 		const warnings = ( c.warnings || [] ).map( ( text ) => '<br><span class="sbs-connection-warning">' + esc( text ) + '</span>' ).join( '' );
@@ -398,7 +416,7 @@ function renderConnections( connections ) {
 				? '<span class="sbs-connection-action"><button type="button" class="button button-small sbs-allow-connection" data-key="' + esc( key ) + '">Allow ' + esc( c.label ) + ' until the next sync</button>'
 					+ '<span class="description">Its service is blocked on this sandbox. Allow it to set the connection up.</span></span>'
 				: '' );
-		return '<label class="sbs-rule"><input type="checkbox" class="sbs-connection" value="' + esc( key ) + '" data-label="' + esc( c.label ) + '"' + ( unticked.includes( key ) ? '' : ' checked' ) + '>'
+		return '<label class="sbs-rule"><input type="checkbox" class="sbs-connection" value="' + esc( key ) + '" data-label="' + esc( c.label ) + '"' + ( ticked( key ) ? ' checked' : '' ) + '>'
 			+ '<span><strong>' + esc( c.label ) + '</strong><br>'
 			+ '<span class="description">' + esc( c.help ) + '</span><br>'
 			+ '<span class="sbs-connection-state">' + esc( c.state ) + '</span>'
@@ -430,6 +448,46 @@ document.addEventListener( 'click', ( event ) => {
 } );
 
 renderConnections( config.connections );
+
+// -- Remembered options ----------------------------------------------
+
+// Puts every box of the form back to its default. The remembered options are
+// left as they are: the next sync started replaces them.
+onClick( 'sbs-reset-options', ( event ) => {
+	event.preventDefault();
+	if ( ! syncOptions ) { return; }
+	const defaults = syncOptions.defaults;
+	const tick = ( selector, isTicked ) => document.querySelectorAll( selector ).forEach( ( el ) => {
+		el.checked = isTicked( el.value );
+		el.indeterminate = false;
+	} );
+	useRemembered = false;
+	document.getElementById( 'sbs-opt-db' ).checked = defaults.db;
+	tick( '.sbs-opt-dir', ( value ) => defaults.dirs.includes( value ) );
+	document.getElementById( 'sbs-opt-incremental' ).checked = defaults.incremental;
+	document.getElementById( 'sbs-opt-background' ).checked = defaults.background;
+	document.getElementById( 'sbs-opt-uploads-audit' ).checked = false;
+	document.getElementById( 'sbs-opt-uploads-adopt' ).checked = false;
+	document.getElementById( 'sbs-opt-excluded' ).value = defaults.excluded_tables.join( '\n' );
+	document.getElementById( 'sbs-opt-schema-only' ).value = defaults.schema_only_tables.join( '\n' );
+	tick( '.sbs-safety', ( value ) => defaults.safety.includes( value ) );
+	tick( '.sbs-connection', ( value ) => defaults.connections.includes( value ) );
+	tick( '.sbs-plugin', () => true );
+	tick( '#sbs-uploads-list input[type=checkbox]', () => true );
+	tick( '.sbs-constant', () => false );
+	updateHints();
+	document.getElementById( 'sbs-remembered-text' ).textContent = 'The form shows the default options. The next sync started is remembered instead.';
+	document.getElementById( 'sbs-reset-options' ).style.display = 'none';
+} );
+
+// Once a sync starts, the form holds the options it remembers.
+function rememberedStarted() {
+	const line = document.getElementById( 'sbs-remembered' );
+	if ( ! line ) { return; }
+	line.style.display = '';
+	document.getElementById( 'sbs-remembered-text' ).textContent = 'The form shows the options of the sync started just now.';
+	document.getElementById( 'sbs-reset-options' ).style.display = '';
+}
 
 // -- Job panel -------------------------------------------------------
 
@@ -763,6 +821,7 @@ function startSync( anyway ) {
 					return notice( res.data.message, false );
 				}
 				clearDiskNotice();
+				rememberedStarted();
 				renderedLogLines = 0;
 				document.getElementById( 'sbs-log' ).textContent = '';
 				renderJob( res.data.job );

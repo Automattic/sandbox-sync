@@ -459,6 +459,7 @@ class Auth {
 			Sync_Runner::OPT_SYNCED_PLUGINS,
 			Sync_Runner::OPT_SYNCED_THEMES,
 			Connections::OPT_STATE,
+			Remembered_Options::OPT,
 			Uploads_State::OPT_CURSOR,
 			'sandbox_sync_source_freeze_id',
 			'sandbox_sync_transfer_id',

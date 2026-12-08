@@ -25,5 +25,6 @@ require __DIR__ . '/test-safety.php';
 require __DIR__ . '/test-table-delta.php';
 require __DIR__ . '/test-plugin-compare.php';
 require __DIR__ . '/test-disk-space.php';
+require __DIR__ . '/test-remembered-options.php';
 
 ss_test_summary();
