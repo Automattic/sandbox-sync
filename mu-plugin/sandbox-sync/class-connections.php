@@ -1018,8 +1018,9 @@ class Connections {
 				'warnings' => $warnings,
 				// No allowlist means outbound requests are not blocked at all.
 				'open'     => ! is_array( $allowed ) || ( ! empty( $needed ) && array() === array_diff( $needed, $allowed ) ),
-				// Not before a sync has recorded it: see Safety::allow_connection().
-				'can_open' => ! empty( $origins ) && isset( $record[ $key ] ),
+				// Not before a sync has recorded it, nor while a failed sync left
+				// the sandbox closed: see Safety::allow_connection().
+				'can_open' => ! empty( $origins ) && isset( $record[ $key ] ) && null === Sync_Runner::left_swapped(),
 			);
 		}
 		return $status;

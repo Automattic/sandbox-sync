@@ -800,6 +800,9 @@ ss_assert( is_wp_error( $swap_refused ) && 'closed_needs_database' === $swap_ref
 $swap_refused = Sync_Runner::start_job( array( 'db' => true, 'excluded_tables' => array( 'options' ) ), false, 0 );
 ss_assert( is_wp_error( $swap_refused ) && 'closed_needs_database' === $swap_refused->get_error_code(), 'so is a sync that leaves the options table out' );
 ss_assert_same( Job::S_FAILED, Job::get()['status'], 'neither creates a job' );
+Auth::set_sandbox_flag( true );
+$swap_refused = Safety::allow_connection( 'jetpack' );
+ss_assert( is_wp_error( $swap_refused ) && 'left_swapped' === $swap_refused->get_error_code(), 'no connection may be opened while the sandbox is closed' );
 
 ss_test_section( 'Swap recovery: putting the earlier tables back' );
 list( $swap_db, $swap_job ) = ss_swap_unrecorded();

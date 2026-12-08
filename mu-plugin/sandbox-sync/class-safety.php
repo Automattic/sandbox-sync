@@ -1462,6 +1462,11 @@ class Safety {
 		if ( Job::is_active( Job::get() ) ) {
 			return new \WP_Error( 'job_running', 'A sync is running and decides what the sandbox may reach. Open the connection once it has finished.' );
 		}
+		// A failed sync left the options in place as live's copy: what the
+		// sandbox holds for any connection may be live's credentials.
+		if ( null !== Sync_Runner::left_swapped() ) {
+			return new \WP_Error( 'left_swapped', 'A failed sync left this sandbox closed, possibly on live\'s data. Run a sync with the database first, or put the earlier tables back, then open the connection.' );
+		}
 		// Until a sync has dealt with a connection, what the sandbox holds
 		// for it could be live's, and the next sync erases it anyway.
 		if ( ! isset( Connections::record()[ $key ] ) ) {
