@@ -282,6 +282,18 @@ class Job {
 	}
 
 	/**
+	 * The job the sync page opens with: a running one, to reattach to. A
+	 * finished job is not shown again on the next visit, where it would read
+	 * as a sync just run: it is in the sync history, with its log.
+	 *
+	 * @param mixed $job Job::get().
+	 * @return array|null public_state(), or null for no job panel.
+	 */
+	public static function page_state( $job ) {
+		return self::is_active( $job ) ? self::public_state( $job ) : null;
+	}
+
+	/**
 	 * Redacted, UI-friendly view of the job (step args can contain long path
 	 * lists that would bloat every poll response).
 	 */

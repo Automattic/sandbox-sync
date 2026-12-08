@@ -295,7 +295,7 @@ class Admin_Page {
 				// has answered, and if it never does: entries may go, unnamed.
 				'firstSync'  => Sync_Runner::preview_first_sync_removals( null ),
 				'nonce'      => wp_create_nonce( self::NONCE_ACTION ),
-				'initialJob' => Job::public_state( $job ),
+				'initialJob' => Job::page_state( $job ),
 				'confirm'    => Start_Confirmation::strings(),
 				// For the hint on the excluded tables box.
 				'tables'     => Start_Confirmation::local_tables(),
