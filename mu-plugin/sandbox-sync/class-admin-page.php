@@ -489,7 +489,7 @@ class Admin_Page {
 						</p>
 						<p>
 							<label><input type="checkbox" id="sbs-opt-uploads-audit"> Rescan all selected uploads folders (advanced)</label>
-							<span class="description">The first sync already scans every selected year and month. On later syncs, enable this only after files were changed directly through SFTP, SSH or another process that bypassed WordPress; otherwise clean historical months are skipped. This compares file metadata and still hashes only files that appear changed.</span>
+							<span class="description">Changes are tracked when WordPress uploads, edits or deletes media, on live or here. Files written another way, such as over SFTP, by a script that copies files in directly or by a plugin that bypasses the media functions, are not tracked: a sync picks them up only if it visits their period anyway. To be sure, tick this for one sync. It compares the files of every selected period and hashes only those that appear changed. A period's first sync copies all of it, so it needs no rescan.</span>
 						</p>
 						<p>
 							<label><input type="checkbox" id="sbs-opt-uploads-adopt"> Adopt existing uploads in never-synced folders (advanced)</label>
@@ -513,14 +513,12 @@ class Admin_Page {
 							<details class="sbs-acc">
 								<summary>Uploads to sync <span class="sbs-acc-hint" id="sbs-uploads-hint">all</span></summary>
 								<div class="sbs-acc-body">
-									<p class="description">Limit the uploads sync to specific years or months (fetched from the live site). Unselected periods are neither downloaded nor deleted on the sandbox.</p>
+									<p class="description">Years and months on the live site. Leave every period ticked for a normal sync: a period is copied in full the first time it is synced, and after that, while <em>Skip unchanged tables and files</em> is ticked, a sync visits only the periods with changes. Untick a period only to leave it out of this sandbox on purpose, for example to save disk space: an unticked period is neither downloaded nor deleted, so its files already here stay. Files written outside WordPress are not tracked: see <a href="#sbs-opt-uploads-audit">Rescan all selected uploads folders</a>.</p>
 									<p>
 										<button type="button" class="button button-small" id="sbs-uploads-all">All</button>
 										<button type="button" class="button button-small" id="sbs-uploads-none">None</button>
 									</p>
 									<div id="sbs-uploads-list" class="sbs-picker">Loading uploads layout from live…</div>
-									<p class="description">Leave every period ticked for a normal sync: a period is copied in full the first time it is synced, and after that, while <em>Skip unchanged tables and files</em> is ticked, a sync visits only the periods with changes. Untick a period only to leave it out of this sandbox on purpose, for example to save disk space; files of that period already here stay.</p>
-									<p class="description">Changes are tracked when WordPress uploads, edits or deletes media, on live or here. Files written another way, such as over SFTP, by a migration script or by a plugin that bypasses the media functions, are not noticed until a sync with <a href="#sbs-opt-uploads-audit">Rescan all selected uploads folders</a> ticked.</p>
 								</div>
 							</details>
 

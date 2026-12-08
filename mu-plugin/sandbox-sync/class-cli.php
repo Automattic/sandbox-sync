@@ -141,11 +141,14 @@ class CLI {
 	 *   normal sync: a scope is copied in full the first time it is synced,
 	 *   and after that, without --full, a run visits only the scopes with
 	 *   changes. Limit the scopes only to leave some out of this sandbox on
-	 *   purpose, for example to save disk space; files already here stay.
+	 *   purpose, for example to save disk space; their files already here
+	 *   stay.
 	 *   Changes are tracked when WordPress uploads, edits or deletes media,
 	 *   on live or here. Files written another way, such as over SFTP, by a
-	 *   migration script or by a plugin that bypasses the media functions,
-	 *   are not noticed until a run with --audit-uploads.
+	 *   script that copies files in directly or by a plugin that bypasses
+	 *   the media functions, are not tracked: a run picks them up only if
+	 *   it visits their scope anyway. To be sure, run once with
+	 *   --audit-uploads.
 	 *
 	 * [--constants=<names>]
 	 * : Comma-separated wp-config.php constants to replicate from the live

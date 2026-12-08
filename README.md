@@ -54,9 +54,9 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 
 ### Uploads periods
 
-The uploads picker lists live's years and months, all ticked (`--uploads=` on the command line, everything by default). Leave every period ticked for a normal sync: a period is copied in full the first time it is synced, and after that, while **Skip unchanged tables and files** is ticked (no `--full`), a sync visits only the periods with changes. Untick a period only to leave it out of this sandbox on purpose, for example to save disk space; files of that period already on the sandbox stay.
+The uploads picker lists live's years and months, all ticked (`--uploads=` on the command line, everything by default). Leave every period ticked for a normal sync: a period is copied in full the first time it is synced, and after that, while **Skip unchanged tables and files** is ticked (no `--full`), a sync visits only the periods with changes. Untick a period only to leave it out of this sandbox on purpose, for example to save disk space: an unticked period is neither downloaded nor deleted, so its files already on the sandbox stay.
 
-Changes are tracked when WordPress uploads, edits or deletes media, on live or on the sandbox. Files written another way, such as over SFTP, by a migration script or by a plugin that bypasses the media functions, are not noticed until a sync with **Rescan all selected uploads folders** ticked (`--audit-uploads`).
+Changes are tracked when WordPress uploads, edits or deletes media, on live or on the sandbox. Files written another way, such as over SFTP, by a script that copies files in directly or by a plugin that bypasses the media functions, are not tracked: a sync picks them up only if it visits their period anyway. To be sure, run one sync with **Rescan all selected uploads folders** ticked (`--audit-uploads`).
 
 ### Sandbox safety (post-activation)
 
