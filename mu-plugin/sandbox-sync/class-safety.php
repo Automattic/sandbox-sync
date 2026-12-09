@@ -90,7 +90,7 @@ class Safety {
 
 	/**
 	 * Plugin patterns to deactivate (fnmatch against the main plugin file
-	 * name, case-insensitive). Taken from the Knife / Team 51 Safety Net
+	 * name and the plugin folder, case-insensitive). Taken from the Knife / Team 51 Safety Net
 	 * denylist: email senders, payment gateways, remote-sync and publishing
 	 * integrations.
 	 */
@@ -990,9 +990,10 @@ class Safety {
 
 	/**
 	 * Active plugins the denylist deactivates. Pure function (unit-tested).
-	 * A pattern is matched against the plugin's main file name. A spared
-	 * plugin is named by its exact file: the own plugin of a connection the
-	 * sandbox keeps, where a pattern would let every look-alike through.
+	 * A pattern is matched against the plugin's main file name and its
+	 * folder. A spared plugin is named by its exact file: the own plugin of
+	 * a connection the sandbox keeps, where a pattern would let every
+	 * look-alike through.
 	 *
 	 * @param mixed    $active   The active_plugins option.
 	 * @param string[] $patterns Denylist patterns.
@@ -1006,8 +1007,11 @@ class Safety {
 				continue;
 			}
 			$filename = basename( $plugin );
+			// The folder too: a main file can be named differently from its
+			// plugin (publish-to-apple-news/apple-news.php).
+			$folder = dirname( $plugin );
 			foreach ( (array) $patterns as $pattern ) {
-				if ( fnmatch( $pattern . '.php', $filename, FNM_CASEFOLD ) ) {
+				if ( fnmatch( $pattern . '.php', $filename, FNM_CASEFOLD ) || ( '.' !== $folder && fnmatch( $pattern, $folder, FNM_CASEFOLD ) ) ) {
 					$to_deactivate[] = $plugin;
 					break;
 				}
