@@ -980,7 +980,19 @@ ss_assert_same( 'Free space looks sufficient for the selected files (about ' . s
 ss_assert_same( 'Free space looks sufficient for the selected files (no new space needed, ' . size_format( 5000, 1 ) . ' free).', Disk_Space::page_line( array_merge( $said, array( 'status' => 'fits', 'need' => 0, 'headroom' => 0 ) ) ), 'page: nothing to add' );
 ss_assert_same( 'Not enough free space for the selected files (at least ' . size_format( 99000, 1 ) . ' needed, ' . size_format( 5000, 1 ) . ' free).', Disk_Space::page_line( $said ), 'page: a shortfall names need and free space only' );
 ss_assert_same( 'Free space not compared: the check did not finish.', Disk_Space::page_line( array_merge( $said, array( 'status' => 'unknown', 'incomplete' => true ) ) ), 'page: an incomplete check' );
-ss_assert_same( 'Free space not compared: free space on this sandbox is unknown.', Disk_Space::page_line( array_merge( $said, array( 'status' => 'unknown', 'free_content' => null ) ) ), 'page: free space unknown' );
+ss_assert_same( 'The selected files need at least ' . size_format( 99000, 1 ) . '. Free space on this sandbox is unknown, so it is not compared.', Disk_Space::page_line( array_merge( $said, array( 'status' => 'unknown', 'free_content' => null ) ) ), 'page: free space unknown, the need is still said' );
+
+// WP Cloud gives each site a disk quota that PHP cannot see: disk_free_space()
+// reads the shared volume (terabytes). Free space is not compared there.
+ss_assert_same( 'The selected files need at least ' . size_format( 99000, 1 ) . ' of free space.', Disk_Space::page_line( array_merge( $said, array( 'status' => 'unknown', 'free_content' => null, 'quota_hidden' => true ) ) ), 'page: on WP Cloud the need is said, without a comparison' );
+ss_assert( in_array( 'Free on sandbox: unknown.', Disk_Space::lines( array_merge( $said, array( 'status' => 'unknown', 'free_content' => null, 'quota_hidden' => true ) ) ), true ), 'command line: free space is unknown on WP Cloud' );
+$GLOBALS['ss_test_filters']['sandbox_sync_disk_quota_hidden'] = function () {
+	return true;
+};
+ss_assert_same( null, Disk_Space::free_bytes( sys_get_temp_dir() ), 'on WP Cloud free space is unknown, whatever the volume reports' );
+ss_assert( false === strpos( Disk_Space::page_hint(), 'Free on sandbox' ), 'and gives no figure' );
+unset( $GLOBALS['ss_test_filters']['sandbox_sync_disk_quota_hidden'] );
+ss_assert( is_int( Disk_Space::free_bytes( sys_get_temp_dir() ) ), 'elsewhere the volume\'s free space is read' );
 ss_assert_same( 'Free space not compared: live did not report the size of the selected files.', Disk_Space::page_line( array_merge( $said, array( 'status' => 'unknown', 'live_code' => null, 'live_uploads' => null, 'reason' => 'error', 'error' => 'timeout' ) ) ), 'page: live sent no size' );
 ss_assert_same( '', Disk_Space::page_line( array( 'status' => 'none' ) ), 'page: nothing selected, no sentence' );
 ss_assert( (bool) preg_match( '/SANDBOX_SYNC_TEST_FREE_SPACE/', Disk_Space::page_line( array_merge( $said, array( 'status' => 'fits', 'simulated' => true ) ) ) ), 'page: simulated free space still says so' );

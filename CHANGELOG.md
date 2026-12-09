@@ -2,6 +2,14 @@
 
 All notable public changes are documented here. Sandbox Sync follows semantic versioning; before 1.0, minor releases may include protocol or configuration changes.
 
+## 0.3.1 - 2026-12-10
+
+Protocol 16, as in 0.3.0.
+
+### Fixed
+
+- On WP Cloud, the sync page no longer compares the selected files with the shared volume's free space (terabytes) instead of the site's disk quota, which PHP cannot see. It says what the selected files need, and nothing is held back. `wp sandbox-sync run` gives free space as unknown.
+
 ## 0.3.0 - 2026-12-09
 
 Protocol 16, as in 0.2.0: a 0.2.0 site and a 0.3.0 site still pair and sync. The free space comparison needs live on 0.3.0 as well, to report the size of the selected files; with an older live it says the size is unknown and does not hold the sync back.
