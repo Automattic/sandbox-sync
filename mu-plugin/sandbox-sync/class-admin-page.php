@@ -489,11 +489,11 @@ class Admin_Page {
 						</p>
 						<p>
 							<label><input type="checkbox" id="sbs-opt-uploads-audit"> Rescan all selected uploads folders (advanced)</label>
-							<span class="description">The first sync already scans every selected year and month. On later syncs, enable this only after files were changed directly through SFTP, SSH or another process that bypassed WordPress; otherwise clean historical months are skipped. This compares file metadata and still hashes only files that appear changed.</span>
+							<span class="description">Tick for one sync after files were added or changed outside WordPress (SFTP, scripts). Those changes are not tracked otherwise.</span>
 						</p>
 						<p>
 							<label><input type="checkbox" id="sbs-opt-uploads-adopt"> Adopt existing uploads in never-synced folders (advanced)</label>
-							<span class="description">Only affects selected folders that have never completed a verified sync from this source (each year commits its own record the moment it finishes copying; folders with a record are unaffected either way). Those never-synced folders would normally be cleared and copied from live in full. Enable this if their files are already here — for example a copy that was interrupted partway through a year: each such folder is instead compared file-by-file and only missing or changed files are downloaded. Slower per file than the direct copy, but avoids re-transferring data you already have.</span>
+							<span class="description">Tick if uploads are already here from an interrupted first copy: periods never synced are compared file by file instead of copied again in full.</span>
 						</p>
 
 						<div class="sbs-accordion">
@@ -513,7 +513,7 @@ class Admin_Page {
 							<details class="sbs-acc">
 								<summary>Uploads to sync <span class="sbs-acc-hint" id="sbs-uploads-hint">all</span></summary>
 								<div class="sbs-acc-body">
-									<p class="description">Limit the uploads sync to specific years or months (fetched from the live site). Unselected periods are neither downloaded nor deleted on the sandbox.</p>
+									<p class="description">Leave every period ticked: after the first sync, a period with no changes is skipped, so it costs nothing. Untick one only to keep it off this sandbox, for example to save disk space; its files already here stay.</p>
 									<p>
 										<button type="button" class="button button-small" id="sbs-uploads-all">All</button>
 										<button type="button" class="button button-small" id="sbs-uploads-none">None</button>

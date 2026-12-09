@@ -92,7 +92,8 @@ class CLI {
 	 *
 	 * [--audit-uploads]
 	 * : Metadata-scan every selected uploads partition. Unchanged media payloads
-	 *   are still not hashed or transferred.
+	 *   are still not hashed or transferred. Use it after files were written
+	 *   outside WordPress (see --uploads).
 	 *
 	 * [--adopt-uploads]
 	 * : Never-synced uploads folders only: trust files already present in
@@ -136,7 +137,18 @@ class CLI {
 	 * [--uploads=<scopes>]
 	 * : Comma-separated uploads date scopes to sync: YYYY, YYYY/MM or
 	 *   "other" (root files / non-dated folders). Out-of-scope uploads are
-	 *   neither downloaded nor deleted. Default: everything.
+	 *   neither downloaded nor deleted. Default: everything, which suits a
+	 *   normal sync: a scope is copied in full the first time it is synced,
+	 *   and after that, without --full, a run visits only the scopes with
+	 *   changes. Limit the scopes only to leave some out of this sandbox on
+	 *   purpose, for example to save disk space; their files already here
+	 *   stay.
+	 *   Changes are tracked when WordPress uploads, edits or deletes media,
+	 *   on live or here. Files written another way, such as over SFTP, by a
+	 *   script that copies files in directly or by a plugin that bypasses
+	 *   the media functions, are not tracked: a run picks them up only if
+	 *   it visits their scope anyway. To be sure, run once with
+	 *   --audit-uploads.
 	 *
 	 * [--constants=<names>]
 	 * : Comma-separated wp-config.php constants to replicate from the live
