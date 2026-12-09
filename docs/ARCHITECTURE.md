@@ -18,6 +18,7 @@ mu-plugin/
     class-source-endpoints.php     Live HTTP API (?sandbox_sync=…) at mu-plugin load time
     class-source-state.php         Durable transfer-session / abort state on the source
     class-client.php               Sandbox HTTP client (sessions, manifests, streams)
+    class-disk-space.php           Selected files vs free space, before a sync starts
     class-sync-runner.php          Job planner + slice executor (uses the two traits)
     trait-sync-runner-database.php Table import, shell fast path, search-replace, swap
     trait-sync-runner-files.php    Code/uploads planning, transfer, activation, rollback
@@ -62,6 +63,18 @@ Pairing and sync share the same install so protocol, safety, and version stay al
 1. An admin must explicitly mark the site as a sandbox.
 2. A site that still has paired sandboxes refuses to be overwritten.
 3. The start confirmation says what will be replaced, and the self-URL check refuses a site syncing onto itself. In the UI it is a short notice: what is replaced, a first sync's removals, and a warning when no safety rule applies. Everything else is on the form behind it. The CLI prompt has no form to point at and lists what the chosen mode replaces, skips and keeps.
+4. The selected files are compared with free disk space before anything starts (below). A sync that cannot fit is refused by the start request itself, and before that on the page and before the CLI prompt, unless the person chooses to start anyway (Start anyway on the page, `--skip-disk-check` on the command line).
+
+### Free disk space is compared before a sync starts
+
+The per-directory checks in the files step run once the job is going, and the four file plans run first, so on a sandbox with less disk than live's uploads they used to fail after the earlier directories had been planned and fetched. `Disk_Space` compares the selection with free space first. `Sync_Runner::start_job()` refuses a start that cannot fit, so the rule holds for every entry point; `skip_disk_check` in the options is the person's choice to start anyway (the page's Start anyway button, the CLI's `--skip-disk-check`). A running sync is refused before the comparison, without counting. The admin page runs the same comparison ahead, when it opens and shortly after the selection changes (not while a sync runs or Start is off), so that Start can open the confirmation at once; a refusal is not replayed: Start asks the server again. Start anyway reads the form again, as Start does. The CLI runs it before its prompt and in a dry run.
+
+- **What live reports.** The bearer-only `sizes` action, outside any transfer session like the plugins and uploads layout listings, stat only: code per top-level entry with the names live holds as symlinks, and uploads per partition (the part of "other" in each year folder given apart) with live's generations and `source_id`. The sandbox sends the generations it synced for partitions it has not changed since, and live does not count a partition still at that generation. One count runs at a time (a state file next to the transfer files; a second request gets 429 `sizes_busy`, and the sandbox asks once more after five seconds), the emergency stop marks it cancelled and the walk ends within a second (409 `sizes_stopped`), and counting stops after 20 seconds with the answer marked incomplete. A release without the action answers "Unknown action"; the size is then unknown and nothing is refused, so no protocol change was needed.
+- **What is compared.** `Disk_Space::assess()` walks the selected directories in the job's order and keeps, for each check the files step will make, the free space it will want at that point, counting the stages earlier directories leave, as lower bounds: a sync that would fit is never refused, and a result that fits is worded as an estimate ("Free space looks sufficient … The sync checks again as it copies."), never "Enough space". Code: the job's two checks apart. The clone of the staged entries plus `Disk_Space::MARGIN`, when the job clones (incremental, `plugins/`, or a symlink in the staged entries, as `Files::symlink_paths()` finds it); the staged entries come from `Sync_Runner::set_aside_plan()`, which the job uses too. Then, per live entry, live's size plus what is fetched (what the entry grew by, all of it in a full sync or when it is not staged), plus the margin: the stage after the job's deletions and twice the fetch hold at least that. A same-size change is not seen. A directory with nothing certainly fetched or deleted is assumed up to date and its stage gone before the next. Uploads on the fast path: the partitions `step_uploads_plan_fast()` would take (never synced, generation moved on either side, or a rescan) by what they grow, without margin, since that path has no check of its own. Uploads otherwise: the in-place check, fetched bytes plus download batches plus margin, with a file in a year folder counted with that year as `file_in_scope()` selects it. The files step reads the same `MARGIN` and `batch_headroom()`. With `uploads/` on its own filesystem, uploads growth is compared there.
+- **When a figure is incomplete.** A count live or the sandbox cut short is a minimum. It refuses when even that does not fit; otherwise the result is `unknown`, the figures say "at least" and that the check is incomplete. Unknown free space, or no figures from live, refuses nothing.
+- **Kept briefly.** Live's answer for one request is kept on the sandbox for three minutes (a transient keyed by the request and the last report, so a sync that ended starts a new count). Free space and the sandbox's own files are read on every comparison. The page's check, the start request and the CLI's start reuse live's answer.
+- **Not compared.** The database (see [COMPATIBILITY](COMPATIBILITY.md#database-capacity)), files live adds during the run, replaced uploads, the uploads quarantine and the job's own working files. The per-directory checks still stop a sync that runs out of space part-way.
+- **Testing.** `SANDBOX_SYNC_TEST_FREE_SPACE` (a positive number of bytes, in `wp-config.php`) replaces the measured free space in this comparison only, and the figures say it is simulated.
 
 ### Job = durable step queue + fenced lease
 
@@ -182,7 +195,7 @@ Traversal and import work checkpoints its lease, cancellation state, and progres
 
 ## Auth and HTTP surface
 
-**Source (`?sandbox_sync=`):** handled at mu-plugin load so themes/plugins cannot pollute streams. Notable actions: `handshake`; scoped-session lifecycle; `manifest`; `checksums`; chunked `table` and shell `table_dump`; `tar`; ranged `file`; `files_manifest` and `file_hashes`; `uploads_state`, totals and scopes; plugins; constants discovery/fetch; and progress/cancellation.
+**Source (`?sandbox_sync=`):** handled at mu-plugin load so themes/plugins cannot pollute streams. Notable actions: `handshake`; scoped-session lifecycle; `manifest`; `checksums`; chunked `table` and shell `table_dump`; `tar`; ranged `file`; `files_manifest` and `file_hashes`; `uploads_state`, totals and scopes; plugins; constants discovery/fetch; progress/cancellation; and `sizes`, the size of a selection before a sync starts.
 
 **Sandbox:** `Client` holds the sealed bearer, opens/renews the transfer session, and talks JSON or raw streams. TLS verification follows [COMPATIBILITY](COMPATIBILITY.md) (on for public sources).
 
@@ -204,7 +217,7 @@ Traversal and import work checkpoints its lease, cancellation state, and progres
 | `wp-content/.sandbox-sync-logs/<job>.log` | Durable full job log |
 | Tables `ssx_*` / `ssxbak_*` | Shadows and post-swap backups |
 
-Source transfer state lives under `wp-content/.sandbox-sync-transfer-*.php`; source uploads generations live in `wp-content/.sandbox-sync-uploads-state.php` (see `Source_State` and `Uploads_State`).
+Source transfer state lives under `wp-content/.sandbox-sync-transfer-*.php`, and a running size count in `wp-content/.sandbox-sync-sizes.php`; source uploads generations live in `wp-content/.sandbox-sync-uploads-state.php` (see `Source_State` and `Uploads_State`).
 
 ---
 

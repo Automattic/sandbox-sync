@@ -42,6 +42,7 @@ require_once SANDBOX_SYNC_DIR . '/class-uploads-state.php';
 require_once SANDBOX_SYNC_DIR . '/class-source-state.php';
 require_once SANDBOX_SYNC_DIR . '/class-source-endpoints.php';
 require_once SANDBOX_SYNC_DIR . '/class-client.php';
+require_once SANDBOX_SYNC_DIR . '/class-disk-space.php';
 require_once SANDBOX_SYNC_DIR . '/class-search-replace.php';
 require_once SANDBOX_SYNC_DIR . '/class-safety.php';
 require_once SANDBOX_SYNC_DIR . '/class-connections.php';

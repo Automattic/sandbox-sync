@@ -851,12 +851,7 @@ trait Sync_Runner_Files {
 	}
 
 	private static function upload_scope_selected( $scope, $selection ) {
-		if ( null === $selection ) {
-			return true; }
-		if ( 'other' === $scope ) {
-			return in_array( 'other', (array) $selection, true ); }
-		list( $year ) = explode( '/', $scope, 2 );
-		return in_array( $year, (array) $selection, true ) || in_array( $scope, (array) $selection, true );
+		return Uploads_State::scope_selected( $scope, $selection );
 	}
 
 	private static function activate_fast_uploads( &$job, $target, $quarantine ) {
@@ -1052,8 +1047,8 @@ trait Sync_Runner_Files {
 			if ( false === $free_before && ! apply_filters( 'sandbox_sync_allow_unknown_file_capacity', false, $clone_bytes, $dir ) ) {
 				return new \WP_Error( 'file_capacity_unknown', "Cannot verify free space before staging {$dir}/. Configure sandbox_sync_allow_unknown_file_capacity only when platform capacity is independently enforced." );
 			}
-			if ( false !== $free_before && $free_before < $clone_bytes + ( 64 * 1024 * 1024 ) ) {
-				return new \WP_Error( 'disk_space', sprintf( '%s/ needs approximately %.1f MB to clone the active tree before transfer; only %.1f MB is free.', $dir, ( $clone_bytes + ( 64 * 1024 * 1024 ) ) / 1048576, $free_before / 1048576 ) );
+			if ( false !== $free_before && $free_before < $clone_bytes + Disk_Space::MARGIN ) {
+				return new \WP_Error( 'disk_space', sprintf( '%s/ needs approximately %.1f MB to clone the active tree before transfer; only %.1f MB is free.', $dir, ( $clone_bytes + Disk_Space::MARGIN ) / 1048576, $free_before / 1048576 ) );
 			}
 		}
 		$staged = $in_place_uploads
@@ -1243,8 +1238,8 @@ trait Sync_Runner_Files {
 		}
 		$free_bytes = disk_free_space( WP_CONTENT_DIR );
 		$required   = $in_place_uploads
-			? $plan->fetch_bytes + ( Client::parallel_downloads() * Files::BATCH_MAX_BYTES ) + ( 64 * 1024 * 1024 )
-			: ( 2 * $plan->fetch_bytes ) + ( 64 * 1024 * 1024 );
+			? $plan->fetch_bytes + Disk_Space::batch_headroom() + Disk_Space::MARGIN
+			: ( 2 * $plan->fetch_bytes ) + Disk_Space::MARGIN;
 		if ( false === $free_bytes && ! apply_filters( 'sandbox_sync_allow_unknown_file_capacity', false, $required, $dir ) ) {
 			self::discard_file_stage( $job, $dir );
 			return new \WP_Error( 'file_capacity_unknown', "Cannot verify free space for {$dir}/ archives and extracted data." );
@@ -2209,13 +2204,31 @@ trait Sync_Runner_Files {
 	 * @return array Plan for plan_kept_entries(); 'staged_tops' lists what to clone and compare.
 	 */
 	private static function plan_set_aside( &$job, $dir, $target, $live_links ) {
+		$selection = 'plugins' === $dir && isset( $job['options']['plugins'] ) && is_array( $job['options']['plugins'] ) ? $job['options']['plugins'] : null;
+		$plan      = self::set_aside_plan( $dir, $target, $live_links, $selection );
+
+		$job[ 'planned_' . $dir ] = $plan['planned'];
+		$job[ 'staged_' . $dir ]  = $plan['staged_tops'];
+		return $plan;
+	}
+
+	/**
+	 * What plan_set_aside() decides, without a job: also read by the disk
+	 * space comparison before a sync, which must stage what the job stages.
+	 *
+	 * @param string        $dir        'plugins' or 'themes'.
+	 * @param string        $target     Active directory on the sandbox.
+	 * @param string[]      $live_links Names live holds as symlinks.
+	 * @param string[]|null $selection  Per-plugin selection, or null.
+	 * @return array
+	 */
+	public static function set_aside_plan( $dir, $target, $live_links, $selection ) {
 		$local      = self::kept_inputs( $dir, $target );
 		$listing    = $local['listing'];
 		$planned    = self::sorted_names( array_merge( $listing['dirs'], $listing['files'] ) );
 		$candidates = $local['candidates'];
 		$record     = $local['record'];
 		$protected  = $local['protected'];
-		$selection  = 'plugins' === $dir && isset( $job['options']['plugins'] ) && is_array( $job['options']['plugins'] ) ? $job['options']['plugins'] : null;
 
 		// What live delivers is not known yet. An entry is set aside when it
 		// would be kept should live turn out not to deliver it.
@@ -2231,8 +2244,6 @@ trait Sync_Runner_Files {
 
 		$staged_tops = self::sorted_names( array_diff( array_merge( $planned, $listing['links'] ), $set_aside, $settled ) );
 
-		$job[ 'planned_' . $dir ] = $planned;
-		$job[ 'staged_' . $dir ]  = $staged_tops;
 		return array(
 			'candidates'  => $candidates,
 			'record'      => $record,
@@ -2240,6 +2251,7 @@ trait Sync_Runner_Files {
 			'protected'   => $protected,
 			'live_links'  => self::sorted_names( $live_links ),
 			'local_links' => $listing['links'],
+			'planned'     => $planned,
 			'set_aside'   => $set_aside,
 			'settled'     => $settled,
 			'staged_tops' => $staged_tops,
@@ -2593,7 +2605,7 @@ trait Sync_Runner_Files {
 
 		if ( $clone_active && is_dir( $target ) ) {
 			$free_bytes = @disk_free_space( WP_CONTENT_DIR );
-			$required   = $clone_bytes + ( 64 * 1048576 );
+			$required   = $clone_bytes + Disk_Space::MARGIN;
 			if ( false !== $free_bytes && $free_bytes < $required ) {
 				return new \WP_Error( 'disk_space', sprintf( '%s/ staging requires approximately %.1f MB before downloads; only %.1f MB is available.', $dir, $required / 1048576, $free_bytes / 1048576 ) );
 			}

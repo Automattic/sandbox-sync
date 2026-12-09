@@ -139,8 +139,14 @@ class CLI {
 	 * : Comma-separated wp-config.php constants to replicate from the live
 	 *   site (see `wp sandbox-sync source-constants`). Default: none.
 	 *
+	 * [--skip-disk-check]
+	 * : Start even when the selected files do not fit in the free space on
+	 *   this sandbox. Without it, a run that cannot fit is refused before
+	 *   anything starts. The checks made while files are copied still apply.
+	 *
 	 * [--dry-run]
-	 * : Fetch and report the source manifest without creating or mutating a job.
+	 * : Fetch and report the source manifest, and compare the selected files
+	 *   with free space, without creating or mutating a job.
 	 *
 	 * [--yes]
 	 * : Skip the destructive confirmation prompt.
@@ -231,6 +237,31 @@ class CLI {
 			}
 		}
 
+		// Before anything starts, and before the prompt: a run that cannot fit
+		// is not worth confirming. Compared only when this site may sync, so
+		// that a refused site is not measured; a dry run is told either way.
+		$disk = null;
+		if ( ! empty( $assoc_args['skip-disk-check'] ) ) {
+			// start_job() compares too; this tells it the choice was made.
+			$options['skip_disk_check'] = true;
+			\WP_CLI::log( 'Disk space: not compared (--skip-disk-check).' );
+		} elseif ( Auth::get_connection() && ( ! is_wp_error( $refusal ) || ! empty( $assoc_args['dry-run'] ) ) ) {
+			$disk  = Disk_Space::check( $options );
+			$lines = Disk_Space::lines( $disk );
+			if ( ! empty( $lines ) ) {
+				\WP_CLI::log( 'Disk space:' );
+				foreach ( $lines as $line ) {
+					\WP_CLI::log( '  - ' . $line );
+				}
+			}
+		}
+		if ( is_array( $disk ) && 'short' === $disk['status'] ) {
+			if ( empty( $assoc_args['dry-run'] ) ) {
+				\WP_CLI::error( Disk_Space::refusal( $disk, 'cli' ) );
+			}
+			\WP_CLI::warning( Disk_Space::refusal( $disk, 'dry-run' ) );
+		}
+
 		if ( ! empty( $assoc_args['dry-run'] ) ) {
 			$session = Client::begin_transfer_session( $options );
 			if ( is_wp_error( $session ) ) {
@@ -284,7 +315,12 @@ class CLI {
 		}
 
 		// CLI drives the job inline; no cron worker needed.
+		// start_job() compares again, with the counts above and free space
+		// read now, so space used up during the prompt is still caught.
 		$job = Sync_Runner::start_job( $options, false, get_current_user_id() );
+		if ( is_wp_error( $job ) && 'disk_space_short' === $job->get_error_code() ) {
+			\WP_CLI::error( Disk_Space::refusal( $job->get_error_data(), 'cli' ) );
+		}
 		if ( is_wp_error( $job ) ) {
 			\WP_CLI::error( $job->get_error_message() );
 		}
@@ -435,7 +471,13 @@ class CLI {
 		if ( is_wp_error( $result ) ) {
 			\WP_CLI::error( $result->get_error_message() );
 		}
-		\WP_CLI::success( sprintf( 'Emergency stop signalled to %d source transfer(s).', (int) $result['transfers_cancelled'] ) );
+		\WP_CLI::success(
+			sprintf(
+				'Emergency stop signalled to %d source transfer(s)%s.',
+				(int) $result['transfers_cancelled'],
+				! empty( $result['size_count_stopped'] ) ? ' and to the size count running on this site' : ''
+			)
+		);
 	}
 
 	/**

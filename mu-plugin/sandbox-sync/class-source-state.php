@@ -164,6 +164,6 @@ class Source_State {
 	private static function safe_path( $path ) {
 		$base = rtrim( WP_CONTENT_DIR, DIRECTORY_SEPARATOR );
 		return is_string( $path ) && dirname( $path ) === $base
-			&& (bool) preg_match( '/^\.sandbox-sync-(source-freeze|transfer-[a-f0-9]{64})\.php$/', basename( $path ) );
+			&& (bool) preg_match( '/^\.sandbox-sync-(source-freeze|sizes|transfer-[a-f0-9]{64})\.php$/', basename( $path ) );
 	}
 }
