@@ -1,7 +1,8 @@
 <?php
 /**
  * Remembered options: the sync form opens with the options of the last sync
- * started on this sandbox, from the page or the command line.
+ * started on its page. A sync started with `wp sandbox-sync run` is not
+ * remembered.
  */
 
 use SandboxSync\Auth;
@@ -63,8 +64,7 @@ $remembered_job = ss_remembered_start(
 ss_assert( is_array( $remembered_job ), 'the job starts' );
 $remembered = Remembered_Options::stored();
 ss_assert( is_array( $remembered ), 'a started sync stores its options' );
-ss_assert_same( 'page', $remembered['via'] ?? null, 'the record says the sync was started from the page' );
-ss_assert_same( Connections::site_host(), $remembered['host'] ?? null, 'and the host it was written on' );
+ss_assert_same( Connections::site_host(), $remembered['host'] ?? null, 'with the host it was written on' );
 ss_assert( isset( $remembered['saved_at'] ) && abs( time() - (int) $remembered['saved_at'] ) < 5, 'and when' );
 ss_assert_same( array( 'plugins', 'uploads' ), $remembered['dirs'] ?? null, 'directories are stored as the start request cleaned them' );
 ss_assert_same( false, $remembered['incremental'] ?? null, 'a full sync is remembered as one' );
@@ -110,20 +110,17 @@ ss_assert_same( $remembered_before, Remembered_Options::stored(), 'and the remem
 
 ss_test_section( 'Remembered options: a sync started from the command line' );
 
-$remembered_cli = $runner_defaults;
+// A script that runs `wp sandbox-sync run --db-only` must not change what the
+// page opens with: only syncs started on the page are remembered.
+$remembered_before = Remembered_Options::stored();
+$remembered_cli    = $runner_defaults;
 $remembered_cli['dirs'] = array();
 ss_assert( is_array( ss_remembered_start( $remembered_cli, false, 'cli' ) ), 'a command-line sync starts' );
-$remembered = Remembered_Options::stored();
-ss_assert_same( 'cli', $remembered['via'] ?? null, 'the record says it came from the command line' );
-ss_assert_same( array(), $remembered['dirs'] ?? null, 'its options replace the remembered ones' );
-ss_assert_same( null, array_key_exists( 'plugins', $remembered ) ? $remembered['plugins'] : 'missing', 'a run of all plugins is remembered as all, not as a list' );
-ss_assert_same( false, $remembered['background'] ?? null, 'the command line runs in the foreground and leaves the remembered background choice as it was' );
+ss_assert_same( $remembered_before, Remembered_Options::stored(), 'and leaves the remembered options as they were' );
 
 delete_option( Remembered_Options::OPT );
-ss_assert( is_array( ss_remembered_start( $runner_defaults, false, 'cli' ) ), 'a command-line sync starts with nothing remembered yet' );
-ss_assert( ! array_key_exists( 'background', (array) Remembered_Options::stored() ), 'it stores no background choice of its own' );
-ss_assert_same( true, Remembered_Options::form_state()['background'], 'so the form keeps the default one' );
-ss_assert_same( array(), Remembered_Options::differences( Remembered_Options::form_state() ), 'a default run is remembered as the defaults' );
+ss_assert( is_array( ss_remembered_start( $remembered_cli, false, 'cli' ) ), 'a command-line sync starts with nothing remembered yet' );
+ss_assert_same( null, Remembered_Options::stored(), 'and stores nothing' );
 
 ss_test_section( 'Remembered options: what the pickers tick' );
 
@@ -286,7 +283,6 @@ ss_assert_same(
 		array(
 			'remembered'  => true,
 			'saved_at'    => gmmktime( 14, 2, 0, 12, 8, 2026 ),
-			'via'         => 'page',
 			'differences' => array( 'plugins', 'safety rules' ),
 		)
 	),
@@ -298,7 +294,6 @@ ss_assert_same(
 		array(
 			'remembered'  => true,
 			'saved_at'    => 0,
-			'via'         => 'cli',
 			'differences' => array(),
 		)
 	),

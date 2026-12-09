@@ -1,10 +1,11 @@
 <?php
 /**
- * The options of the last sync started on this sandbox, from the page or the
- * command line, so the sync form opens with them instead of the defaults.
+ * The options of the last sync started on this sandbox's page, so the sync
+ * form opens with them instead of the defaults.
  *
- * Only the form reads them: `wp sandbox-sync run` takes its flags and nothing
- * else, so a script gives the same run every time. The record is written when
+ * `wp sandbox-sync run` neither reads nor writes them: it takes its flags and
+ * nothing else, so a script gives the same run every time and cannot change
+ * what the page opens with. The record is written when
  * a job starts, and is among the options carried across the database swap.
  */
 
@@ -42,11 +43,8 @@ class Remembered_Options {
 	 *
 	 * @param array  $clean      Options as Sync_Runner::clean_options() returns them.
 	 * @param bool   $background Whether the sync runs in the background.
-	 * @param string $via        'page' or 'cli'. The command line always runs in
-	 *                           the foreground, so it leaves the remembered
-	 *                           background choice as it was.
 	 */
-	public static function remember( $clean, $background, $via ) {
+	public static function remember( $clean, $background ) {
 		$record = array();
 		foreach ( self::KEYS as $key ) {
 			if ( array_key_exists( $key, $clean ) ) {
@@ -57,19 +55,11 @@ class Remembered_Options {
 		// later was never unticked, and opens with its default.
 		$record['safety_offered']      = array_keys( Safety::rules() );
 		$record['connections_offered'] = Connections::keys();
-		$record['via']                 = 'cli' === $via ? 'cli' : 'page';
 		$record['saved_at']            = time();
 		// A copy of this database on another host is another sandbox, whose
 		// form should not open with this one's choices (as Connections::record()).
 		$record['host'] = Connections::site_host();
-		if ( 'cli' !== $via ) {
-			$record['background'] = (bool) $background;
-		} else {
-			$previous = self::stored();
-			if ( null !== $previous && is_bool( $previous['background'] ?? null ) ) {
-				$record['background'] = $previous['background'];
-			}
-		}
+		$record['background'] = (bool) $background;
 		update_option( self::OPT, $record, false );
 	}
 
@@ -297,7 +287,6 @@ class Remembered_Options {
 			'defaults'    => self::defaults(),
 			'remembered'  => null !== $record,
 			'saved_at'    => null !== $record ? (int) ( $record['saved_at'] ?? 0 ) : 0,
-			'via'         => null !== $record && 'cli' === ( $record['via'] ?? '' ) ? 'cli' : 'page',
 			'differences' => self::differences( $state ),
 			'warnings'    => null !== $record ? self::warnings( $state ) : array(),
 		);
