@@ -145,6 +145,9 @@ function ss_disk_job_plan( $options, $dir ) {
 		}
 	}
 	$plan = new ReflectionMethod( Sync_Runner::class, 'step_dir_plan' );
+	if ( PHP_VERSION_ID < 80100 ) {
+		$plan->setAccessible( true );
+	}
 	$result = $plan->invokeArgs( null, array( &$job, $index, $dir ) );
 	Job::release_slice_lock();
 	foreach ( (array) glob( WP_CONTENT_DIR . '/.sandbox-sync-{stage,bak,work}*', GLOB_BRACE ) as $leftover ) {
