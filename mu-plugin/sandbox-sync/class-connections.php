@@ -38,6 +38,7 @@ class Connections {
 	const ERASED              = 'erased';
 	const ERASED_FIRST_SYNC   = 'erased_first_sync';
 	const ERASED_SAME_AS_LIVE = 'erased_same_as_live';
+	const ERASED_CLOSED       = 'erased_closed';
 
 	const OUTCOMES = array(
 		self::KEPT,
@@ -46,6 +47,7 @@ class Connections {
 		self::ERASED,
 		self::ERASED_FIRST_SYNC,
 		self::ERASED_SAME_AS_LIVE,
+		self::ERASED_CLOSED,
 	);
 
 	/**
@@ -474,6 +476,24 @@ class Connections {
 	}
 
 	/**
+	 * The outcomes of a sync over a sandbox a failed sync left closed. Such a
+	 * sync ignores the record, because the options in place are live's copy
+	 * from the failed sync: a connection it erases for want of a record is
+	 * erased because of the closed state, and says so.
+	 *
+	 * @param array<string,string> $outcomes key => outcome, from decide_all() with no record.
+	 * @return array<string,string>
+	 */
+	public static function over_closed_sandbox( $outcomes ) {
+		foreach ( $outcomes as $key => $outcome ) {
+			if ( self::ERASED_FIRST_SYNC === $outcome ) {
+				$outcomes[ $key ] = self::ERASED_CLOSED;
+			}
+		}
+		return $outcomes;
+	}
+
+	/**
 	 * This site's identity options, read through the options API. For a
 	 * sync that replaces no options: the swap step reads both tables itself.
 	 *
@@ -856,6 +876,7 @@ class Connections {
 			self::ERASED              => 'erased, as chosen',
 			self::ERASED_FIRST_SYNC   => 'erased: no earlier sync had recorded it, so it could have been live\'s',
 			self::ERASED_SAME_AS_LIVE => 'erased: its settings on this sandbox were the same as live\'s',
+			self::ERASED_CLOSED       => 'erased: a failed sync had left this sandbox closed, so its settings could have been live\'s',
 		);
 		return isset( $reasons[ $outcome ] ) ? $reasons[ $outcome ] : '';
 	}
@@ -891,6 +912,7 @@ class Connections {
 			self::KEPT_OFF            => ' (switched off)',
 			self::ERASED_FIRST_SYNC   => ' (first sync)',
 			self::ERASED_SAME_AS_LIVE => ' (same as live\'s)',
+			self::ERASED_CLOSED       => ' (sandbox was closed)',
 		);
 		$groups = array(
 			'kept'   => array(),
@@ -927,6 +949,7 @@ class Connections {
 		$groups = array(
 			self::ERASED_SAME_AS_LIVE => array(),
 			self::ERASED_FIRST_SYNC   => array(),
+			self::ERASED_CLOSED       => array(),
 			self::KEPT_OFF            => array(),
 		);
 		foreach ( self::keys() as $key ) {
@@ -947,6 +970,12 @@ class Connections {
 			$notices[] = $first[0] . ' was erased: no earlier sync had recorded it. Set it up again on this sandbox and later syncs keep it.';
 		} elseif ( ! empty( $first ) ) {
 			$notices[] = self::list_of( $first ) . ' were erased: no earlier sync had recorded them. Set them up again on this sandbox and later syncs keep them.';
+		}
+		$closed = $groups[ self::ERASED_CLOSED ];
+		if ( 1 === count( $closed ) ) {
+			$notices[] = $closed[0] . ' was erased: a failed sync had left this sandbox closed, so its settings could have been live\'s. If this sandbox needs it, set it up again and later syncs keep it.';
+		} elseif ( ! empty( $closed ) ) {
+			$notices[] = self::list_of( $closed ) . ' were erased: a failed sync had left this sandbox closed, so their settings could have been live\'s. If this sandbox needs them, set them up again and later syncs keep them.';
 		}
 		if ( ! empty( $groups[ self::KEPT_OFF ] ) ) {
 			$notices[] = 'Stripe was kept but stays switched off: it is not in test mode on this sandbox.';
@@ -1018,8 +1047,9 @@ class Connections {
 				'warnings' => $warnings,
 				// No allowlist means outbound requests are not blocked at all.
 				'open'     => ! is_array( $allowed ) || ( ! empty( $needed ) && array() === array_diff( $needed, $allowed ) ),
-				// Not before a sync has recorded it: see Safety::allow_connection().
-				'can_open' => ! empty( $origins ) && isset( $record[ $key ] ),
+				// Not before a sync has recorded it, nor while a failed sync left
+				// the sandbox closed: see Safety::allow_connection().
+				'can_open' => ! empty( $origins ) && isset( $record[ $key ] ) && null === Sync_Runner::left_swapped(),
 			);
 		}
 		return $status;

@@ -310,6 +310,35 @@ class Admin_Page {
 
 			<div id="sbs-notice" class="notice" style="display:none;"><p></p></div>
 
+			<?php
+			$left_swapped = Sync_Runner::left_swapped();
+			if ( null !== $left_swapped ) :
+				$guard_until = Safety::activation_guard_expires_at();
+				?>
+				<div class="notice notice-error sbs-left-swapped">
+					<p><strong>This sandbox was left closed by a failed sync.</strong>
+						<?php
+						echo esc_html(
+							sprintf(
+								'On %s a sync replaced the database and could not put the earlier data back. The sandbox may be running on live\'s data without the safety rules. Email and outbound requests stay blocked until a sync completes.',
+								wp_date( 'Y-m-d H:i', (int) $left_swapped['since'] )
+							)
+						);
+						?>
+					</p>
+					<p>
+						<?php
+						echo esc_html(
+							$guard_until > 0
+								? sprintf( 'Visitors get a 503 response until %s. The closure lasts one hour from the last failure so that the login page does not stay closed with it; after that the site is open as it is.', wp_date( 'H:i', $guard_until ) )
+								: 'The one-hour closure for visitors has ended: the site is open as it is.'
+						);
+						?>
+					</p>
+					<p><?php echo esc_html( 'To fix it, start a sync with Database ticked, without excluding the options, users or usermeta tables or any table the failed sync replaced: it replaces the database, erases every connection as on a first sync, runs the safety rules, and drops the tables the failed sync kept. Or put the earlier tables back from the command line with wp sandbox-sync restore-earlier-tables.' ); ?></p>
+				</div>
+			<?php endif; ?>
+
 			<div class="sbs-cards">
 
 				<div class="card sbs-card">

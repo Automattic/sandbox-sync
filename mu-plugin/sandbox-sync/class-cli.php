@@ -9,6 +9,7 @@
  *                       [--files-only] [--full] [--exclude-tables=<a,b>]
  *                       [--schema-only-tables=<a,b>]
  *   wp sandbox-sync status | cancel | disconnect | revoke | cleanup
+ *   wp sandbox-sync restore-earlier-tables      (after a sync left it closed)
  *   wp sandbox-sync source-stop                     (on live; emergency stop)
  */
 
@@ -213,6 +214,15 @@ class CLI {
 		$refusal = Sync_Runner::sync_refusal();
 		if ( is_wp_error( $refusal ) && empty( $assoc_args['dry-run'] ) ) {
 			\WP_CLI::error( $refusal->get_error_message() );
+		}
+		// A sandbox a failed sync left closed takes only a sync that replaces
+		// its database. Said before the prompt, like the refusal above.
+		$closed_refusal = Sync_Runner::closed_state_refusal( $options );
+		if ( is_wp_error( $closed_refusal ) && empty( $assoc_args['dry-run'] ) ) {
+			\WP_CLI::error( $closed_refusal->get_error_message() );
+		}
+		if ( null !== Sync_Runner::left_swapped() && empty( $assoc_args['dry-run'] ) ) {
+			\WP_CLI::warning( 'A failed sync left this sandbox closed. This sync imports every table in full, erases every connection as on a first sync, keeps the sandbox closed to visitors until it completes, and drops the tables the failed sync kept.' );
 		}
 		$first_sync_dirs = is_wp_error( $refusal ) ? array() : Sync_Runner::first_sync_dirs( $options );
 		if ( ! empty( $first_sync_dirs ) ) {
@@ -456,6 +466,7 @@ class CLI {
 						'is_sandbox'     => Auth::is_sandbox_site(),
 						'paired_sources' => $paired_summary,
 						'job'            => Job::public_state( Job::get() ),
+						'left_swapped'   => Sync_Runner::left_swapped(),
 						'last_report'    => get_option( Sync_Runner::OPT_LAST_REPORT ),
 						'connections'    => Connections::record(),
 					)
@@ -488,6 +499,17 @@ class CLI {
 					)
 				);
 			}
+		}
+
+		$closed = Sync_Runner::left_swapped();
+		if ( null !== $closed ) {
+			\WP_CLI::warning(
+				sprintf(
+					'A failed sync (%s) left this sandbox closed on %s: it may be running on live\'s data without the safety rules. Run a sync with the database, or `wp sandbox-sync restore-earlier-tables`.',
+					implode( ', ', wp_list_pluck( $closed['kept'], 'job_id' ) ),
+					wp_date( 'Y-m-d H:i', (int) $closed['since'] )
+				)
+			);
 		}
 
 		$job = Job::get();
@@ -655,5 +677,54 @@ class CLI {
 			\WP_CLI::error( $result->get_error_message() );
 		}
 		\WP_CLI::success( "Dropped {$result} working tables." );
+		if ( null !== Sync_Runner::left_swapped() ) {
+			\WP_CLI::warning( 'A failed sync left this sandbox closed, and it stays so: run a sync with the database, or `wp sandbox-sync restore-earlier-tables`.' );
+		}
+	}
+
+	/**
+	 * Puts back the tables a failed sync kept, and opens the sandbox on them.
+	 *
+	 * For a sandbox a failed sync left closed: the sync replaced the database
+	 * and could not put the earlier tables back (error code
+	 * database_left_swapped). This renames the earlier tables back into
+	 * place, drops the copies of live's tables that replaced them, marks the
+	 * failed sync as failed so that nothing resumes it, lifts the traffic
+	 * guard, and puts the email and request blocks back as they were before
+	 * that sync. Running a sync with the database instead keeps live's data
+	 * and drops the earlier tables.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--yes]
+	 * : Answer yes to the confirmation.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp sandbox-sync restore-earlier-tables
+	 *
+	 * @subcommand restore-earlier-tables
+	 */
+	public function restore_earlier_tables( $args, $assoc_args ) {
+		$closed = Sync_Runner::left_swapped();
+		if ( null === $closed ) {
+			\WP_CLI::error( 'No failed sync left this sandbox closed: there are no kept tables to put back.' );
+		}
+		foreach ( $closed['kept'] as $entry ) {
+			$pairs = array();
+			foreach ( (array) $entry['mapping'] as $names ) {
+				$pairs[] = ! empty( $names['had_target'] ) ? $names['backup'] . ' -> ' . $names['target'] : $names['target'] . ' (brought in by that sync) is dropped';
+			}
+			\WP_CLI::log( sprintf( 'Sync %s kept %d table(s):', $entry['job_id'], count( $pairs ) ) );
+			foreach ( $pairs as $pair ) {
+				\WP_CLI::log( '  - ' . $pair );
+			}
+		}
+		\WP_CLI::confirm( 'Put these tables back, and drop the copies of live\'s tables that replaced them?', $assoc_args );
+		$result = Sync_Runner::restore_earlier_tables();
+		if ( is_wp_error( $result ) ) {
+			\WP_CLI::error( $result->get_error_message() );
+		}
+		\WP_CLI::success( sprintf( 'Put back %d table(s). The sandbox is open again on the data it had before the failed sync.', $result ) );
 	}
 }

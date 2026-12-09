@@ -1265,12 +1265,22 @@ class Safety {
 		return $guard;
 	}
 
-	/** Establishes/renews the early-load activation guard for one job. */
-	public static function begin_activation_guard( $job_id ) {
+	/**
+	 * Establishes/renews the early-load activation guard for one job.
+	 *
+	 * @param string    $job_id Job.
+	 * @param bool|null $closed Whether a failed sync left the sandbox closed,
+	 *                          which changes what visitors are told; null
+	 *                          keeps what the job's guard already says.
+	 */
+	public static function begin_activation_guard( $job_id, $closed = null ) {
 		$job_hash = hash( 'sha256', (string) $job_id );
 		$active   = self::read_activation_guard();
 		if ( $active && ! hash_equals( (string) $active['job_hash'], $job_hash ) ) {
 			return new \WP_Error( 'activation_guard_busy', 'Another job owns the sandbox activation guard.' );
+		}
+		if ( null === $closed ) {
+			$closed = $active && ! empty( $active['closed'] );
 		}
 		$path  = self::activation_guard_path();
 		$tmp   = $path . '.' . bin2hex( random_bytes( 4 ) ) . '.tmp';
@@ -1278,6 +1288,7 @@ class Safety {
 			array(
 				'job_hash'   => $job_hash,
 				'expires_at' => time() + self::ACTIVATION_GUARD_TTL,
+				'closed'     => (bool) $closed,
 			)
 		);
 		$wrote = file_put_contents( $tmp, $data, LOCK_EX ) === strlen( $data );
@@ -1287,6 +1298,12 @@ class Safety {
 			return new \WP_Error( 'activation_guard_write', 'Could not establish the sandbox activation guard.' );
 		}
 		return true;
+	}
+
+	/** @return int When the activation guard lapses, or 0 without one. */
+	public static function activation_guard_expires_at() {
+		$active = self::read_activation_guard();
+		return $active ? (int) $active['expires_at'] : 0;
 	}
 
 	public static function end_activation_guard( $job_id ) {
@@ -1304,7 +1321,8 @@ class Safety {
 	 * guarded step; ordinary traffic receives 503.
 	 */
 	public static function enforce_activation_guard() {
-		if ( ! self::read_activation_guard() ) {
+		$guard = self::read_activation_guard();
+		if ( ! $guard ) {
 			return;
 		}
 		$is_cli        = defined( 'WP_CLI' ) && WP_CLI;
@@ -1322,7 +1340,9 @@ class Safety {
 		header( 'Cache-Control: no-store' );
 		header( 'Retry-After: 30' );
 		header( 'X-Robots-Tag: noindex, nofollow, noarchive' );
-		echo 'Sandbox Sync is activating freshly synced data on this sandbox (the live site is unaffected). Frontend traffic is paused until the job finishes activation — open Tools → Sandbox Sync or retry shortly.';
+		echo ! empty( $guard['closed'] )
+			? 'This sandbox is closed: a sync failed after replacing its database and could not put the earlier data back (the live site is unaffected). An administrator can see what to do in Tools → Sandbox Sync or with wp sandbox-sync status.'
+			: 'Sandbox Sync is activating freshly synced data on this sandbox (the live site is unaffected). Frontend traffic is paused until the job finishes activation — open Tools → Sandbox Sync or retry shortly.';
 		exit;
 	}
 
@@ -1441,6 +1461,11 @@ class Safety {
 		}
 		if ( Job::is_active( Job::get() ) ) {
 			return new \WP_Error( 'job_running', 'A sync is running and decides what the sandbox may reach. Open the connection once it has finished.' );
+		}
+		// A failed sync left the options in place as live's copy: what the
+		// sandbox holds for any connection may be live's credentials.
+		if ( null !== Sync_Runner::left_swapped() ) {
+			return new \WP_Error( 'left_swapped', 'A failed sync left this sandbox closed, possibly on live\'s data. Run a sync with the database first, or put the earlier tables back, then open the connection.' );
 		}
 		// Until a sync has dealt with a connection, what the sandbox holds
 		// for it could be live's, and the next sync erases it anyway.

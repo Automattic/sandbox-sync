@@ -36,6 +36,15 @@ class Sync_Runner {
 	// Per-table checksums recorded after each sync; powers incremental skips.
 	const OPT_TABLE_STATE = 'sandbox_sync_table_state';
 
+	// Set while a failed sync has left the sandbox closed on tables it could
+	// not put back. Stored in the options table in place, so it moves with
+	// the tables: putting the earlier ones back takes it away.
+	const OPT_LEFT_SWAPPED = 'sandbox_sync_left_swapped';
+
+	// Tables a sync over a closed sandbox must replace: the connections are
+	// decided from the options, and the sign-in from users and usermeta.
+	const CLOSED_STATE_TABLES = array( 'options', 'users', 'usermeta' );
+
 	const SHADOW_PREFIX = 'ssx_';
 	const BACKUP_PREFIX = 'ssxbak_';
 
@@ -505,14 +514,33 @@ class Sync_Runner {
 				$existing['error_info'] = Error_Info::from_wp_error( new \WP_Error( 'job_abandoned', $existing['error'] ) );
 				Job::save( $existing );
 				$rolled_back = self::rollback_database( $existing );
-				if ( is_wp_error( $rolled_back ) ) {
-					return $rolled_back;
+				if ( is_wp_error( $rolled_back ) || ! self::complete_finished_sync( $existing ) ) {
+					if ( self::must_stay_closed( $existing, $rolled_back ) ) {
+						self::keep_sandbox_closed( $existing, $rolled_back );
+						Job::save( $existing );
+					}
+					if ( is_wp_error( $rolled_back ) ) {
+						self::write_report( $existing, 'failed' );
+						return new \WP_Error( $existing['error_info']['code'], $existing['error'] . ' ' . $existing['error_info']['remediation'] );
+					}
+					self::rollback_file_dirs( $existing );
+					Client::end_transfer_session();
+					if ( empty( $existing['kept_closed'] ) ) {
+						self::lift_guards( $existing );
+					}
+					self::drop_working_tables( $existing );
+					self::write_report( $existing, $existing['status'] );
 				}
-				self::rollback_file_dirs( $existing );
-				Safety::end_activation_guard( $existing['id'] );
-				Client::end_transfer_session();
-				Safety::restore_runtime_guard( isset( $existing['runtime_guard_previous'] ) ? $existing['runtime_guard_previous'] : array() );
-				self::drop_working_tables( $existing );
+			}
+			// A failed sync left the sandbox closed. Only a sync that replaces
+			// the database puts it right: it takes over the traffic guard and
+			// holds it until it completes.
+			$closed = self::left_swapped();
+			if ( null !== $closed ) {
+				$refused = self::closed_state_refusal( $options );
+				if ( is_wp_error( $refused ) ) {
+					return $refused;
+				}
 			}
 
 			$defaults = self::default_options();
@@ -604,9 +632,30 @@ class Sync_Runner {
 				return new \WP_Error( 'nothing_selected', 'Nothing selected: enable the database and/or at least one directory.' );
 			}
 
+			if ( null !== $closed ) {
+				// Every table is imported: a table skipped as unchanged would
+				// keep the copy of live's that the failed sync left.
+				$clean['incremental'] = false;
+			}
+
 			Client::reset_transfer_session();
 			$job                           = Job::create( $clean, $user_id, $background );
 			$job['runtime_guard_previous'] = Safety::engage_runtime_guard( $connection['source_url'] );
+			if ( null !== $closed ) {
+				$job['inherited_closed'] = implode( ', ', self::kept_job_ids( $closed ) );
+				if ( ! empty( $closed['guard_job'] ) ) {
+					Safety::end_activation_guard( $closed['guard_job'] );
+				}
+				$guarded = Safety::begin_activation_guard( $job['id'], true );
+				if ( is_wp_error( $guarded ) ) {
+					Job::log( $job, 'The traffic guard of the closed sandbox could not be taken over: ' . $guarded->get_error_message() );
+				} else {
+					$job['activation_guard_active'] = true;
+					$closed['guard_job']            = $job['id'];
+					update_option( self::OPT_LEFT_SWAPPED, $closed, false );
+				}
+				Job::log( $job, sprintf( 'Sync %s left this sandbox closed. This sync keeps it closed to visitors until it completes, imports every table in full, erases every connection as on a first sync, and drops the tables that sync kept when it finishes.', $job['inherited_closed'] ) );
+			}
 			Job::log(
 				$job,
 				sprintf(
@@ -657,18 +706,23 @@ class Sync_Runner {
 		$job['finished_at']      = time();
 		$job['heartbeat']        = time();
 		$db_rolled               = self::rollback_database( $job );
-		$rolled                  = self::rollback_file_dirs( $job );
+		if ( ! is_wp_error( $db_rolled ) && self::complete_finished_sync( $job ) ) {
+			return;
+		}
+		$rolled = self::rollback_file_dirs( $job );
 		$session_closed          = Client::end_transfer_session();
-		Safety::end_activation_guard( $job['id'] );
-		Safety::restore_runtime_guard( isset( $job['runtime_guard_previous'] ) ? $job['runtime_guard_previous'] : array() );
 		Job::log( $job, sprintf( 'Job cancelled at a safe checkpoint; %d database table(s) and %d file directorie(s) rolled back.', is_wp_error( $db_rolled ) ? 0 : $db_rolled, $rolled ) );
 		if ( is_wp_error( $db_rolled ) ) {
 			$job['status'] = Job::S_FAILED;
-			$job['error']  = 'Cancellation reached a safe checkpoint, but database rollback failed: ' . $db_rolled->get_error_message();
-			$job['error_info'] = Error_Info::from_wp_error( new \WP_Error( 'rollback_failed', $job['error'] ) );
+			$job['error']  = 'Cancellation reached a safe checkpoint, but database rollback failed.';
 			Job::log( $job, 'DATABASE ROLLBACK FAILED: ' . $db_rolled->get_error_message() );
 		} else {
 			self::drop_working_tables( $job );
+		}
+		if ( self::must_stay_closed( $job, $db_rolled ) ) {
+			self::keep_sandbox_closed( $job, $db_rolled );
+		} else {
+			self::lift_guards( $job );
 		}
 		if ( is_wp_error( $session_closed ) ) {
 			Job::log( $job, 'SOURCE TRANSFER SESSION RELEASE FAILED (it will expire automatically): ' . $session_closed->get_error_message() );
@@ -676,6 +730,315 @@ class Sync_Runner {
 		Job::clear_cancel_request();
 		Job::save( $job );
 		self::write_report( $job, $job['status'] );
+	}
+
+	/**
+	 * The closed state a failed sync left, or null.
+	 *
+	 * @return array|null since, guard_job, error, kept (one entry per job
+	 *                    whose tables were kept: job_id, mapping, tables,
+	 *                    runtime_guard_previous).
+	 */
+	public static function left_swapped() {
+		$closed = get_option( self::OPT_LEFT_SWAPPED );
+		return is_array( $closed ) && ! empty( $closed['kept'] ) ? $closed : null;
+	}
+
+	/**
+	 * @param array $closed left_swapped().
+	 * @return string[] Ids of the jobs whose tables are kept.
+	 */
+	private static function kept_job_ids( $closed ) {
+		$ids = array();
+		foreach ( (array) $closed['kept'] as $entry ) {
+			$ids[] = (string) $entry['job_id'];
+		}
+		return $ids;
+	}
+
+	/**
+	 * Why a sync with these options may not start on a closed sandbox, or
+	 * null. Checked by start_job(), and by the command line before its
+	 * prompt.
+	 *
+	 * @param array $options Sync options, as given.
+	 * @return \WP_Error|null
+	 */
+	public static function closed_state_refusal( $options ) {
+		$closed = self::left_swapped();
+		if ( null === $closed ) {
+			return null;
+		}
+		if ( empty( $options['db'] ) ) {
+			return new \WP_Error(
+				'closed_needs_database',
+				'A failed sync left this sandbox closed, possibly on live\'s data without the safety rules. Only a sync with the database brings it back to a safe state. Start a sync with Database ticked (no --files-only on the command line).'
+			);
+		}
+		// The sync that ends the closed state drops the tables the failed
+		// sync kept: a table it left out would stay live's copy, with the
+		// sandbox's own gone.
+		$local     = Start_Confirmation::local_tables();
+		$prefix    = strtolower( (string) $local['prefix'] );
+		$protected = self::CLOSED_STATE_TABLES;
+		foreach ( $closed['kept'] as $entry ) {
+			foreach ( (array) $entry['mapping'] as $names ) {
+				$target      = strtolower( (string) $names['target'] );
+				$protected[] = '' !== $prefix && 0 === strpos( $target, $prefix ) ? substr( $target, strlen( $prefix ) ) : $target;
+			}
+		}
+		$resolved = Start_Confirmation::resolve_excluded( isset( $options['excluded_tables'] ) ? $options['excluded_tables'] : array(), $local['tables'], $local['prefix'] );
+		$excluded = array_values( array_unique( array_intersect( array_merge( $resolved['kept'], $resolved['unknown'] ), $protected ) ) );
+		if ( empty( $excluded ) ) {
+			return null;
+		}
+		return new \WP_Error(
+			'closed_needs_database',
+			sprintf(
+				'A failed sync left this sandbox closed. The sync that brings it back imports every table that sync replaced, and the options, users and usermeta tables. Take %s out of the excluded tables, then start again.',
+				implode(
+					', ',
+					array_map(
+						static function ( $name ) use ( $local ) {
+							return $local['prefix'] . $name;
+						},
+						$excluded
+					)
+				)
+			)
+		);
+	}
+
+	/**
+	 * Whether a job that stops without completing must leave the sandbox
+	 * closed: its database could not be put back, or a failed sync had left
+	 * the sandbox closed before it and it did not complete.
+	 *
+	 * @param array          $job       Job that failed or was cancelled.
+	 * @param int|\WP_Error $db_rolled rollback_database() result.
+	 * @return bool
+	 */
+	private static function must_stay_closed( $job, $db_rolled ) {
+		return is_wp_error( $db_rolled ) || null !== self::left_swapped();
+	}
+
+	/**
+	 * Lifts the traffic guard and puts the email and request blocks back as
+	 * they were before the job. After a finalized swap the safety step has
+	 * set the blocks, so they stay.
+	 *
+	 * @param array $job Job.
+	 */
+	private static function lift_guards( $job ) {
+		Safety::end_activation_guard( $job['id'] );
+		if ( ! isset( $job['db_swap']['state'] ) || 'finalized' !== $job['db_swap']['state'] ) {
+			Safety::restore_runtime_guard( isset( $job['runtime_guard_previous'] ) ? $job['runtime_guard_previous'] : array() );
+		}
+	}
+
+	/**
+	 * A job asked to stop, or found failed or abandoned, whose swap turns
+	 * out finalized had finished: the finalize step dropped the backups
+	 * and the worker stopped before saving. Nothing may be rolled back
+	 * then, files included: the rest of finalize runs, and the job is
+	 * recorded as done.
+	 *
+	 * @param array|null $job Job; saved and reported when it had finished.
+	 * @return bool Whether it had finished.
+	 */
+	private static function complete_finished_sync( &$job ) {
+		if ( ! is_array( $job ) || ! isset( $job['db_swap']['state'] ) || 'finalized' !== $job['db_swap']['state'] ) {
+			return false;
+		}
+		$job['status']                  = Job::S_DONE;
+		$job['error']                   = '';
+		$job['error_info']              = null;
+		$job['cancel_requested']        = false;
+		$job['finished_at']             = time();
+		$job['heartbeat']               = time();
+		$job['activation_guard_active'] = false;
+		foreach ( $job['steps'] as $index => $step ) {
+			if ( 'done' !== $step['status'] && 'skipped' !== $step['status'] ) {
+				$job['steps'][ $index ]['status'] = 'done';
+			}
+		}
+		$job['current'] = count( $job['steps'] );
+		Job::log( $job, 'The sync had already finished: its database swap was finalized before the worker stopped. The rest of its finalize step ran now.' );
+		Safety::end_activation_guard( $job['id'] );
+		Client::end_transfer_session();
+		self::finish_finalize( $job );
+		Job::clear_cancel_request();
+		Job::save( $job );
+		self::write_report( $job );
+		return true;
+	}
+
+	/**
+	 * The sandbox may run on live's tables with no safety rule applied:
+	 * the swap ran and could not be undone, or an earlier sync left it so.
+	 * Lifting the traffic guard or the email and request blocks would open
+	 * it as it is, so the guard is renewed and the blocks stay, the tables
+	 * that hold the earlier data are recorded in the closed state, and the
+	 * job error says what state the sandbox is in. Working tables are
+	 * dropped by the caller only after a rollback that succeeded.
+	 *
+	 * @param array          $job       Job that failed or was cancelled.
+	 * @param int|\WP_Error $db_rolled rollback_database() result.
+	 */
+	private static function keep_sandbox_closed( &$job, $db_rolled ) {
+		$closed = self::left_swapped();
+		if ( null === $closed ) {
+			$closed = array(
+				'since' => time(),
+				'kept'  => array(),
+			);
+		}
+		$kept = null;
+		if ( is_wp_error( $db_rolled ) && ! in_array( (string) $job['id'], self::kept_job_ids( $closed ), true ) ) {
+			$kept              = array(
+				'job_id'                 => (string) $job['id'],
+				'mapping'                => self::kept_swap_mapping( $job ),
+				'tables'                 => isset( $job['working_tables'] ) ? array_values( (array) $job['working_tables'] ) : array(),
+				'runtime_guard_previous' => isset( $job['runtime_guard_previous'] ) ? $job['runtime_guard_previous'] : array(),
+			);
+			$closed['kept'][]  = $kept;
+		}
+		$job['kept_closed'] = true;
+		$cause              = is_wp_error( $db_rolled )
+			? 'The database could not be put back: ' . $db_rolled->get_error_message()
+			: 'The sandbox is as an earlier failed sync left it.';
+		$state              = 'It may be running on live\'s data without the safety rules. It stays closed to visitors for the next hour, and email and outbound requests stay blocked until a sync completes.';
+		$job['error']       = trim( ( isset( $job['error'] ) ? (string) $job['error'] : '' ) . ' ' . $cause . ' ' . $state );
+		$job['error_info']  = Error_Info::from_wp_error( new \WP_Error( 'database_left_swapped', $job['error'] ) );
+		Job::log( $job, 'SANDBOX KEPT CLOSED: ' . $cause . ( is_wp_error( $db_rolled ) ? ' The traffic guard, the email and request blocks, and the working tables stay.' : ' The traffic guard and the email and request blocks stay.' ) );
+		if ( null !== $kept ) {
+			$pairs = array();
+			foreach ( $kept['mapping'] as $names ) {
+				$pairs[] = ! empty( $names['had_target'] ) ? $names['backup'] . ' (was ' . $names['target'] . ')' : $names['target'] . ' (new; moves to ' . $names['shadow'] . ')';
+			}
+			Job::log( $job, 'Earlier tables kept: ' . ( empty( $pairs ) ? 'none found' : implode( ', ', $pairs ) ) . '. A sync with the database replaces them; `wp sandbox-sync restore-earlier-tables` puts them back.' );
+		}
+		$closed['guard_job'] = (string) $job['id'];
+		$closed['error']     = $job['error'];
+		update_option( self::OPT_LEFT_SWAPPED, $closed, false );
+		$guarded = Safety::begin_activation_guard( $job['id'], true );
+		if ( is_wp_error( $guarded ) ) {
+			Job::log( $job, 'The traffic guard could not be renewed: ' . $guarded->get_error_message() );
+		}
+	}
+
+	/**
+	 * Puts back the tables a failed sync kept, newest first, and opens the
+	 * sandbox on them: what the rollback of that sync could not do. Each
+	 * rename brings back the options table that was in place before that
+	 * sync swapped, with its job row and closed state as they stood then,
+	 * so the loop reads the closed state again after each one.
+	 *
+	 * @return int|\WP_Error Tables put back.
+	 */
+	public static function restore_earlier_tables() {
+		global $wpdb;
+		$closed = self::left_swapped();
+		if ( null === $closed ) {
+			return new \WP_Error( 'not_left_swapped', 'No failed sync left this sandbox closed: there are no kept tables to put back.' );
+		}
+		// Another sync on record may hold tables or activated directories of
+		// its own, which the restore would orphan: renaming the options table
+		// back takes its job row away. However long it has been quiet, it is
+		// settled first.
+		$job = Job::get();
+		if ( is_array( $job ) && ! empty( $job['id'] ) && ! in_array( (string) $job['id'], self::kept_job_ids( $closed ), true ) ) {
+			if ( Job::is_active( $job ) ) {
+				return new \WP_Error( 'job_not_settled', sprintf( 'Sync %s has not finished. Cancel it (wp sandbox-sync cancel) and let it stop, or, if it no longer runs, remove it with wp sandbox-sync cleanup; then put the earlier tables back.', $job['id'] ) );
+			}
+			if ( array() !== self::existing_working_tables( $job ) ) {
+				return new \WP_Error( 'job_not_settled', sprintf( 'Sync %s left tables of its own. Remove them with wp sandbox-sync cleanup, then put the earlier tables back.', $job['id'] ) );
+			}
+		}
+		if ( ! Job::acquire_slice_lock( 'restore' ) ) {
+			return new \WP_Error( 'restore_busy', 'Another worker holds the job lease. Retry in a few minutes.' );
+		}
+		$restored  = 0;
+		$guard_job = isset( $closed['guard_job'] ) ? (string) $closed['guard_job'] : '';
+		$entry     = null;
+		try {
+			while ( null !== $closed ) {
+				$entry   = end( $closed['kept'] );
+				$mapping = $entry['mapping'];
+				if ( empty( $mapping ) || ! self::database_swap_looks_active( $mapping ) ) {
+					return new \WP_Error( 'restore_state', sprintf( 'The tables kept by sync %s are not laid out as its swap left them, so nothing more was renamed (%d table(s) put back before). See "Ambiguous database state" in docs/RECOVERY.md.', $entry['job_id'], $restored ) );
+				}
+				$renames = array();
+				foreach ( $mapping as $names ) {
+					$renames[] = $wpdb->prepare( '%i TO %i', $names['target'], $names['shadow'] );
+					if ( ! empty( $names['had_target'] ) ) {
+						$renames[] = $wpdb->prepare( '%i TO %i', $names['backup'], $names['target'] );
+					}
+				}
+				if ( false === $wpdb->query( 'RENAME TABLE ' . implode( ', ', $renames ) ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Every rename fragment is prepared with identifier placeholders.
+					return new \WP_Error( 'restore_failed', 'Putting the earlier tables back failed: ' . $wpdb->last_error );
+				}
+				$restored += count( $mapping );
+				wp_cache_flush();
+				Job::reassert_slice_lock();
+				// The copies of live's tables, now under their shadow names,
+				// and the job's other working tables.
+				self::drop_working_tables( array( 'working_tables' => $entry['tables'] ) );
+				$next = self::left_swapped();
+				if ( null !== $next && in_array( (string) $entry['job_id'], self::kept_job_ids( $next ), true ) ) {
+					// A sync that did not replace the options table leaves the
+					// closed state where it was, rather than taking it away
+					// with the table.
+					if ( in_array( $wpdb->options, array_column( $mapping, 'target' ), true ) ) {
+						return new \WP_Error( 'restore_state', sprintf( 'The options table put back still records sync %s as kept; stopped after %d table(s).', $entry['job_id'], $restored ) );
+					}
+					$next['kept'] = array_values(
+						array_filter(
+							$next['kept'],
+							static function ( $kept ) use ( $entry ) {
+								return (string) $kept['job_id'] !== (string) $entry['job_id'];
+							}
+						)
+					);
+					if ( empty( $next['kept'] ) ) {
+						delete_option( self::OPT_LEFT_SWAPPED );
+						$next = null;
+					} else {
+						update_option( self::OPT_LEFT_SWAPPED, $next, false );
+					}
+				}
+				$closed = $next;
+			}
+
+			// The job row put back is the oldest kept sync as it was right
+			// before its swap: running. Nothing may resume it.
+			$job = Job::get();
+			if ( is_array( $job ) && null !== $entry && hash_equals( (string) $entry['job_id'], (string) $job['id'] ) ) {
+				$job['status']      = Job::S_FAILED;
+				$job['db_swap']     = array( 'state' => 'rolled_back' ) + (array) $job['db_swap'];
+				$job['finished_at'] = time();
+				$job['heartbeat']   = time();
+				$job['error']       = 'The database swap of this sync could not be undone by the sync itself; its earlier tables were put back with `wp sandbox-sync restore-earlier-tables`.';
+				$job['error_info']  = Error_Info::from_wp_error( new \WP_Error( 'earlier_tables_restored', $job['error'] ) );
+				if ( isset( $job['steps'][ $job['current'] ] ) ) {
+					$job['steps'][ $job['current'] ]['status'] = 'failed';
+				}
+				Job::log( $job, sprintf( 'Earlier tables put back: %d table(s). The sandbox is open again on the data it had before this sync.', $restored ) );
+				Job::save( $job );
+				self::write_report( $job, 'failed' );
+			}
+			if ( '' !== $guard_job ) {
+				Safety::end_activation_guard( $guard_job );
+			}
+			if ( null !== $entry ) {
+				Safety::end_activation_guard( $entry['job_id'] );
+				Safety::restore_runtime_guard( $entry['runtime_guard_previous'] );
+			}
+			Job::clear_cancel_request();
+			return $restored;
+		} finally {
+			Job::release_slice_lock();
+		}
 	}
 
 	/**
@@ -737,10 +1100,17 @@ class Sync_Runner {
 		$db_rolled = self::rollback_database( $job );
 		if ( is_wp_error( $db_rolled ) ) {
 			Job::release_slice_lock();
+			if ( null !== self::left_swapped() ) {
+				return new \WP_Error( 'database_left_swapped', $db_rolled->get_error_message() . ' Cleanup does not remove the tables of a sandbox a failed sync left closed: run a sync with the database, or `wp sandbox-sync restore-earlier-tables`.' );
+			}
 			return $db_rolled;
 		}
-		self::rollback_file_dirs( $job );
-		if ( is_array( $job ) && ! empty( $job['id'] ) ) {
+		if ( ! self::complete_finished_sync( $job ) ) {
+			self::rollback_file_dirs( $job );
+		}
+		// A sandbox a failed sync left closed stays closed: cleanup removes
+		// this job's leftovers, not the closed state.
+		if ( is_array( $job ) && ! empty( $job['id'] ) && null === self::left_swapped() ) {
 			Safety::end_activation_guard( $job['id'] );
 		}
 		Client::end_transfer_session();
@@ -842,11 +1212,16 @@ class Sync_Runner {
 					$db_rolled = self::rollback_database( $job );
 					if ( is_wp_error( $db_rolled ) ) {
 						Job::log( $job, 'DATABASE ROLLBACK FAILED: ' . $db_rolled->get_error_message() );
+					} elseif ( self::complete_finished_sync( $job ) ) {
+						break;
 					}
 					$rolled         = self::rollback_file_dirs( $job );
 					$session_closed = Client::end_transfer_session();
-					Safety::end_activation_guard( $job['id'] );
-					Safety::restore_runtime_guard( isset( $job['runtime_guard_previous'] ) ? $job['runtime_guard_previous'] : array() );
+					if ( self::must_stay_closed( $job, $db_rolled ) ) {
+						self::keep_sandbox_closed( $job, $db_rolled );
+					} else {
+						self::lift_guards( $job );
+					}
 					if ( $rolled > 0 ) {
 						Job::log( $job, sprintf( 'Rolled back %d activated file directorie(s).', $rolled ) );
 					}
@@ -1470,16 +1845,40 @@ class Sync_Runner {
 		if ( is_wp_error( $db_removed ) ) {
 			return $db_removed;
 		}
+		list( $more_removed, $removed ) = self::finish_finalize( $job );
+		self::write_report( $job );
+		return array( 'message' => sprintf( 'Finalized sync and removed %d database plus %d file rollback/staging resource(s).', $db_removed + $more_removed, $removed ) );
+	}
+
+	/**
+	 * What finalize does once the database backups are dropped: from there
+	 * the sync is final, so this also completes a sync whose worker stopped
+	 * right after that point.
+	 *
+	 * @param array $job Job.
+	 * @return int[] Database and file resources removed.
+	 */
+	private static function finish_finalize( &$job ) {
 		// Backups are gone and shadows were renamed into place, so the only
 		// registered working tables left are per-table import checkpoints —
 		// drop them here or every successful sync leaks one per chunked table.
-		$db_removed += self::drop_working_tables( $job );
+		$db_removed = self::drop_working_tables( $job );
+		// A sandbox a failed sync left closed is in a safe state again: this
+		// sync replaced its database and ran the safety rules. The tables the
+		// failed sync kept held the data this sync replaced.
+		$closed = self::left_swapped();
+		if ( null !== $closed ) {
+			foreach ( $closed['kept'] as $entry ) {
+				$db_removed += self::drop_working_tables( array( 'working_tables' => $entry['tables'] ) );
+			}
+			delete_option( self::OPT_LEFT_SWAPPED );
+			Job::log( $job, sprintf( 'The sandbox that sync %s left closed is open again; the tables it kept were dropped.', implode( ', ', self::kept_job_ids( $closed ) ) ) );
+		}
 		// Before the rollback trees are deleted, which can take long enough for
 		// a hosted platform to kill the worker: the sync is final from here on.
 		self::commit_synced_records( $job );
 		$removed = self::finalize_file_dirs( $job );
-		self::write_report( $job );
-		return array( 'message' => sprintf( 'Finalized sync and removed %d database plus %d file rollback/staging resource(s).', $db_removed, $removed ) );
+		return array( $db_removed, $removed );
 	}
 
 	/**
@@ -1543,8 +1942,10 @@ class Sync_Runner {
 		$limit     = max( 1, (int) apply_filters( 'sandbox_sync_history_limit', 20 ) );
 		$kept      = array_slice( $history, -$limit );
 		update_option( self::OPT_HISTORY, $kept, false );
-		// Drop log files that fell out of the retained history window.
-		$keep_ids = array();
+		// Drop log files that fell out of the retained history window. Those
+		// of syncs whose tables are kept stay: they say which tables.
+		$closed   = self::left_swapped();
+		$keep_ids = null === $closed ? array() : self::kept_job_ids( $closed );
 		foreach ( $kept as $entry ) {
 			if ( ! empty( $entry['job_id'] ) ) {
 				$keep_ids[] = $entry['job_id'];

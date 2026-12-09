@@ -699,6 +699,63 @@ ss_assert_same(
 	),
 	'connections that share a reason share a sentence: a first sync does not print five'
 );
+
+// Over a sandbox a failed sync left closed, the record is ignored and the
+// options in place came from live: the reason is the closed state.
+$closed_outcomes = Connections::over_closed_sandbox(
+	array(
+		'jetpack'    => 'none',
+		'apple-news' => 'erased',
+		'esp'        => 'erased_first_sync',
+		'stripe'     => 'erased_first_sync',
+		'manager'    => 'none',
+	)
+);
+ss_assert_same(
+	array(
+		'jetpack'    => 'none',
+		'apple-news' => 'erased',
+		'esp'        => 'erased_closed',
+		'stripe'     => 'erased_closed',
+		'manager'    => 'none',
+	),
+	$closed_outcomes,
+	'over a closed sandbox, a connection erased for want of a record is erased for the closed state; the others stay as decided'
+);
+ss_assert( Connections::is_erased( 'erased_closed' ), 'erased for the closed state counts as erased' );
+ss_assert_same(
+	array(
+		'Apple News: erased, as chosen.',
+		'Newsletter ESP: erased: a failed sync had left this sandbox closed, so its settings could have been live\'s.',
+		'Stripe: erased: a failed sync had left this sandbox closed, so its settings could have been live\'s.',
+		'Jetpack: nothing to keep, this sandbox has no credentials for it.',
+	),
+	array_merge(
+		array_slice( Connections::log_lines( $closed_outcomes ), 1, 3 ),
+		array_slice( Connections::log_lines( $closed_outcomes ), 0, 1 )
+	),
+	'the job log gives the closed state as the reason, not a missing record'
+);
+ss_assert_same(
+	'erased: Apple News, Newsletter ESP (sandbox was closed), Stripe (sandbox was closed)',
+	Connections::describe( $closed_outcomes ),
+	'the history phrase names the closed state'
+);
+ss_assert_same(
+	array( 'Newsletter ESP and Stripe were erased: a failed sync had left this sandbox closed, so their settings could have been live\'s. If this sandbox needs them, set them up again and later syncs keep them.' ),
+	Connections::not_kept_notices( $closed_outcomes, Connections::keys() ),
+	'the finished job says the closed state erased them, and does not claim the sandbox had them'
+);
+ss_assert_same(
+	array( 'Stripe was erased: a failed sync had left this sandbox closed, so its settings could have been live\'s. If this sandbox needs it, set it up again and later syncs keep it.' ),
+	Connections::not_kept_notices( array( 'stripe' => 'erased_closed' ), Connections::keys() ),
+	'one connection gets the singular sentence'
+);
+ss_assert_same(
+	array( 'stripe' => 'erased_closed' ),
+	array_diff_key( Connections::state_to_store( array( 'stripe' => 'erased_closed' ) ), array( '_host' => true ) ),
+	'the record keeps the outcome, so the next sync counts the connection as decided'
+);
 ss_assert_same(
 	array(),
 	Connections::not_kept_notices(

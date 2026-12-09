@@ -5,6 +5,8 @@
  * without a WordPress install. Run the suite with: php tests/run-tests.php
  */
 
+require __DIR__ . '/clock.php';
+
 define( 'ABSPATH', '/tmp/' );
 define( 'WP_CONTENT_DIR', sys_get_temp_dir() . '/sandbox-sync-test-content' );
 if ( ! is_dir( WP_CONTENT_DIR ) ) {
@@ -15,21 +17,37 @@ if ( ! is_dir( WP_CONTENT_DIR ) ) {
 
 $GLOBALS['ss_test_options'] = array();
 
+// A test may set $GLOBALS['ss_test_option_store'] to an object with get(),
+// update(), add() and delete(): options then live where it keeps them (for
+// example a database table that a rename can move).
+
 function get_option( $name, $default = false ) {
+	if ( isset( $GLOBALS['ss_test_option_store'] ) ) {
+		return $GLOBALS['ss_test_option_store']->get( $name, $default );
+	}
 	return array_key_exists( $name, $GLOBALS['ss_test_options'] ) ? $GLOBALS['ss_test_options'][ $name ] : $default;
 }
 
 function update_option( $name, $value, $autoload = null ) {
+	if ( isset( $GLOBALS['ss_test_option_store'] ) ) {
+		return $GLOBALS['ss_test_option_store']->update( $name, $value );
+	}
 	$GLOBALS['ss_test_options'][ $name ] = $value;
 	return true;
 }
 
 function delete_option( $name ) {
+	if ( isset( $GLOBALS['ss_test_option_store'] ) ) {
+		return $GLOBALS['ss_test_option_store']->delete( $name );
+	}
 	unset( $GLOBALS['ss_test_options'][ $name ] );
 	return true;
 }
 
 function add_option( $name, $value, $deprecated = '', $autoload = null ) {
+	if ( isset( $GLOBALS['ss_test_option_store'] ) ) {
+		return $GLOBALS['ss_test_option_store']->add( $name, $value );
+	}
 	if ( array_key_exists( $name, $GLOBALS['ss_test_options'] ) ) {
 		return false;
 	}

@@ -463,6 +463,21 @@ class Job {
 		return true;
 	}
 
+	/**
+	 * Writes this process's lease into the options table now in place. A
+	 * rename that brought back an earlier options table brought back the
+	 * lease row stored in it, which may be another worker's.
+	 *
+	 * @return bool Whether this process holds a lease to write.
+	 */
+	public static function reassert_slice_lock() {
+		if ( ! is_array( self::$held_lock ) ) {
+			return false;
+		}
+		update_option( self::SLICE_LOCK, self::$held_lock, false );
+		return true;
+	}
+
 	public static function release_slice_lock() {
 		if ( ! is_array( self::$held_lock ) ) {
 			return false;

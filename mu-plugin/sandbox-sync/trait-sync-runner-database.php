@@ -887,9 +887,14 @@ trait Sync_Runner_Database {
 		$source_prefix = $job['manifest']['site']['prefix'];
 		if ( ! empty( $job['db_swap']['state'] ) && in_array( $job['db_swap']['state'], array( 'active', 'activating' ), true ) ) {
 			if ( self::database_swap_looks_active( $job['db_swap']['mapping'] ) ) {
+				// The previous worker may have died right after the rename,
+				// before anything below it ran. Its checksum pass is not
+				// repeated: it has no heartbeat, and a host that killed one
+				// worker during it would kill every later one too.
 				$job['db_swap']['state'] = 'active';
 				Job::save( $job );
-				return array( 'message' => 'Database swap was already activated by a previous worker attempt; rollback tables remain protected.' );
+				self::complete_database_swap( $job, $job['db_swap']['mapping'], false );
+				return array( 'message' => 'Database swap was already activated by a previous worker attempt; rollback tables remain protected. Table checksums were not recorded, so the next sync compares these tables in full.' );
 			}
 		}
 
@@ -958,20 +963,111 @@ trait Sync_Runner_Database {
 		if ( is_wp_error( $checkpoint ) ) {
 			return $checkpoint;
 		}
+		// Nothing may write the job between this copy and the rename.
+		$recorded = self::record_swap_in_shadow_options( $job, $mapping );
+		if ( is_wp_error( $recorded ) ) {
+			return $recorded;
+		}
 
 		if ( false === $wpdb->query( 'RENAME TABLE ' . implode( ', ', $renames ) ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Every rename fragment is prepared with identifier placeholders.
+			$error = $wpdb->last_error;
+			// A connection lost after the server applied the statement also
+			// reports a failure. The record then stays, so that the failure
+			// handling rolls the swap back from it.
+			if ( self::database_swap_looks_active( $mapping ) ) {
+				wp_cache_flush();
+				$job['db_swap']['state'] = 'active';
+				Job::save( $job );
+				return new \WP_Error( 'rename_applied', 'The atomic table swap reported an error but was applied: ' . $error );
+			}
 			$job['db_swap'] = null;
 			Job::save( $job );
-			return new \WP_Error( 'rename_failed', 'Atomic table swap failed: ' . $wpdb->last_error );
+			return new \WP_Error( 'rename_failed', 'Atomic table swap failed: ' . $error );
 		}
 		$job['db_swap']['state'] = 'active';
 		Job::save( $job );
+		self::complete_database_swap( $job, $mapping );
 
+		$schema_only_count = count( array_diff( $prepared, (array) $job['imported'] ) );
+		return array(
+			'message' => sprintf( 'Database swapped: %d tables replaced (%d schema-only emptied); rollback tables retained until finalization.', count( $mapping ), $schema_only_count ),
+		);
+	}
+
+	/**
+	 * Writes the job's own rows into the incoming options table once more,
+	 * right before the rename puts that table in place.
+	 *
+	 * preserve_sandbox_identity() copied them earlier, before the job held
+	 * its swap record. A worker that dies after the rename leaves the next
+	 * one only what the incoming table holds: without the record, that worker
+	 * looks for shadow tables the rename has moved, fails, and the failure
+	 * handling no longer knows there is anything to roll back.
+	 *
+	 * The lease and cancel rows are copied as stored, not as this process
+	 * last read them: without a persistent object cache, a process that once
+	 * found no cancel row keeps believing so, and a cancel requested by
+	 * another request since would be lost in the copy. A cancel found here
+	 * stops the swap before the rename.
+	 *
+	 * @param array $job     Job with its swap record, as last saved.
+	 * @param array $mapping Swap mapping.
+	 * @return true|\WP_Error
+	 */
+	private static function record_swap_in_shadow_options( $job, $mapping ) {
+		global $wpdb;
+		$source_prefix = $job['manifest']['site']['prefix'];
+		if ( ! isset( $mapping[ $source_prefix . 'options' ] ) ) {
+			// The options table stays where it is, and the record with it.
+			return true;
+		}
+		$shadow_options = $mapping[ $source_prefix . 'options' ]['shadow'];
+		$rows           = array( Job::OPT => maybe_serialize( $job ) );
+		foreach ( array( Job::SLICE_LOCK, Job::CANCEL_OPT ) as $name ) {
+			$rows[ $name ] = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
+		}
+		if ( null !== $rows[ Job::CANCEL_OPT ] && hash_equals( (string) $job['id'], (string) maybe_unserialize( $rows[ Job::CANCEL_OPT ] ) ) ) {
+			return new \WP_Error( 'job_cancelled', 'Cancellation requested.' );
+		}
+		foreach ( $rows as $name => $raw ) {
+			if ( false === $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name = %s', $shadow_options, $name ) ) ) {
+				return new \WP_Error( 'option_preserve', "Failed recording the swap in the incoming options table ({$name}): " . $wpdb->last_error );
+			}
+			if ( null === $raw ) {
+				continue;
+			}
+			$inserted = $wpdb->query(
+				$wpdb->prepare(
+					"INSERT INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'off')",
+					$shadow_options,
+					$name,
+					(string) $raw
+				)
+			);
+			if ( false === $inserted ) {
+				return new \WP_Error( 'option_preserve', "Failed recording the swap in the incoming options table ({$name}): " . $wpdb->last_error );
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * What follows the rename, also run by a worker that finds the rename
+	 * done by one that died: drop cached values read from the previous
+	 * tables, and record checksums so the next incremental run can skip
+	 * unchanged tables. Without checksums, the swapped tables lose their
+	 * recorded state and the next sync compares them in full.
+	 *
+	 * @param array $job       Job.
+	 * @param array $mapping   Swap mapping.
+	 * @param bool  $checksums Whether to compute the local checksums.
+	 */
+	private static function complete_database_swap( $job, $mapping, $checksums = true ) {
 		wp_cache_flush();
 
-		// Record checksums so the next incremental run can skip unchanged
-		// tables: the source checksum from the manifest, and our local one
-		// computed on the freshly swapped-in table.
+		// The source checksum from the manifest, and the local one computed
+		// on the swapped-in table.
+		$source_prefix      = $job['manifest']['site']['prefix'];
 		$state              = get_option( self::OPT_TABLE_STATE );
 		$state              = is_array( $state ) ? $state : array();
 		$manifest_checksums = array();
@@ -980,7 +1076,7 @@ trait Sync_Runner_Database {
 		}
 		foreach ( $mapping as $source_table => $names ) {
 			$suffix = 0 === strpos( $source_table, $source_prefix ) ? substr( $source_table, strlen( $source_prefix ) ) : $source_table;
-			if ( in_array( strtolower( $suffix ), (array) ( $job['options']['schema_only_tables'] ?? array() ), true ) ) {
+			if ( ! $checksums || in_array( strtolower( $suffix ), (array) ( $job['options']['schema_only_tables'] ?? array() ), true ) ) {
 				unset( $state[ $names['target'] ] );
 			} else {
 				$state[ $names['target'] ] = array(
@@ -991,11 +1087,6 @@ trait Sync_Runner_Database {
 			}
 		}
 		update_option( self::OPT_TABLE_STATE, $state, false );
-
-		$schema_only_count = count( array_diff( $prepared, (array) $job['imported'] ) );
-		return array(
-			'message' => sprintf( 'Database swapped: %d tables replaced (%d schema-only emptied); rollback tables retained until finalization.', count( $mapping ), $schema_only_count ),
-		);
 	}
 
 	/**
@@ -1041,6 +1132,16 @@ trait Sync_Runner_Database {
 	private static function rollback_database( &$job ) {
 		global $wpdb;
 		if ( empty( $job['db_swap']['mapping'] ) ) {
+			// Backup tables exist only once the rename has run. Without the
+			// record that maps them back, the sandbox is on the imported
+			// tables and they are the only copy of its earlier ones.
+			$backups = self::existing_backup_tables( $job );
+			if ( ! empty( $backups ) ) {
+				return new \WP_Error(
+					'swap_unrecorded',
+					sprintf( 'The database swap ran, but the job holds no record of it to undo it; the earlier tables are kept as %s%s_* (%d tables).', self::BACKUP_PREFIX, self::working_table_job_key( $job['id'] ), count( $backups ) )
+				);
+			}
 			return 0;
 		}
 		// Failure/cancel already restored targets and dropped shadows; cleanup
@@ -1049,6 +1150,13 @@ trait Sync_Runner_Database {
 			return 0;
 		}
 		$mapping = $job['db_swap']['mapping'];
+		if ( self::database_swap_looks_finalized( $job ) ) {
+			// Finalize dropped the backups and died before saving: the sync
+			// had finished, safety rules included.
+			$job['db_swap']['state'] = 'finalized';
+			Job::save( $job );
+			return 0;
+		}
 		if ( ! self::database_swap_looks_active( $mapping ) ) {
 			// A prepared-but-not-executed atomic rename needs no rollback.
 			if ( isset( $job['db_swap']['state'] ) && 'activating' === $job['db_swap']['state'] ) {
@@ -1076,8 +1184,38 @@ trait Sync_Runner_Database {
 		}
 		$job['db_swap']['state'] = 'rolled_back';
 		wp_cache_flush();
+		// The restored options table holds the lease row of the worker that
+		// swapped, which may be another one; release would then fail and
+		// leave the job busy for minutes.
+		Job::reassert_slice_lock();
 		Job::save( $job );
 		return count( $mapping );
+	}
+
+	/**
+	 * Whether the swap's backups were dropped by finalize: state active,
+	 * every imported table in place, no shadow and no backup left.
+	 *
+	 * @param array $job Job.
+	 * @return bool
+	 */
+	private static function database_swap_looks_finalized( $job ) {
+		if ( empty( $job['db_swap']['mapping'] ) || 'active' !== $job['db_swap']['state'] ) {
+			return false;
+		}
+		$had_backup = false;
+		foreach ( $job['db_swap']['mapping'] as $names ) {
+			if ( self::table_exists( $names['shadow'] ) || ! self::table_exists( $names['target'] ) ) {
+				return false;
+			}
+			if ( ! empty( $names['had_target'] ) ) {
+				$had_backup = true;
+				if ( self::table_exists( $names['backup'] ) ) {
+					return false;
+				}
+			}
+		}
+		return $had_backup;
 	}
 
 	/** @return int|\WP_Error */
@@ -1295,12 +1433,18 @@ trait Sync_Runner_Database {
 			if ( is_wp_error( $live ) ) {
 				return $live;
 			}
+			// Over a sandbox a failed sync left closed, the options in place
+			// are live's copy from that sync, not the sandbox's own: every
+			// connection is met as on a first sync, and none is kept.
 			$job['connections'] = Connections::decide_all(
 				Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null ),
-				Connections::record(),
+				empty( $job['inherited_closed'] ) ? Connections::record() : array(),
 				$sandbox,
 				$live
 			);
+			if ( ! empty( $job['inherited_closed'] ) ) {
+				$job['connections'] = Connections::over_closed_sandbox( $job['connections'] );
+			}
 			$checkpoint         = self::checkpoint( $job );
 			if ( is_wp_error( $checkpoint ) ) {
 				return $checkpoint;
@@ -1810,12 +1954,89 @@ trait Sync_Runner_Database {
 	 */
 	public static function working_table_name( $kind, $job_id, $target ) {
 		$prefix = 'backup' === $kind ? self::BACKUP_PREFIX : self::SHADOW_PREFIX;
-		$job    = substr( preg_replace( '/[^a-z0-9]/i', '', (string) $job_id ), 0, 12 );
-		$job    = '' !== $job ? strtolower( $job ) : 'unknown';
+		$job    = self::working_table_job_key( $job_id );
 		$hash   = substr( hash( 'sha256', (string) $target ), 0, 10 );
 		$room   = 64 - strlen( $prefix ) - strlen( $job ) - strlen( $hash ) - 2;
 		$name   = substr( preg_replace( '/[^A-Za-z0-9_]/', '_', (string) $target ), 0, max( 1, $room ) );
 		return $prefix . $job . '_' . $name . '_' . $hash;
+	}
+
+	/**
+	 * The swap mapping of a job that keeps its tables: its record when it
+	 * has one, or else the names the swap derives, worked out the same way
+	 * step_swap() does, for the tables that look swapped.
+	 *
+	 * @param array $job Job.
+	 * @return array[] Source table => target, shadow, backup, had_target.
+	 */
+	private static function kept_swap_mapping( $job ) {
+		if ( ! empty( $job['db_swap']['mapping'] ) && is_array( $job['db_swap']['mapping'] ) ) {
+			return $job['db_swap']['mapping'];
+		}
+		$source_prefix = isset( $job['manifest']['site']['prefix'] ) ? (string) $job['manifest']['site']['prefix'] : '';
+		$prepared      = isset( $job['prepared_tables'] ) && is_array( $job['prepared_tables'] ) ? $job['prepared_tables'] : (array) ( isset( $job['imported'] ) ? $job['imported'] : array() );
+		$mapping       = array();
+		foreach ( $prepared as $source_table ) {
+			$target = self::target_table_name( $source_prefix, $source_table );
+			$shadow = self::working_table_name( 'shadow', $job['id'], $target );
+			$backup = self::working_table_name( 'backup', $job['id'], $target );
+			if ( ! self::table_exists( $target ) || self::table_exists( $shadow ) ) {
+				continue;
+			}
+			$mapping[ $source_table ] = array(
+				'shadow'     => $shadow,
+				'target'     => $target,
+				'backup'     => $backup,
+				'had_target' => self::table_exists( $backup ),
+			);
+		}
+		return $mapping;
+	}
+
+	/**
+	 * The job's registered backup tables that exist.
+	 *
+	 * @param array|null $job Job.
+	 * @return string[]
+	 */
+	private static function existing_backup_tables( $job ) {
+		if ( ! is_array( $job ) || empty( $job['working_tables'] ) ) {
+			return array();
+		}
+		$present = array();
+		foreach ( array_unique( (array) $job['working_tables'] ) as $table ) {
+			if ( is_string( $table ) && 0 === strpos( $table, self::BACKUP_PREFIX ) && self::table_exists( $table ) ) {
+				$present[] = $table;
+			}
+		}
+		return $present;
+	}
+
+	/**
+	 * The job's registered working tables that exist.
+	 *
+	 * @param array $job Job.
+	 * @return string[]
+	 */
+	private static function existing_working_tables( $job ) {
+		$present = array();
+		foreach ( array_unique( (array) ( isset( $job['working_tables'] ) ? $job['working_tables'] : array() ) ) as $table ) {
+			if ( is_string( $table ) && self::table_exists( $table ) ) {
+				$present[] = $table;
+			}
+		}
+		return $present;
+	}
+
+	/**
+	 * The part of a working table name that names its job.
+	 *
+	 * @param string $job_id Job id.
+	 * @return string
+	 */
+	public static function working_table_job_key( $job_id ) {
+		$key = substr( (string) preg_replace( '/[^a-z0-9]/i', '', (string) $job_id ), 0, 12 );
+		return '' !== $key ? strtolower( $key ) : 'unknown';
 	}
 
 	private static function register_working_tables( &$job, $tables ) {

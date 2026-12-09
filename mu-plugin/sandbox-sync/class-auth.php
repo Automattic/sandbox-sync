@@ -453,6 +453,7 @@ class Auth {
 			Job::SLICE_LOCK,
 			Job::CANCEL_OPT,
 			Sync_Runner::OPT_TABLE_STATE,
+			Sync_Runner::OPT_LEFT_SWAPPED,
 			Sync_Runner::OPT_LAST_REPORT,
 			Sync_Runner::OPT_HISTORY,
 			Sync_Runner::OPT_SYNCED_PLUGINS,
