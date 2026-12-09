@@ -228,7 +228,14 @@ class Admin_Page {
 				if ( is_wp_error( $job ) ) {
 					wp_send_json_error( array( 'message' => $job->get_error_message() ) );
 				}
-				wp_send_json_success( array( 'job' => Job::public_state( $job ) ) );
+				// What the line above the options says now that this sync's
+				// options are the remembered ones.
+				wp_send_json_success(
+					array(
+						'job'        => Job::public_state( $job ),
+						'remembered' => array( 'line' => Remembered_Options::summary( Remembered_Options::page_config() ) ),
+					)
+				);
 				break;
 
 			case 'job_tick':
@@ -458,11 +465,11 @@ class Admin_Page {
 						<p class="description" id="sbs-flag-warning" style="color:#b32d2e;<?php echo $is_sandbox ? 'display:none;' : ''; ?>">Syncing is blocked until this flag is enabled (direction guardrail).</p>
 
 						<h3>Sync options</h3>
-						<p class="description" id="sbs-remembered"<?php echo $sync_options['remembered'] ? '' : ' style="display:none;"'; ?>>
+						<p class="description" id="sbs-remembered"<?php echo $sync_options['remembered'] && $sync_options['differences'] ? '' : ' style="display:none;"'; ?>>
 							<span id="sbs-remembered-text">
 							<?php echo esc_html( Remembered_Options::summary( $sync_options ) ); ?>
 							</span>
-							<a href="#" id="sbs-reset-options"<?php echo $sync_options['differences'] ? '' : ' style="display:none;"'; ?>>Reset to defaults</a>
+							<a href="#" id="sbs-reset-options">Reset to defaults</a>
 						</p>
 						<?php if ( $sync_options['warnings'] ) : ?>
 							<p class="description" id="sbs-remembered-warning"><?php echo esc_html( implode( ' ', $sync_options['warnings'] ) ); ?></p>

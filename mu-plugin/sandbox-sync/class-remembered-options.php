@@ -268,24 +268,19 @@ class Remembered_Options {
 	}
 
 	/**
-	 * The line above the form: whose options it shows, and where they are
-	 * not the defaults. Empty when nothing is remembered.
+	 * The line above the sync options, next to Reset to defaults, when the
+	 * next sync uses the last sync's options and they are not the defaults.
+	 * The sections themselves show where. Empty otherwise: the defaults need
+	 * no word.
 	 *
 	 * @param array $config As page_config() returns it.
 	 * @return string
 	 */
 	public static function summary( $config ) {
-		if ( empty( $config['remembered'] ) ) {
+		if ( empty( $config['remembered'] ) || empty( $config['differences'] ) ) {
 			return '';
 		}
-		$when = ! empty( $config['saved_at'] ) ? ' ' . wp_date( 'Y-m-d H:i', (int) $config['saved_at'] ) : '';
-		$via  = isset( $config['via'] ) ? $config['via'] : '';
-		$text = sprintf(
-			'The form shows the options of the last sync, started%s %s.',
-			$when,
-			'cli' === $via ? 'from the command line' : 'on this page'
-		);
-		return $text . ( ! empty( $config['differences'] ) ? ' Not the defaults: ' . implode( ', ', $config['differences'] ) . '.' : ' They are the defaults.' );
+		return 'The next sync uses the last sync\'s options, which are not the defaults.';
 	}
 
 	/**

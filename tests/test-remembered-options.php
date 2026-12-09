@@ -281,7 +281,7 @@ ss_test_section( 'Remembered options: the line above the form' );
 
 ss_assert_same( '', Remembered_Options::summary( array( 'remembered' => false ) ), 'nothing remembered, no line' );
 ss_assert_same(
-	'The form shows the options of the last sync, started 2026-12-08 14:02 on this page. Not the defaults: plugins, safety rules.',
+	'The next sync uses the last sync\'s options, which are not the defaults.',
 	Remembered_Options::summary(
 		array(
 			'remembered'  => true,
@@ -290,10 +290,10 @@ ss_assert_same(
 			'differences' => array( 'plugins', 'safety rules' ),
 		)
 	),
-	'the line says when and where the sync started, and where the form is not the defaults'
+	'the line says the form is not the defaults, without listing where: the sections show it'
 );
 ss_assert_same(
-	'The form shows the options of the last sync, started from the command line. They are the defaults.',
+	'',
 	Remembered_Options::summary(
 		array(
 			'remembered'  => true,
@@ -302,7 +302,7 @@ ss_assert_same(
 			'differences' => array(),
 		)
 	),
-	'a record without a date leaves the date out'
+	'the defaults need no line'
 );
 
 ss_test_section( 'Remembered options: survive the database swap' );

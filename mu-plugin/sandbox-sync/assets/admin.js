@@ -338,9 +338,8 @@ function loadSourceMeta() {
 		const picked = useRemembered && res.data.picked ? res.data.picked : null;
 		// A list that now ticks all of live's entries is no longer named as
 		// "not the defaults".
-		if ( useRemembered && res.data.remembered && res.data.remembered.line ) {
-			document.getElementById( 'sbs-remembered-text' ).textContent = res.data.remembered.line;
-			document.getElementById( 'sbs-reset-options' ).style.display = res.data.remembered.differences.length ? '' : 'none';
+		if ( useRemembered && res.data.remembered ) {
+			showRememberedLine( res.data.remembered.line );
 		}
 		renderUploads( res.data.uploads, picked ? picked.uploads : null );
 		firstSyncRemovals = res.data.first_sync_removals || firstSyncRemovals;
@@ -489,8 +488,7 @@ onClick( 'sbs-reset-options', ( event ) => {
 	tick( '#sbs-uploads-list input[type=checkbox]', () => true );
 	tick( '.sbs-constant', () => false );
 	updateHints();
-	document.getElementById( 'sbs-remembered-text' ).textContent = 'The form shows the default options. The next sync started is remembered instead.';
-	document.getElementById( 'sbs-reset-options' ).style.display = 'none';
+	showRememberedLine( '' );
 	hideRememberedWarning();
 } );
 
@@ -513,13 +511,18 @@ function rememberedListsMissing() {
 	].filter( Boolean );
 }
 
-// Once a sync starts, the form holds the options it remembers.
-function rememberedStarted() {
+// The line above the options, with Reset to defaults: only when the next
+// sync's options are not the defaults.
+function showRememberedLine( text ) {
 	const line = document.getElementById( 'sbs-remembered' );
 	if ( ! line ) { return; }
-	line.style.display = '';
-	document.getElementById( 'sbs-remembered-text' ).textContent = 'The form shows the options of the sync started just now.';
-	document.getElementById( 'sbs-reset-options' ).style.display = '';
+	document.getElementById( 'sbs-remembered-text' ).textContent = text;
+	line.style.display = text ? '' : 'none';
+}
+
+// Once a sync starts, the form holds the options it remembers.
+function rememberedStarted( text ) {
+	showRememberedLine( text );
 	// It described the remembered options; the section hints describe these.
 	hideRememberedWarning();
 }
@@ -867,7 +870,7 @@ function startSync( anyway ) {
 					return notice( res.data.message, false );
 				}
 				clearDiskNotice();
-				rememberedStarted();
+				rememberedStarted( res.data.remembered ? res.data.remembered.line : '' );
 				renderedLogLines = 0;
 				document.getElementById( 'sbs-log' ).textContent = '';
 				renderJob( res.data.job );
