@@ -132,7 +132,7 @@ The secrets rule works from three sources. Options matching its name patterns (`
 
 ### The form remembers the last sync
 
-`Remembered_Options` stores the options of a sync when `start_job()` creates its job, after the same cleaning as the job's own (`Sync_Runner::clean_options()`), and reads them back through that cleaning. It runs for a start from the page and from `wp sandbox-sync run` alike, since both are the last sync; the command line runs in the foreground, so it leaves the remembered background choice as it was. Only the page reads the record: `run` takes its flags and nothing else.
+`Remembered_Options` stores the options of a sync when `start_job()` creates its job, after the same cleaning as the job's own (`Sync_Runner::clean_options()`), and reads them back through that cleaning. It runs for a start from the page only. `wp sandbox-sync run` neither reads nor writes the record: it takes its flags and nothing else, so a script gives the same run every time and cannot change what the page opens with.
 
 - **Swap.** The record is written before the job runs, and is among the options carried into the swapped database. A failed sync rolls the options table back to one that already holds it, so a failed run is remembered too, for a retry.
 - **All or some.** A plugin or uploads selection is stored as the start request has it: `null` for all, a list otherwise. All ticks what live has when the page loads, new entries included; a list ticks the entries it names that live still has. An uploads year in the list ticks every month of that year.

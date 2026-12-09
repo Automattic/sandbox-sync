@@ -72,8 +72,8 @@ class CLI {
 	 * Requires the sandbox flag (`wp sandbox-sync mark-sandbox`).
 	 * Pass --user=<admin-login> so that admin's password/session survive the swap.
 	 *
-	 * Only the flags given here decide the run. Its options become the ones
-	 * the sync form in wp-admin opens with, as for a sync started there.
+	 * Only the flags given here decide the run. It does not change the
+	 * options the sync form in wp-admin opens with.
 	 *
 	 * ## OPTIONS
 	 *

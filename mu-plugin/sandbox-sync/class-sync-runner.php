@@ -623,8 +623,8 @@ class Sync_Runner {
 	 * @param array  $options    Partial options, merged over defaults.
 	 * @param bool   $background Schedule the cron worker.
 	 * @param int    $user_id    Admin whose session survives the swap.
-	 * @param string $via        'page' or 'cli': where the sync was started,
-	 *                           for the options the form remembers.
+	 * @param string $via        'page' or 'cli': where the sync was started.
+	 *                           Only a start from the page is remembered.
 	 * @return array|\WP_Error The created job.
 	 */
 	public static function start_job( $options, $background, $user_id, $via = 'page' ) {
@@ -733,8 +733,12 @@ class Sync_Runner {
 			);
 			Job::save( $job );
 			// The form opens with these next time. Kept in an option that
-			// survives the swap (Auth::preserved_option_names()).
-			Remembered_Options::remember( $clean, $background, $via );
+			// survives the swap (Auth::preserved_option_names()). A command-
+			// line run is left out, so a script cannot change what the page
+			// opens with.
+			if ( 'cli' !== $via ) {
+				Remembered_Options::remember( $clean, $background );
+			}
 
 			if ( $background ) {
 				self::schedule_worker();
