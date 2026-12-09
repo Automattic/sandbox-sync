@@ -18,11 +18,8 @@ class Plugin_Compare {
 	/**
 	 * Name of the link a managed package points at => release channel.
 	 *
-	 * Newspack packages reach WP Cloud sites as symlinks into a tree that
-	 * keeps `latest` (stable), `alpha` and `canary` links beside each version
-	 * directory, and Newspack Manager reads a site's channel from the last
-	 * segment of those targets. Reading the same segment here means no list
-	 * of package names has to be kept in step with Manager's.
+	 * The channel is the last segment of a package symlink's target, so no
+	 * list of package names is needed.
 	 */
 	const LINK_CHANNELS = array(
 		'latest' => 'release',
@@ -31,14 +28,13 @@ class Plugin_Compare {
 	);
 
 	/**
-	 * A branch build is a real directory that replaced a package symlink.
-	 * Newspack Manager keeps the displaced link beside it under this suffix,
-	 * e.g. "newspack-plugin--symlink".
+	 * A branch build is a real directory with a link beside it under this
+	 * suffix, e.g. "newspack-plugin--symlink".
 	 */
 	const BACKUP_SUFFIX = '--symlink';
 
 	/**
-	 * Option in which Newspack Manager records the branch it last installed.
+	 * Option naming the branch build installed on this site.
 	 * Only read here, never written. After a sync that includes the database
 	 * it holds live's value, not this site's.
 	 */
@@ -248,8 +244,8 @@ class Plugin_Compare {
 	}
 
 	/**
-	 * Release channel of this site, read from disk by the rules Newspack
-	 * Manager applies to its own packages, so Manager need not be active:
+	 * Release channel of this site, read from disk, so Newspack Manager need
+	 * not be active:
 	 *
 	 *  - a package symlink names its channel by its target; the most forward
 	 *    one found wins (canary, then alpha, then release), because a switch
@@ -258,10 +254,9 @@ class Plugin_Compare {
 	 *    links decide the base only when no package symlink names a channel;
 	 *  - the recorded branch name only labels a build found on disk.
 	 *
-	 * The last rule is stricter than Manager's, which also reports a recorded
-	 * name when it finds no build. The name is an option, and a sync that
-	 * includes the database replaces the options table with live's: with no
-	 * build on this disk, the name may describe the live site instead.
+	 * The name is an option, and a sync that includes the database replaces
+	 * the options table with live's: with no build on this disk, the name
+	 * may describe the live site instead.
 	 *
 	 * @param array[] $plugin_links  link_states() of plugins/.
 	 * @param array[] $theme_links   link_states() of themes/.
@@ -309,7 +304,7 @@ class Plugin_Compare {
 	 *                            are read below it, as the file sync does.
 	 * @return array [ 'installed' => get_plugins() result, 'plugin_links' and
 	 *               'theme_links' => link_states(), 'branch' => the value of
-	 *               Newspack Manager's branch option (unvalidated) ].
+	 *               the branch option (unvalidated) ].
 	 */
 	public static function read_local( $content_dir = WP_CONTENT_DIR ) {
 		if ( ! function_exists( 'get_plugins' ) ) {
@@ -446,8 +441,8 @@ class Plugin_Compare {
 	}
 
 	/**
-	 * The recorded branch name, or '' unless it is a plain branch name by the
-	 * rule Newspack Manager applies before recording one. The value comes
+	 * The recorded branch name, or '' unless it is a plain branch name. The
+	 * value comes
 	 * from the database and ends up in the job log.
 	 */
 	private static function branch_name( $value ) {

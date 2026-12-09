@@ -176,9 +176,8 @@ class Safety {
 		// Newspack's Google connection (Ad Manager, Analytics): live's account.
 		'_newspack_google_oauth',
 		'newspack_google_oauth_client_id',
-		// Newspack Manager, from the Knife scrublist: the GA4 measurement
-		// protocol secret, and the key that opens restricted content (the
-		// plugin issues a new one when it is empty).
+		// Newspack Manager secrets live's values must not reach a sandbox.
+		// An empty value is replaced by the plugin.
 		'newspack_ga4_info',
 		'newspack_manager_content_restriction_global_key',
 		// Newspack's Nextdoor connection: only its credentials are emptied.
@@ -587,8 +586,8 @@ class Safety {
 	 * Jetpack's offline mode is left out when the sandbox keeps its own
 	 * Jetpack connection: offline, that connection would not work.
 	 *
-	 * No hub address is written: Newspack Manager's hub override is the
-	 * sandbox's own line in wp-config.php.
+	 * No hub address is written: it is the sandbox's own line in
+	 * wp-config.php.
 	 *
 	 * @param string[] $enabled  Enabled rule keys.
 	 * @param array    $outcomes Connection key => outcome.

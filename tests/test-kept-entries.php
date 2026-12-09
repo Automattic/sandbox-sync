@@ -359,7 +359,7 @@ foreach ( array( 'akismet', 'both-sides', 'dev-tool', 'legacy-live', 'newspack-s
 file_put_contents( $plan_plugins . '/hello.php', '<?php' );
 file_put_contents( $plan_plugins . '/.DS_Store', 'x' );
 mkdir( $plan_root . '/elsewhere', 0755, true );
-// A Manager branch build: real directory, previous channel symlink beside it.
+// A branch build: real directory, its --symlink link beside it.
 symlink( $plan_root . '/elsewhere', $plan_plugins . '/newspack-sponsors--symlink' );
 // A dev checkout the sandbox links, which live ships as a real directory.
 symlink( $plan_root . '/elsewhere', $plan_plugins . '/linked-dev' );

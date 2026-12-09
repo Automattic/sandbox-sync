@@ -11,14 +11,14 @@ The first sync after upgrading a sandbox does two things once. It removes the pl
 ### Added
 
 - **Sandbox connections.** A sync keeps the sandbox's own Jetpack, Apple News, newsletter provider, Stripe (test mode only) and Newspack Manager connections, with a tickbox for each, ticked by default, and `--erase-connections=` on the command line. Live's connections never stay: a connection that identifies the same account as live's is erased. A kept connection keeps its plugin active and its service reachable through the outbound HTTP block; only test keys reach the Stripe API. Newspack Manager stays active only on a sandbox that defines its own hub address. **Allow … until the next sync** (`wp sandbox-sync allow-connection`) opens a service to set a connection up. The job log, the end-of-sync notice and the sync history give the outcome for each.
-- **Plugins and themes that only the sandbox has are kept,** and a kept plugin that was active stays active. A Newspack Manager branch build is kept too, with its `<slug>--symlink` backup. An entry live removes after a sync is still removed.
-- **The plugin picker compares versions.** It shows the sandbox version where it differs from live's, marks plugins that are symlinks on the sandbox as kept, and names the release channel they point to. The job log, `wp sandbox-sync status`, `wp sandbox-sync history` and the history table carry the counts.
+- **Plugins and themes that only the sandbox has are kept,** and a kept plugin that was active stays active. A Newspack branch build installed on the sandbox is kept too. An entry live removes after a sync is still removed.
+- **The plugin picker compares versions.** It shows the sandbox version where it differs from live's, marks plugins that are symlinks on the sandbox as kept, and names the sandbox's release channel. The job log, `wp sandbox-sync status`, `wp sandbox-sync history` and the history table carry the counts.
 
 ### Changed
 
 - The wp-admin start confirmation is a short notice naming what is replaced; the command-line prompt keeps the detail. "Incremental" is now "Skip unchanged tables and files".
 - The safety rules "Delete Jetpack connection data" and "Delete newsletter/ESP config" are replaced by the sandbox connections. `--safety=` still accepts both keys and ignores them.
-- The general scrub rule also empties Apple News credentials, the settings of integrations built on Newspack's integrations framework, the Newspack Manager key, and Stripe's refresh token and webhook data.
+- The general scrub rule also empties Apple News credentials, the settings of integrations built on Newspack's integrations framework, the Newspack Manager connection, and Stripe's refresh token and webhook data.
 - The sync page shows the job panel for a running sync only; finished syncs are in the history.
 
 ### Fixed
@@ -63,7 +63,7 @@ Initial public release.
 
 ### Large-site paths
 
-- Knife-like first uploads baseline: selected partitions stream directly by year with bounded parallelism, constant target memory, atomic per-file visibility, and early per-partition cursor commits.
+- Year-streamed first uploads baseline: selected partitions stream directly by year with bounded parallelism, constant target memory, atomic per-file visibility, and early per-partition cursor commits.
 - Incremental uploads generations avoid traversing clean historical partitions; dirty partitions metadata-diff in place and hash files while they stream. Manual audit and adopt-existing modes cover out-of-band or interrupted copies.
 - Chunked, resumable database import into shadow tables with adaptive batches, keyset paging, schema/chunk/row validation, serialized-aware URL replacement, and one atomic table swap.
 - Incremental `posts`/`postmeta` row-delta path that reduces network transfer for small content changes, with automatic fallback to full table import when schemas differ or the delta exceeds its budget.

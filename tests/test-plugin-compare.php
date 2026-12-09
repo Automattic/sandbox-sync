@@ -580,7 +580,7 @@ ss_test_reset_options();
 mkdir( $pc_root . '/themes', 0755, true );
 symlink( '../externals/newspack-theme/canary', $pc_root . '/themes/newspack-theme' );
 $GLOBALS['ss_test_plugins'] = $pc_installed;
-// The option Newspack Manager records a branch install in.
+// The option naming the branch build installed.
 update_option( 'newspack_manager_release_channel_branch', 'fix/foo' );
 
 $pc_read = Plugin_Compare::read_local( $pc_root );

@@ -15,6 +15,7 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Checks, protocol bumps, release gate |
 | [BACKLOG.md](BACKLOG.md) | Production-readiness work after 0.1.0 |
+| [Bootstrapping a new sandbox](#bootstrapping-a-new-sandbox) | Creating the first sandbox: blank site or clone, first sync, checks |
 
 ---
 
@@ -50,7 +51,7 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 - Symlinks never followed, synced, overwritten, or deleted.
 - Plugins and themes that only the sandbox has are kept. An entry of `plugins/` or `themes/` that is neither on live nor written by an earlier sync is left where it is, not copied or moved, so work done in it while a sync runs is not lost. A kept plugin that was active stays active. An entry live removes after a sync is still removed from the sandbox.
 - The first sync after upgrading to 0.2.0 has no record of earlier syncs yet, so it still removes what live does not have. A first sync limited to some plugins removes none: the unselected plugins only the sandbox has are kept, then and afterwards. The start confirmation in wp-admin and `wp sandbox-sync run` both name what that is before the sync starts. Where live's directory cannot be listed (an older release does not list its themes), they say that any sandbox-only entries go, without naming them.
-- A Newspack Manager branch build is kept too, from the first sync, with its `<slug>--symlink` backup beside it: live runs that package as a symlink, so the real directory on the sandbox can only be a local build. For a theme build this needs live to run 0.2.0 or later as well.
+- A Newspack branch build installed on the sandbox is kept too, from the first sync. For a theme build this needs live to run 0.2.0 or later as well.
 
 ### Uploads periods
 
@@ -62,7 +63,7 @@ Changes are tracked when WordPress uploads, edits or deletes media, on live or o
 
 Default-on rules scrub secrets, risky plugins, mail/HTTP, Woo automations, and search indexing; optional cron disable; safety and selected live wp-config constants written to the real site wp-config.php. Users and editorial content are left as synced from live. See Architecture / admin UI / `wp sandbox-sync safety-rules` for what each rule changes.
 
-The secrets rule empties the options a list names: payment gateways, analytics, integration settings, Newspack's Google and Nextdoor connections, the GA4 measurement protocol secret Newspack Manager stores. A sync that brings the options table from live also empties credentials no list names:
+The secrets rule empties the options a list names: payment gateways, analytics, integration settings, Newspack's Google and Nextdoor connections. A sync that brings the options table from live also empties credentials no list names:
 
 - Under a name ending in `_secret`, `_token`, `_password`, `_api_key`, `_credentials` and the like, the name is trusted: any value goes unless it is plainly a setting, that is an on/off or yes/no switch, a number, or under 10 characters (a leading `Bearer ` does not count). An array or object under such a name is emptied whole when any value in it qualifies.
 - Under a name ending in `_key` or `_api`, a value of 16 or more letters and digits that mixes capitals, small letters and digits.
@@ -81,7 +82,7 @@ A sync never leaves live's connections on the sandbox, whichever safety rules ar
 | Apple News | Channel, API key and secret of Publish to Apple News | Apple News API |
 | Newsletter ESP | The Newspack Newsletters provider and its keys; beehiiv and ActiveCampaign through Newspack's integrations; the audience and list choices that belong to the account | The API of each provider it has credentials for |
 | Stripe | The WooCommerce Stripe Gateway settings | Stripe API, for test keys only |
-| Newspack Manager | The key the sandbox's own hub issued to it | That hub |
+| Newspack Manager | Its connection to the sandbox's own hub | That hub |
 
 Each is a tickbox in the sync options, ticked by default (`--erase-connections=` on the command line). Ticked means: keep the sandbox's own connection, leave its plugin active (for Newspack Manager, only on a sandbox with a hub address of its own, see below), and let it reach its service through the outbound HTTP block. Unticked means: erase it.
 
@@ -94,7 +95,7 @@ Stripe is kept working only in test mode, and only requests signed with a test k
 
 After an erase, a service is blocked like everything else. To set a connection up, use **Allow … until the next sync** next to it (or `wp sandbox-sync allow-connection <connection>`), connect it, and later syncs keep it. The action is offered once a sync has recorded the connection: before that, what the sandbox holds for it could be live's.
 
-The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` of its own points at the same hub as live, the options say so, and each sync deactivates Newspack Manager. To give a sandbox a hub of its own, define that constant in the sandbox's `wp-config.php`. From then on Newspack Manager stays active across syncs while its tickbox is ticked, so that hub can issue the sandbox's key, and integrations that run inside Manager, such as beehiiv, keep working.
+The tool knows no hub address. Without `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` in the sandbox's `wp-config.php`, each sync deactivates Newspack Manager, and the options say so. With it, Newspack Manager stays active across syncs while its tickbox is ticked.
 
 ---
 
@@ -117,7 +118,7 @@ The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OV
   - Skip unchanged tables and files; run in background.
   - Adopt existing uploads / rescan all selected uploads folders (advanced).
   - Plugin picker, uploads year/month scopes ([which to tick](#uploads-periods)), wp-config constants to replicate.
-  - The plugin picker shows the sandbox version next to the live version where they differ, marks plugins that are symlinks on the sandbox as kept (the live copy is skipped), and names the release channel those links point to: Release, Alpha, Canary, or a branch build. The start confirmation and the sync history carry the counts.
+  - The plugin picker shows the sandbox version next to the live version where they differ, marks plugins that are symlinks on the sandbox as kept (the live copy is skipped), and names the sandbox's release channel: Release, Alpha, Canary, or a branch build. The start confirmation and the sync history carry the counts.
   - Sandbox connections: which of the sandbox's own connections to keep, where the last sync left each, and the action that opens a service for setup.
   - Safety rule checkboxes.
   - The form opens with the options of the last sync started on this sandbox, from this page or from `wp sandbox-sync run`. A line above it says so, and whether they are the defaults, with **Reset to defaults**. A plugin or uploads selection of all stays all, so a plugin or period live adds later is ticked; a selection of some ticks only those, and live's new entries stay unticked. A safety rule or connection added in a later release opens with its default. The uploads rescan and adopt boxes are not remembered. Safety rules that are off and connections set to erase are named in a warning under that line, and their sections open. While live's plugin, uploads or constants list is still loading, or after it failed to load, a remembered selection in it cannot be applied, and the page refuses to start the sync until the list is shown or the form is reset. A database copied to another host does not bring the options along: the form there opens with the defaults.
@@ -271,7 +272,50 @@ Confirm in wp-admin (**Tools → Sandbox Sync**) or:
 wp eval 'echo SANDBOX_SYNC_VERSION;'
 ```
 
-Then pair and sync as usual (UI or CLI above). Local dev can keep using `scripts/install.sh` (symlinks) instead of the tarball.
+Then pair and sync as usual (UI or CLI above). For a sandbox that does not exist yet, see [Bootstrapping a new sandbox](#bootstrapping-a-new-sandbox). Local dev can keep using `scripts/install.sh` (symlinks) instead of the tarball.
+
+---
+
+## Bootstrapping a new sandbox
+
+The plugin runs on the sandbox and also fills it, so the sandbox has to exist as a WordPress site before its first sync. There are two ways to get one. Both end with the same checks.
+
+### Blank site (recommended)
+
+1. Create an empty Newspack site at the sandbox's URL. Give it disk space for all of live's uploads: the first sync copies them.
+2. Install the mu-plugin on both sites, as in [Deploy](#deploy). Live may have it already.
+3. On live, click **Generate pairing key** (`wp sandbox-sync generate-key`). The key works once, and for 15 minutes.
+4. On the sandbox, enter live's URL and the key, and click **Connect** (`wp sandbox-sync connect <url> <key>`). Then tick **This site is a sandbox** (`wp sandbox-sync mark-sandbox`), which shows once the sandbox is connected.
+5. To keep Newspack Manager on the sandbox, give it a [hub address](#newspack-manager-hub) now.
+6. Start a sync with everything selected, as the form opens. Leave **Skip unchanged tables and files** ticked (no `--full`): a first sync replaces every table anyway, and without it no record of the uploads copy is kept, so the next sync would copy them all again. The first uploads copy streams year by year and can run for hours on a large site, so leave **Run in background** ticked, or run `wp sandbox-sync run --user=<login>` in a terminal session that stays open. Background mode needs a working WP-Cron ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
+
+### Clone first, then adopt
+
+1. Create the sandbox the existing way: a platform clone of live or a restored backup. The mu-plugin comes with it when live has it; otherwise install it on both sites. Until its first sync starts, the clone holds live's settings and keys with nothing blocked, so pair it and start that sync soon.
+2. Pair it and tick **This site is a sandbox**, as in steps 3 and 4 above. A clone of a live site that already has sandboxes lists them under **This site as a source (live)** and refuses to be synced into. Revoke them there, on the sandbox (`wp sandbox-sync revoke` on the sandbox): this changes only the clone's copy, and live keeps its sandboxes.
+3. To keep Newspack Manager on the sandbox, give it a [hub address](#newspack-manager-hub) now.
+4. Start a sync with **Adopt existing uploads in never-synced folders** ticked (`--adopt-uploads`) and **Skip unchanged tables and files** left ticked. The files already on disk are the baseline: each period is compared with live by file size, modification time and permissions, and only missing or changed files are fetched. A copy that did not keep modification times or permissions fetches those files again.
+
+The first sync erases the sandbox's connections (Jetpack, Apple News, newsletter ESP, Stripe, Newspack Manager), because a clone holds live's (see [Sandbox connections](#sandbox-connections)), and removes the plugins and themes live does not have. Before it starts, the confirmation in wp-admin and the `wp sandbox-sync run` prompt name those plugins and themes, and each row under **Sandbox connections** says that the next sync erases it.
+
+### After the first sync
+
+On the sandbox, check:
+
+- **This site is a sandbox** is still ticked, and the admin bar shows SANDBOX ENVIRONMENT.
+- The step log, or **View** in the sync history, has "Applied … safety rule(s)" and a `Safety:` line for each rule.
+- **Settings → Reading** has **Discourage search engines from indexing this site** ticked.
+- Under **Sandbox connections**, each connection reads "After the last sync: erased: …" or "nothing to keep, this sandbox has no credentials for it". On the command line, `wp sandbox-sync status` has a `Connections:` line naming the erased ones, and none when there was nothing to erase.
+
+To set a connection up with test accounts, click **Allow … until the next sync** next to it (`wp sandbox-sync allow-connection <connection>`), activate its plugin if the sync deactivated it (a first sync always deactivates WooCommerce Stripe Gateway), connect it on its own settings page, and later syncs keep it and leave its plugin active.
+
+### Newspack Manager hub
+
+Define `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` in the sandbox's `wp-config.php`, set to its hub's `https://` URL, and leave **Newspack Manager** ticked under **Sandbox connections**. Without it, each sync deactivates Newspack Manager. Add the line before the first sync, so that Manager stays active from the start.
+
+### Release channel
+
+A release channel chosen on the sandbox (Alpha, Canary or a branch build) stays across syncs, and the plugin picker names it. Install a branch build before the first sync: after it, **Block outbound HTTP requests** blocks the download.
 
 ---
 
