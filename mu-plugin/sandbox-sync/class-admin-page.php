@@ -489,11 +489,11 @@ class Admin_Page {
 						</p>
 						<p>
 							<label><input type="checkbox" id="sbs-opt-uploads-audit"> Rescan all selected uploads folders (advanced)</label>
-							<span class="description">Changes are tracked when WordPress uploads, edits or deletes media, on live or here. Files written another way, such as over SFTP, by a script that copies files in directly or by a plugin that bypasses the media functions, are not tracked: a sync picks them up only if it visits their period anyway. To be sure, tick this for one sync. It compares the files of every selected period and hashes only those that appear changed. A period's first sync copies all of it, so it needs no rescan.</span>
+							<span class="description">Tick for one sync after files were added or changed outside WordPress (SFTP, scripts). Those changes are not tracked otherwise.</span>
 						</p>
 						<p>
 							<label><input type="checkbox" id="sbs-opt-uploads-adopt"> Adopt existing uploads in never-synced folders (advanced)</label>
-							<span class="description">Only affects selected folders that have never completed a verified sync from this source (each year commits its own record the moment it finishes copying; folders with a record are unaffected either way). Those never-synced folders would normally be cleared and copied from live in full. Enable this if their files are already here — for example a copy that was interrupted partway through a year: each such folder is instead compared file-by-file and only missing or changed files are downloaded. Slower per file than the direct copy, but avoids re-transferring data you already have.</span>
+							<span class="description">Tick if uploads are already here from an interrupted first copy: periods never synced are compared file by file instead of copied again in full.</span>
 						</p>
 
 						<div class="sbs-accordion">
@@ -513,7 +513,7 @@ class Admin_Page {
 							<details class="sbs-acc">
 								<summary>Uploads to sync <span class="sbs-acc-hint" id="sbs-uploads-hint">all</span></summary>
 								<div class="sbs-acc-body">
-									<p class="description">Years and months on the live site. Leave every period ticked for a normal sync: a period is copied in full the first time it is synced, and after that, while <em>Skip unchanged tables and files</em> is ticked, a sync visits only the periods with changes. Untick a period only to leave it out of this sandbox on purpose, for example to save disk space: an unticked period is neither downloaded nor deleted, so its files already here stay. Files written outside WordPress are not tracked: see <a href="#sbs-opt-uploads-audit">Rescan all selected uploads folders</a>.</p>
+									<p class="description">Leave every period ticked: after the first sync, a period with no changes is skipped, so it costs nothing. Untick one only to keep it off this sandbox, for example to save disk space; its files already here stay.</p>
 									<p>
 										<button type="button" class="button button-small" id="sbs-uploads-all">All</button>
 										<button type="button" class="button button-small" id="sbs-uploads-none">None</button>
