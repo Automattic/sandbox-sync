@@ -50,6 +50,7 @@ require_once SANDBOX_SYNC_DIR . '/class-job.php';
 require_once SANDBOX_SYNC_DIR . '/trait-sync-runner-database.php';
 require_once SANDBOX_SYNC_DIR . '/trait-sync-runner-files.php';
 require_once SANDBOX_SYNC_DIR . '/class-sync-runner.php';
+require_once SANDBOX_SYNC_DIR . '/class-remembered-options.php';
 require_once SANDBOX_SYNC_DIR . '/class-admin-page.php';
 
 // Source-side export endpoints (?sandbox_sync=...). Handled right now, at

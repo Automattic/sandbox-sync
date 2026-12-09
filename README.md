@@ -114,6 +114,7 @@ The tool knows no hub address: a sandbox with no `NEWSPACK_GOOGLE_OAUTH_PROXY_OV
   - The plugin picker shows the sandbox version next to the live version where they differ, marks plugins that are symlinks on the sandbox as kept (the live copy is skipped), and names the release channel those links point to: Release, Alpha, Canary, or a branch build. The start confirmation and the sync history carry the counts.
   - Sandbox connections: which of the sandbox's own connections to keep, where the last sync left each, and the action that opens a service for setup.
   - Safety rule checkboxes.
+  - The form opens with the options of the last sync started on this sandbox, from this page or from `wp sandbox-sync run`. A line above it says so, and whether they are the defaults, with **Reset to defaults**. A plugin or uploads selection of all stays all, so a plugin or period live adds later is ticked; a selection of some ticks only those, and live's new entries stay unticked. A safety rule or connection added in a later release opens with its default. The uploads rescan and adopt boxes are not remembered. Safety rules that are off and connections set to erase are named in a warning under that line, and their sections open. While live's plugin, uploads or constants list is still loading, or after it failed to load, a remembered selection in it cannot be applied, and the page refuses to start the sync until the list is shown or the form is reset. A database copied to another host does not bring the options along: the form there opens with the defaults.
 - Start sync (with confirmation), live progress + step log, Cancel. The job panel shows a running sync, and the one that just ended until the page is reloaded; earlier syncs are in the history.
 - Free disk space: the line under the Start button compares the selected files with free space on the sandbox, when the page opens and shortly after the selection changes. When they do not fit, Start shows a notice on the page instead of the confirmation, with a Start anyway button that opens the usual confirmation. The start request compares again on the server.
 - Sync history with per-job log **View**.
@@ -124,7 +125,7 @@ While the activation guard is up, the frontend returns 503; this admin screen an
 
 ## CLI (`wp sandbox-sync`)
 
-Run on the appropriate site (`--path=`). Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default), with any plugin selection, uploads scope, excluded tables, replicated constants, and the connections it erases.
+Run on the appropriate site (`--path=`). `run` reads only the flags it is given, never the options the wp-admin form remembers, so a script gives the same run every time; the options of a run it starts become the ones the form opens with. Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default), with any plugin selection, uploads scope, excluded tables, replicated constants, and the connections it erases.
 
 | Command | Role | Purpose |
 |---------|------|---------|

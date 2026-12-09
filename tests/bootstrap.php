@@ -146,6 +146,10 @@ function wp_json_encode( $value, $flags = 0, $depth = 512 ) {
 	return json_encode( $value, $flags, $depth );
 }
 
+function wp_date( $format, $timestamp = null ) {
+	return gmdate( $format, null === $timestamp ? time() : $timestamp );
+}
+
 function size_format( $bytes, $decimals = 0 ) {
 	return number_format( (float) $bytes, $decimals ) . ' B';
 }
@@ -302,6 +306,7 @@ require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-disk-space.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/trait-sync-runner-database.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/trait-sync-runner-files.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-sync-runner.php';
+require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-remembered-options.php';
 
 // -- Shared filesystem/tar test helpers -------------------------------------------
 

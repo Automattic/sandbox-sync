@@ -33,6 +33,7 @@ mu-plugin/
     class-search-replace.php       Serialized-aware URL rewrite on shadow tables
     class-safety.php               Post-swap keep/omit rules + activation traffic guard
     class-connections.php          The sandbox's own connections: what a sync keeps, erases, spares and opens
+    class-remembered-options.php   Options of the last sync, which the sync form opens with
     class-tar-*.php                Pure-PHP tar export / extract / stream extract
     class-admin-page.php           Tools → Sandbox Sync UI + AJAX controller
     class-cli.php                  WP-CLI commands
@@ -129,6 +130,18 @@ The secrets rule works from three sources. Options matching its name patterns (`
 - **Direct writes and the options cache.** The safety rules write options straight to the database, without hooks. Each such write drops the options cache: a later rule reading the same option would otherwise put the earlier value back, which is how the email rule used to re-activate every plugin the denylist had deactivated.
 - **Hub address.** The tool knows none and writes none. Without an override of its own in `wp-config.php`, a sandbox's Manager points at the same hub as live; the hub is then never opened, and the options say so.
 
+### The form remembers the last sync
+
+`Remembered_Options` stores the options of a sync when `start_job()` creates its job, after the same cleaning as the job's own (`Sync_Runner::clean_options()`), and reads them back through that cleaning. It runs for a start from the page and from `wp sandbox-sync run` alike, since both are the last sync; the command line runs in the foreground, so it leaves the remembered background choice as it was. Only the page reads the record: `run` takes its flags and nothing else.
+
+- **Swap.** The record is written before the job runs, and is among the options carried into the swapped database. A failed sync rolls the options table back to one that already holds it, so a failed run is remembered too, for a retry.
+- **All or some.** A plugin or uploads selection is stored as the start request has it: `null` for all, a list otherwise. All ticks what live has when the page loads, new entries included; a list ticks the entries it names that live still has. An uploads year in the list ticks every month of that year.
+- **Later releases.** The record lists the safety rules and connections the form offered. One it does not list opens with its default, so a new safety rule is not left off because an older sync could not tick it.
+- **Not stored.** The uploads rescan and adopt boxes each repair one sync and are left unticked.
+- **Lists from live.** The pickers apply a remembered list only once live's lists are on the page. Until then, or when they fail to load, the start request would read "all plugins, all uploads, no constants", so the page refuses to start while a remembered selection depends on a list it does not show; Reset to defaults lifts that. Once live answers, a list that ticks everything live has is no longer named as "not the defaults".
+- **Warning.** Safety rules on by default that are off, and connections set to erase, are named above the form in the command line's wording, with labels; their sections open. The start confirmation is unchanged.
+- **Host.** The record holds the host it was written on, as the connections record does. A copy of the database on another host is another sandbox, so its form opens with the defaults.
+
 ### Posts/postmeta row delta (protocol 14+)
 
 When incremental mode is on and a table checksum misses, `wp_posts` / `wp_postmeta` prefer a local clone + row plan (`ID` / `post_modified_gmt` index diff) over a full re-export. The source and sandbox still scan their complete lightweight posts indexes, and the sandbox clones both complete local tables into shadows; this path saves network transfer, not destination database copy, temporary-capacity, or binlog work. Its change signal is only as complete as `post_modified_gmt`, so writes that bypass normal WordPress post-modified semantics require a full sync/audit. Other tables remain checksum-skip or full import. Schema changes and large change sets fall back automatically to full import.
@@ -209,6 +222,7 @@ Traversal and import work checkpoints its lease, cancellation state, and progres
 | Options `sandbox_sync_history`, `sandbox_sync_last_report`, `sandbox_sync_table_state` | History, last report, incremental table checksums |
 | Option `sandbox_sync_uploads_cursor` | Per-source, per-partition uploads generations applied by this sandbox |
 | Options `sandbox_sync_synced_plugins`, `sandbox_sync_synced_themes` | Top-level entries the last sync wrote to `plugins/` and `themes/`; any other entry found there is sandbox-only and kept |
+| Option `sandbox_sync_last_options` | Options of the last sync started on this sandbox, from the page or the CLI, and the host it was written on; the sync form opens with them |
 | Option `sandbox_sync_connections` | Last outcome per sandbox connection and the host it was written on; a connection without an entry is erased by the next sync |
 | `wp-content/.sandbox-sync-work/<job>/` | Manifests, batches, uploads quarantine |
 | `wp-content/.sandbox-sync-stage-<job>-{plugins,mu-plugins,themes}` | Code stages |
