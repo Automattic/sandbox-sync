@@ -582,8 +582,8 @@ ss_assert_same(
 	'the same plugins stay active across the swap, named by their directory'
 );
 
-// Without a hub address of its own, the sandbox's Manager answers to live's
-// hub: it is deactivated as before, ticked or kept. Only Manager depends on it.
+// Without a hub address of its own, Manager is deactivated as before, ticked
+// or kept. Only Manager depends on it.
 $connection_all_kept = array_fill_keys( Connections::keys(), 'kept' );
 ss_assert_same(
 	array( 'jetpack/jetpack.php', 'publish-to-apple-news/apple-news.php', 'newspack-newsletters/newspack-newsletters.php', $connection_stripe_plugin ),

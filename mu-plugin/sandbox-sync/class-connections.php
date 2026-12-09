@@ -729,10 +729,9 @@ class Connections {
 	 *
 	 * The Manager plugin follows its own rule, and only when this sandbox
 	 * has a hub address of its own. Then it is spared whenever its
-	 * connection is ticked, whatever the outcome: that hub issues the key
-	 * through a request to the plugin, so deactivating it until a key
-	 * exists would mean no key ever does. Without one, the plugin answers
-	 * to live's hub, and is deactivated, ticked or kept.
+	 * connection is ticked, whatever the outcome: it has to be active for
+	 * the connection to be set up at all. Without one, it is deactivated,
+	 * ticked or kept.
 	 *
 	 * @param array       $outcomes   key => outcome.
 	 * @param string[]    $ticked     Connections the sync is asked to keep.
@@ -774,8 +773,8 @@ class Connections {
 
 	/**
 	 * Origin of the hub this sandbox was given as its own. Only an override
-	 * counts: without one, Newspack Manager uses the same hub as live, and
-	 * a sandbox has no business calling that.
+	 * counts: without one, the sandbox would reach live's hub, which it has
+	 * no business calling.
 	 *
 	 * @param mixed $override The hub address; null reads this site's wp-config.php constant.
 	 * @return string Origin, or '' when there is none or it is not https.
