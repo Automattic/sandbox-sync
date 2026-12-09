@@ -2,6 +2,26 @@
 
 All notable public changes are documented here. Sandbox Sync follows semantic versioning; before 1.0, minor releases may include protocol or configuration changes.
 
+## 0.3.0 - 2026-12-09
+
+Protocol 16, as in 0.2.0: a 0.2.0 site and a 0.3.0 site still pair and sync. The free space comparison needs live on 0.3.0 as well, to report the size of the selected files; with an older live it says the size is unknown and does not hold the sync back.
+
+### Added
+
+- **Free space before a sync.** The selected files are compared with free space on the sandbox before a sync starts: one sentence under the Start button on the sync page, every figure in `wp sandbox-sync run`. A sync that cannot fit is refused, with **Start anyway** on the page and `--skip-disk-check` on the command line. The database is not counted.
+- **The sync page remembers the last sync's options.** It opens with the options of the last sync started on the page, and says when they are not the defaults, with **Reset to defaults**. A selection of all plugins or uploads stays all, so what live adds later is ticked. The uploads rescan and adopt boxes, and Start anyway, apply to one sync only. `wp sandbox-sync run` neither reads nor changes them.
+- **README: bootstrapping a new sandbox,** from a blank site or a clone, and the checks after the first sync.
+
+### Changed
+
+- The uploads picker and `wp help sandbox-sync run` say when to untick uploads periods and when a rescan is needed. The advanced uploads options are described in one sentence each.
+
+### Fixed
+
+- A sync whose worker stops right after the database swap now completes on the next tick, with the safety rules applied. A sync that cannot put the sandbox's earlier tables back keeps the sandbox closed until a sync with the database completes or `wp sandbox-sync restore-earlier-tables` puts them back.
+- The secrets rule erases the `_knife_backup` copies that some site-creation tooling leaves on staging clones, and, on a sync that brings live's options, credentials no list names (tokens, secrets, webhook URLs, private keys). A sync without the database leaves the sandbox's own values alone. Exempt an option with the `sandbox_sync_scrub_keep` filter.
+- The deactivate-plugins rule also deactivates plugins whose main file is named differently from their folder, such as Publish to Apple News.
+
 ## 0.2.0 - 2026-12-08
 
 Protocol 16, as in 0.1.2: a 0.1.2 site and a 0.2.0 site still pair and sync. Two things need live on 0.2.0 as well: a sandbox theme build kept from the first sync, and the start confirmation naming the themes a first sync removes.
