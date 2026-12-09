@@ -97,6 +97,70 @@ foreach ( Connections::registry() as $connection_key => $connection ) {
 	}
 }
 
+ss_test_section( 'Connections: Knife backup copies' );
+
+$connection_backups = array(
+	'jetpack_options',
+	'jetpack_secrets_knife_backup',
+	'jetpack_private_options_knife_backup',
+	'jetpack_active_modules_knife_backup',
+	'newspack_manager_api_key_knife_backup',
+	'newspack_manager_last_request_knife_backup',
+	'newspack_manager_request_domain_knife_backup',
+	'newspack_manager_data_report_last_run_knife_backup',
+	'newspack_newsletters_mailchimp_api_key',
+	'newspack_newsletters_mailchimp_api_key_knife_backup',
+	'newspack_newsletters_active_campaign_key_knife_backup',
+	'newspack_reader_activation_mailchimp_audience_id_knife_backup',
+	'apple_news_settings_knife_backup',
+	'woocommerce_stripe_settings_knife_backup',
+);
+ss_assert_same( array( 'jetpack_options' ), Connections::option_names( 'jetpack', $connection_backups ), 'a backup copy is not part of a connection: a kept connection does not carry it' );
+ss_assert_same( array( 'newspack_newsletters_mailchimp_api_key' ), Connections::option_names( 'esp', $connection_backups ), 'not even where a pattern of the connection matches its name' );
+ss_assert_same(
+	array( 'jetpack_private_options_knife_backup', 'jetpack_secrets_knife_backup' ),
+	Connections::backup_names( 'jetpack', $connection_backups ),
+	'the backup copies of a connection: of its options and of what it always deletes, not of other options with the same prefix'
+);
+ss_assert_same(
+	array( 'newspack_manager_api_key_knife_backup', 'newspack_manager_last_request_knife_backup', 'newspack_manager_request_domain_knife_backup' ),
+	Connections::backup_names( 'manager', $connection_backups ),
+	'the hub key\'s copies'
+);
+ss_assert_same(
+	array( 'newspack_newsletters_active_campaign_key_knife_backup', 'newspack_newsletters_mailchimp_api_key_knife_backup' ),
+	Connections::backup_names( 'esp', $connection_backups ),
+	'the ESP\'s copies, by pattern as well, without those of the list choices it keeps with the account'
+);
+ss_assert_same( array(), Connections::backup_names( 'nope', $connection_backups ), 'an unknown connection has no backup copies' );
+
+// Erased as the original is, whatever the outcome: a backup copy on a
+// sandbox is a copy of what a clone held, which is live's.
+ss_assert_same( null, Connections::backup_value( 'jetpack', 'jetpack_secrets_knife_backup', array( 'x' => 'y' ) ), 'the copy of an option a connection always deletes is deleted' );
+ss_assert_same( null, Connections::backup_value( 'manager', 'newspack_manager_api_key_knife_backup', 'MadeUpKey' ), 'the copy of a deleted option is deleted' );
+ss_assert_same( null, Connections::backup_value( 'esp', 'newspack_newsletters_active_campaign_key_knife_backup', 'MadeUpKey' ), 'the copy of an ESP key the erase deletes is deleted' );
+ss_assert_same( '', Connections::backup_value( 'esp', 'newspack_newsletters_mailchimp_api_key_knife_backup', 'MadeUpKey' ), 'the copy of an ESP key the erase empties is emptied' );
+ss_assert_same(
+	array(
+		'api_key'   => '',
+		'body_font' => 'Georgia',
+	),
+	Connections::backup_value(
+		'apple-news',
+		'apple_news_settings_knife_backup',
+		array(
+			'api_key'   => 'MadeUpKey',
+			'body_font' => 'Georgia',
+		)
+	),
+	'the copy of the Apple News settings loses its credentials like the original'
+);
+ss_assert_same(
+	Connections::erased_value( 'stripe', 'woocommerce_stripe_settings', array( 'secret_key' => 'sk_live_madeup', 'testmode' => 'no', 'enabled' => 'yes' ) ),
+	Connections::backup_value( 'stripe', 'woocommerce_stripe_settings_knife_backup', array( 'secret_key' => 'sk_live_madeup', 'testmode' => 'no', 'enabled' => 'yes' ) ),
+	'the copy of the Stripe settings is erased like the original'
+);
+
 ss_test_section( 'Connections: what a sync does with a connection' );
 
 $manager_own  = array( 'newspack_manager_api_key' => 'sandbox-key' );

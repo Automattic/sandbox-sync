@@ -23,6 +23,8 @@ Protected assets are source database/content data, source bearer credentials, sa
 
 WordPress hooks cannot intercept plugins that open raw sockets, invoke system binaries, use direct SMTP, or access external services through infrastructure sidecars. Production deployments therefore require network-level egress denial with explicit source/observability allowlists. `blog_public=0` and noindex headers are not access control; use private ingress or authenticated access. Host/database backups remain mandatory. Database quota and free-space monitoring are hosting-platform responsibilities because managed database storage is not visible to the PHP runtime; capacity exhaustion can fail a shadow import but cannot activate an unvalidated database.
 
+The secrets rule recognises live's credentials in `wp_options` by a named list and, after a sync that replaced the options table, by name and value: a credential's name with a value that is not plainly a setting, a generated-looking value under `*_key` or `*_api`, and a private key or webhook URL under any name. A credential under an ordinary name inside an array or JSON string, under a plural name, in post, term or user meta (Newspack's Data Events webhook endpoints are terms), or in a transient is not detected; the outbound HTTP block is then the only control between the sandbox and that service. A sync that does not replace the options table empties only the named list, so a source credential entered on the sandbox by hand is not detected by value until the next sync with the options table.
+
 ## Residual protocol limits
 
 - The live site is not frozen. Tables and files are sampled at different times, so application-wide point-in-time consistency requires an external snapshot provider.

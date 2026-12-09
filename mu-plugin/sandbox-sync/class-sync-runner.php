@@ -1361,6 +1361,37 @@ class Sync_Runner {
 		Job::log( $job, 'Plugins: ' . Plugin_Compare::describe( $summary, $job['status'] ) . '.' );
 	}
 
+	/**
+	 * Whether this job's swap replaced the options table, so that the
+	 * sandbox now runs on live's options. Read from the swap's mapping,
+	 * which a job swapped by an earlier release holds as well.
+	 *
+	 * @param array $job Job.
+	 * @return bool
+	 */
+	public static function options_came_from_live( $job ) {
+		$prefix = isset( $job['manifest']['site']['prefix'] ) && is_string( $job['manifest']['site']['prefix'] ) ? $job['manifest']['site']['prefix'] : '';
+		return '' !== $prefix && isset( $job['db_swap']['mapping'] ) && is_array( $job['db_swap']['mapping'] ) && isset( $job['db_swap']['mapping'][ $prefix . 'options' ] );
+	}
+
+	/**
+	 * What the safety step hands to Safety::apply().
+	 *
+	 * @param array    $job    Job, with its decided connections.
+	 * @param string[] $ticked Connections the sync is asked to keep.
+	 * @return array
+	 */
+	private static function safety_context( $job, $ticked ) {
+		return array(
+			'preserve_user_id' => ! empty( $job['preserved_user_id'] ) ? (int) $job['preserved_user_id'] : (int) ( $job['user_id'] ?? 0 ),
+			'options_replaced' => self::options_came_from_live( $job ),
+			'connections'      => array(
+				'ticked'   => $ticked,
+				'outcomes' => $job['connections'],
+			),
+		);
+	}
+
 	private static function step_safety( &$job ) {
 		$checkpoint = self::checkpoint( $job );
 		if ( is_wp_error( $checkpoint ) ) {
@@ -1407,18 +1438,7 @@ class Sync_Runner {
 			}
 		}
 
-		$result = Safety::apply(
-			$enabled,
-			$replicated,
-			array(
-				'preserve_user_id' => ! empty( $job['preserved_user_id'] ) ? (int) $job['preserved_user_id'] : (int) $job['user_id'],
-				'database_synced'  => ! empty( $job['options']['db'] ),
-				'connections'      => array(
-					'ticked'   => $ticked,
-					'outcomes' => $job['connections'],
-				),
-			)
-		);
+		$result = Safety::apply( $enabled, $replicated, self::safety_context( $job, $ticked ) );
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}

@@ -55,6 +55,15 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 
 Default-on rules scrub secrets, risky plugins, mail/HTTP, Woo automations, and search indexing; optional cron disable; safety and selected live wp-config constants written to the real site wp-config.php. Users and editorial content are left as synced from live. See Architecture / admin UI / `wp sandbox-sync safety-rules` for what each rule changes.
 
+The secrets rule empties the options a list names: payment gateways, analytics, integration settings, Newspack's Google and Nextdoor connections, the GA4 measurement protocol secret Newspack Manager stores. A sync that brings the options table from live also empties credentials no list names:
+
+- Under a name ending in `_secret`, `_token`, `_password`, `_api_key`, `_credentials` and the like, the name is trusted: any value goes unless it is plainly a setting, that is an on/off or yes/no switch, a number, or under 10 characters (a leading `Bearer ` does not count). An array or object under such a name is emptied whole when any value in it qualifies.
+- Under a name ending in `_key` or `_api`, a value of 16 or more letters and digits that mixes capitals, small letters and digits.
+- Under any name, a PEM or PGP private key anywhere in the value, and a value that is a Slack, Zapier or Discord webhook URL.
+- Backup copies with a `_knife_backup` suffix, which some site-creation tooling leaves on staging clones (a live site made that way passes them on).
+
+A sync without live's options table leaves the sandbox's own values alone and empties only what the list names. Options named `*licence*` or `*license*` are not judged by their name; the list still names some (`klaviyo_edd_license_key`), and a private key or webhook URL in one still goes. The rule never touches the site address, the keys and salts WordPress stores as options, transients or Sandbox Sync's own options. To exempt an option, add its name or a pattern with the `sandbox_sync_scrub_keep` filter; `sandbox_sync_scrub_patterns` changes the named list only. The copies of a connection's options are erased with the connection, even when the sandbox keeps it, since they hold what the clone had. The job log names every option the rule emptied and every copy erased with a connection; one that already held nothing is not named.
+
 ### Sandbox connections
 
 A sync never leaves live's connections on the sandbox, whichever safety rules are ticked. For five of them the sandbox can keep a connection of its own across syncs, so that test keys and a Jetpack connection are not set up again every time:
@@ -252,6 +261,8 @@ docs/               Architecture, compatibility, threat model, recovery
 - A sync without the database does not compare connections with live's. A credential of live's entered on a sandbox after a sync has recorded that connection stays until the next sync with the database erases it. Do not put live's credentials on a sandbox.
 - Stripe covers WooCommerce Stripe Gateway with API keys entered by hand. A connection that refreshes its keys through the WooCommerce connect server stops working when they expire, because that server stays blocked. Other Stripe integrations are not kept.
 - Posts synced from live carry the Apple News article IDs of live's channel.
+- The secrets rule finds credentials in `wp_options` only. It does not find one under an ordinary name inside an array or a JSON string (a Slack URL in a plugin's settings array), under a plural name (`*_tokens`, `*_api_keys`), in post, term or user meta, or in a transient. Newspack's Data Events webhook endpoints are terms, with their URL as the term name, so the rule does not reach them: only the outbound HTTP block stands between the sandbox and those endpoints. Under a credential's name, a value under 10 characters or made of digits only stays. Under a `*_key` or `*_api` name, a key under 16 characters, one with no digit or no capital, or one with other characters (`!`, `|`, a URL) stays, and so does a licence key under a name with "licence" or "license" in it. Add such options with the `sandbox_sync_scrub_patterns` filter.
+- The other way, the rule empties settings that look like credentials. Under a credential's name, any text of 10 or more characters goes: a header name (`Authorization`), a layout slug, a host name, a date, a path, a certificate, and an array holding one. Under a `*_key` or `*_api` name, an identifier that mixes capitals, small letters and digits goes (`HomepageLayout_V3_2026`). The job log names each option; exempt one with the `sandbox_sync_scrub_keep` filter.
 - The outbound HTTP block covers the WordPress HTTP API. A plugin that talks to its service through its own HTTP client is not held back by it, kept connection or not.
 
 Details and recovery procedures: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/RECOVERY.md](docs/RECOVERY.md).
