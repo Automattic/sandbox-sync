@@ -243,6 +243,16 @@ ss_assert_same(
 	'a spared plugin is left active by its exact file; another plugin matching the same pattern is not'
 );
 ss_assert_same( array(), Safety::plugins_to_deactivate( false, array( '*stripe*' ), array() ), 'no activation list, nothing to deactivate' );
+// A plugin whose main file is named differently from its folder is matched by
+// its folder too: Apple News ships as publish-to-apple-news/apple-news.php.
+ss_assert_same(
+	array( 'publish-to-apple-news/apple-news.php', 'wp-remote-users-sync/wprus.php' ),
+	Safety::plugins_to_deactivate( array( 'publish-to-apple-news/apple-news.php', 'wp-remote-users-sync/wprus.php', 'akismet/akismet.php' ), Safety::DEACTIVATE_PLUGIN_PATTERNS, array() ),
+	'a pattern matches the plugin folder as well as the main file'
+);
+ss_assert_same( array(), Safety::plugins_to_deactivate( array( 'publish-to-apple-news/apple-news.php' ), Safety::DEACTIVATE_PLUGIN_PATTERNS, array( 'publish-to-apple-news/apple-news.php' ) ), 'a kept connection\'s plugin is still spared' );
+ss_assert_same( array( 'smtp.php' ), Safety::plugins_to_deactivate( array( 'smtp.php', 'hello.php' ), array( '*smtp*' ), array() ), 'a single-file plugin has no folder: its file name decides' );
+ss_assert_same( array(), Safety::plugins_to_deactivate( array( 'newspack-manager-client/newspack-manager-client.php' ), array( 'newspack-manager' ), array() ), 'a pattern without wildcards matches the whole folder name, not a prefix' );
 ss_assert_same( array(), Safety::plugins_to_deactivate( array( 'STRIPE/Stripe.php', 7 ), array(), array() ), 'no patterns, nothing to deactivate' );
 ss_assert_same( array( 'STRIPE/Stripe.php' ), Safety::plugins_to_deactivate( array( 'STRIPE/Stripe.php', 7 ), array( '*stripe*' ), array() ), 'patterns are matched without regard to case, and entries that are no strings are skipped' );
 
