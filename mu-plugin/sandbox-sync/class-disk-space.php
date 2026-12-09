@@ -550,6 +550,7 @@ class Disk_Space {
 			'free_uploads'  => null,
 			'same_volume'   => true,
 			'simulated'     => null !== self::simulated_free( self::test_constant() ),
+			'quota_hidden'  => self::quota_hidden(),
 			'need'          => null,
 			'headroom'      => 0,
 			'need_uploads'  => null,
@@ -882,7 +883,10 @@ class Disk_Space {
 		if ( ! empty( $result['incomplete'] ) ) {
 			return 'Free space not compared: the check did not finish.';
 		}
-		return 'Free space not compared: free space on this sandbox is unknown.';
+		if ( ! empty( $result['quota_hidden'] ) && null === $result['free_content'] ) {
+			return sprintf( 'The selected files need %s of free space.', self::need_text( $result, false ) );
+		}
+		return sprintf( 'The selected files need %s. Free space on this sandbox is unknown, so it is not compared.', self::need_text( $result, false ) );
 	}
 
 	/**
@@ -909,6 +913,9 @@ class Disk_Space {
 
 	/** The line under the Start button before the first comparison. */
 	public static function page_hint() {
+		if ( self::quota_hidden() && null === self::simulated_free( self::test_constant() ) ) {
+			return 'The selected files are measured before a sync starts.';
+		}
 		$uploads_dir = WP_CONTENT_DIR . '/uploads';
 		$result      = array(
 			'free_content' => self::free_bytes( WP_CONTENT_DIR ),
@@ -929,6 +936,9 @@ class Disk_Space {
 		$simulated = self::simulated_free( self::test_constant() );
 		if ( null !== $simulated ) {
 			return $simulated;
+		}
+		if ( self::quota_hidden() ) {
+			return null;
 		}
 		$free = @disk_free_space( $path );
 		return false === $free ? null : (int) $free;
@@ -951,6 +961,18 @@ class Disk_Space {
 
 	private static function test_constant() {
 		return defined( 'SANDBOX_SYNC_TEST_FREE_SPACE' ) ? constant( 'SANDBOX_SYNC_TEST_FREE_SPACE' ) : null;
+	}
+
+	/**
+	 * Whether the host limits each site by a quota PHP cannot see. WP Cloud
+	 * (ATOMIC_SITE_ID defined) does: disk_free_space() reports its shared
+	 * volume, terabytes, not what is left of the site's quota. Free space is
+	 * then unknown, so nothing is compared and nothing is held back.
+	 *
+	 * Filter: sandbox_sync_disk_quota_hidden (bool).
+	 */
+	public static function quota_hidden() {
+		return (bool) apply_filters( 'sandbox_sync_disk_quota_hidden', defined( 'ATOMIC_SITE_ID' ) );
 	}
 
 	/** Whether uploads/ shares wp-content's filesystem; assumed when unknown. */

@@ -2,7 +2,7 @@
 
 Sandbox Sync is a WordPress must-use plugin installed on both a live (source) site and one or more sandboxes. The sandbox pulls selected database tables and `wp-content` directories over authenticated HTTPS. Database/code changes stage before guarded activation; uploads update in place with bounded failure recovery.
 
-Protocol version: `SANDBOX_SYNC_PROTOCOL` (currently 16). Product version: `SANDBOX_SYNC_VERSION` (currently 0.3.0).
+Protocol version: `SANDBOX_SYNC_PROTOCOL` (currently 16). Product version: `SANDBOX_SYNC_VERSION` (currently 0.3.1).
 
 Related docs: [COMPATIBILITY](COMPATIBILITY.md) · [THREAT-MODEL](THREAT-MODEL.md) · [RECOVERY](RECOVERY.md) · [SECURITY](../SECURITY.md)
 
@@ -75,6 +75,7 @@ The per-directory checks in the files step run once the job is going, and the fo
 - **When a figure is incomplete.** A count live or the sandbox cut short is a minimum. It refuses when even that does not fit; otherwise the result is `unknown`, the figures say "at least" and that the check is incomplete. Unknown free space, or no figures from live, refuses nothing.
 - **Kept briefly.** Live's answer for one request is kept on the sandbox for three minutes (a transient keyed by the request and the last report, so a sync that ended starts a new count). Free space and the sandbox's own files are read on every comparison. The page's check, the start request and the CLI's start reuse live's answer.
 - **Not compared.** The database (see [COMPATIBILITY](COMPATIBILITY.md#database-capacity)), files live adds during the run, replaced uploads, the uploads quarantine and the job's own working files. The per-directory checks still stop a sync that runs out of space part-way.
+- **Hidden quotas.** On WP Cloud (`ATOMIC_SITE_ID` defined) each site has a disk quota PHP cannot see, and `disk_free_space()` reports the shared volume. `Disk_Space::quota_hidden()` then makes free space unknown: the result is `unknown`, the need is still said, and nothing is refused. The `sandbox_sync_disk_quota_hidden` filter overrides the detection.
 - **Testing.** `SANDBOX_SYNC_TEST_FREE_SPACE` (a positive number of bytes, in `wp-config.php`) replaces the measured free space in this comparison only, and the figures say it is simulated.
 
 ### Job = durable step queue + fenced lease
