@@ -991,7 +991,7 @@ foreach ( array( false, true ) as $swap_inherits ) {
 	$swap_carry->invokeArgs( null, array( &$swap_job, $swap_shadow ) );
 	Job::release_slice_lock();
 	if ( $swap_inherits ) {
-		ss_assert_same( Connections::ERASED_FIRST_SYNC, $swap_job['connections']['jetpack'], 'over a closed sandbox, a connection in the options in place is erased as on a first sync' );
+		ss_assert_same( Connections::ERASED_CLOSED, $swap_job['connections']['jetpack'], 'over a closed sandbox, a connection in the options in place is erased, with the closed state as the reason' );
 		ss_assert_same( array( 'blog_token' => 'LIVE.TOKEN.NOW' ), ss_swap_row( $swap_db, $swap_shadow, 'jetpack_private_options' ), 'and the options in place, live\'s earlier copy, are not carried over' );
 	} else {
 		ss_assert_same( Connections::KEPT, $swap_job['connections']['jetpack'], 'on an open sandbox the same options count as its own connection (control)' );

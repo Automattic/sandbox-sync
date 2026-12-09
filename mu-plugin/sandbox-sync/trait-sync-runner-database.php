@@ -1442,6 +1442,9 @@ trait Sync_Runner_Database {
 				$sandbox,
 				$live
 			);
+			if ( ! empty( $job['inherited_closed'] ) ) {
+				$job['connections'] = Connections::over_closed_sandbox( $job['connections'] );
+			}
 			$checkpoint         = self::checkpoint( $job );
 			if ( is_wp_error( $checkpoint ) ) {
 				return $checkpoint;
