@@ -975,6 +975,16 @@ foreach ( array( 'short', 'fits', 'unknown' ) as $status ) {
 }
 ss_assert( (bool) preg_grep( '/SANDBOX_SYNC_TEST_FREE_SPACE/', Disk_Space::lines( array_merge( $said, array( 'simulated' => true ) ) ) ), 'simulated free space says where it comes from' );
 
+// The page says one short sentence; the command line keeps every line above.
+ss_assert_same( 'Free space looks sufficient for the selected files (about ' . size_format( 4000, 1 ) . ' needed, ' . size_format( 5000, 1 ) . ' free).', Disk_Space::page_line( array_merge( $said, array( 'status' => 'fits', 'need' => 4000 ) ) ), 'page: a fit is one sentence, still an estimate' );
+ss_assert_same( 'Free space looks sufficient for the selected files (no new space needed, ' . size_format( 5000, 1 ) . ' free).', Disk_Space::page_line( array_merge( $said, array( 'status' => 'fits', 'need' => 0, 'headroom' => 0 ) ) ), 'page: nothing to add' );
+ss_assert_same( 'Not enough free space for the selected files (at least ' . size_format( 99000, 1 ) . ' needed, ' . size_format( 5000, 1 ) . ' free).', Disk_Space::page_line( $said ), 'page: a shortfall names need and free space only' );
+ss_assert_same( 'Free space not compared: the check did not finish.', Disk_Space::page_line( array_merge( $said, array( 'status' => 'unknown', 'incomplete' => true ) ) ), 'page: an incomplete check' );
+ss_assert_same( 'Free space not compared: free space on this sandbox is unknown.', Disk_Space::page_line( array_merge( $said, array( 'status' => 'unknown', 'free_content' => null ) ) ), 'page: free space unknown' );
+ss_assert_same( 'Free space not compared: live did not report the size of the selected files.', Disk_Space::page_line( array_merge( $said, array( 'status' => 'unknown', 'live_code' => null, 'live_uploads' => null, 'reason' => 'error', 'error' => 'timeout' ) ) ), 'page: live sent no size' );
+ss_assert_same( '', Disk_Space::page_line( array( 'status' => 'none' ) ), 'page: nothing selected, no sentence' );
+ss_assert( (bool) preg_match( '/SANDBOX_SYNC_TEST_FREE_SPACE/', Disk_Space::page_line( array_merge( $said, array( 'status' => 'fits', 'simulated' => true ) ) ) ), 'page: simulated free space still says so' );
+
 ss_assert_same( 1048576, Disk_Space::simulated_free( 1048576 ), 'the test constant: a positive number of bytes' );
 ss_assert_same( 1048576, Disk_Space::simulated_free( '1048576' ), 'the test constant: a numeric string' );
 foreach ( array( false, 0, '', '10GB', -5, null, true ) as $off ) {

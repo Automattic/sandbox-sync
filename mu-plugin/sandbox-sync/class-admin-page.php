@@ -200,7 +200,7 @@ class Admin_Page {
 				$checked = Disk_Space::check( is_array( $raw_options ) ? $raw_options : array() );
 				wp_send_json_success(
 					array(
-						'lines'   => Disk_Space::lines( $checked ),
+						'line'    => Disk_Space::page_line( $checked ),
 						'refusal' => 'short' === $checked['status'] ? Disk_Space::refusal( $checked, 'admin' ) : '',
 					)
 				);
@@ -219,7 +219,7 @@ class Admin_Page {
 						array(
 							'message' => Disk_Space::refusal( $checked, 'admin' ),
 							'disk'    => array(
-								'lines'   => Disk_Space::lines( $checked ),
+								'line'    => Disk_Space::page_line( $checked ),
 								'refusal' => Disk_Space::refusal( $checked, 'admin' ),
 							),
 						)

@@ -858,6 +858,34 @@ class Disk_Space {
 	}
 
 	/**
+	 * The comparison in one short sentence, for the sync page. The command
+	 * line keeps every figure through lines(); a refused start on the page
+	 * names the figures in its notice.
+	 *
+	 * @param array $result check() result.
+	 * @return string Empty when nothing was compared.
+	 */
+	public static function page_line( $result ) {
+		if ( 'none' === $result['status'] ) {
+			return '';
+		}
+		if ( null === $result['live_code'] && null === $result['live_uploads'] ) {
+			return 'Free space not compared: live did not report the size of the selected files.';
+		}
+		if ( 'fits' === $result['status'] ) {
+			// An estimate, not a promise: the sync checks again as it copies.
+			return sprintf( 'Free space looks sufficient for the selected files (%s needed, %s free).', self::estimate_text( $result ), self::free_text( $result ) );
+		}
+		if ( 'short' === $result['status'] ) {
+			return sprintf( 'Not enough free space for the selected files (%s needed, %s free).', self::need_text( $result, false ), self::free_text( $result ) );
+		}
+		if ( ! empty( $result['incomplete'] ) ) {
+			return 'Free space not compared: the check did not finish.';
+		}
+		return 'Free space not compared: free space on this sandbox is unknown.';
+	}
+
+	/**
 	 * Why a sync was not started, in one notice.
 	 *
 	 * @param array  $result  check() result with status short.

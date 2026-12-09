@@ -155,7 +155,7 @@ Run on the appropriate site (`--path=`). `run` reads only the flags it is given,
 
 ## Disk space before a sync
 
-Before a sync starts, live reports the size of the selected files and the sandbox compares it with its own free space. In wp-admin this runs when the page opens and shortly after the selection changes, and the figures show under the Start button. The page does not compare while a sync runs or while the site is not flagged as a sandbox. The start request compares again on the server, whatever sent it. Live's figures for a selection are kept on the sandbox for three minutes; free space and the sandbox's own files are read again on every comparison, so space freed before pressing Start again counts. On the command line it runs before the prompt and in a dry run. The figures read like this:
+Before a sync starts, live reports the size of the selected files and the sandbox compares it with its own free space. In wp-admin this runs when the page opens and shortly after the selection changes, and one sentence under the Start button gives the result, such as "Free space looks sufficient for the selected files (about 1.3 GB needed, 50.0 GB free)." The page does not compare while a sync runs or while the site is not flagged as a sandbox. The start request compares again on the server, whatever sent it. Live's figures for a selection are kept on the sandbox for three minutes; free space and the sandbox's own files are read again on every comparison, so space freed before pressing Start again counts. On the command line it runs before the prompt and in a dry run, with every figure:
 
 ```
 Live selection: about 180.0 GB (code 1.2 GB, uploads 178.8 GB).
