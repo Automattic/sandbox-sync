@@ -237,7 +237,9 @@ class Connections {
 	}
 
 	/**
-	 * The options of one connection among a table's option names.
+	 * The options of one connection among a table's option names. Knife
+	 * backup copies are not among them, even where a pattern matches: a
+	 * kept connection does not carry them (see backup_names()).
 	 *
 	 * @param string   $key             Connection key.
 	 * @param string[] $all_names       Every option name of the table.
@@ -256,9 +258,65 @@ class Connections {
 			array_intersect( (array) $all_names, $exact ),
 			Safety::match_patterns( $patterns, (array) $all_names )
 		);
-		$names = array_values( array_unique( array_filter( $names, 'is_string' ) ) );
+		$names = array_values(
+			array_unique(
+				array_filter(
+					$names,
+					static function ( $name ) {
+						return is_string( $name ) && '' === Safety::knife_backup_original( $name );
+					}
+				)
+			)
+		);
 		sort( $names, SORT_STRING );
 		return $names;
+	}
+
+	/**
+	 * The Knife backup copies of one connection's options, and of what it
+	 * always deletes, among a table's option names. Those of its companions
+	 * are not included: an erase leaves companions alone, and the scrub
+	 * rule handles their copies like any other.
+	 *
+	 * @param string   $key       Connection key.
+	 * @param string[] $all_names Every option name of the table.
+	 * @return string[] Sorted names.
+	 */
+	public static function backup_names( $key, $all_names ) {
+		$registry = self::registry();
+		if ( ! isset( $registry[ $key ] ) ) {
+			return array();
+		}
+		$names = array();
+		foreach ( (array) $all_names as $name ) {
+			$original = is_string( $name ) ? Safety::knife_backup_original( $name ) : '';
+			if ( '' !== $original && ( in_array( $original, $registry[ $key ]['always_delete'], true ) || array() !== self::option_names( $key, array( $original ), false ) ) ) {
+				$names[] = $name;
+			}
+		}
+		$names = array_values( array_unique( $names ) );
+		sort( $names, SORT_STRING );
+		return $names;
+	}
+
+	/**
+	 * What a Knife backup copy of a connection's option becomes, kept or
+	 * not: what its original becomes when erased. A backup copy on a
+	 * sandbox is a copy of what a clone held, which is live's, and nothing
+	 * on the sandbox reads it.
+	 *
+	 * @param string $key   Connection key.
+	 * @param string $name  The backup copy's name, one of backup_names().
+	 * @param mixed  $value Its current value.
+	 * @return mixed Null to delete the option, else the value to store.
+	 */
+	public static function backup_value( $key, $name, $value ) {
+		$original = Safety::knife_backup_original( $name );
+		$registry = self::registry();
+		if ( isset( $registry[ $key ] ) && in_array( $original, $registry[ $key ]['always_delete'], true ) ) {
+			return null;
+		}
+		return self::erased_value( $key, $original, $value );
 	}
 
 	// -- Deciding the outcome ---------------------------------------------------------

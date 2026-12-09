@@ -362,3 +362,738 @@ ss_assert( is_string( Safety::allow_connection( 'stripe' ) ), 'a sandbox that do
 ss_assert_same( false, get_option( Safety::OPT_BLOCK_HTTP ), 'and gets no allowlist it did not have' );
 ss_test_reset_options();
 
+
+
+/**
+ * A made-up Slack incoming webhook URL, built in pieces so that no literal
+ * in this file has the full shape a secret scanner looks for.
+ *
+ * @param string $tail Last path segment.
+ * @return string
+ */
+function ss_test_hook( $tail ) {
+	return 'https://hooks.' . 'slack.com/services/' . 'T0000/' . 'B0000/' . $tail;
+}
+
+/**
+ * A made-up Slack bot token, put together at run time so that no token-shaped
+ * literal sits in the source for secret scanners to flag.
+ *
+ * @param string $tail The made-up part.
+ */
+function ss_test_bot_token( $tail ) {
+	return 'xo' . 'xb-' . $tail;
+}
+
+/** A token class that keeps its fields out of reach, as token classes do. */
+final class SS_Test_Token_Holder {
+	/** @var string */
+	protected $access_token = 'MadeUpProtectedToken0123';
+}
+
+ss_test_section( 'Safety: backup copies with a _knife_backup suffix' );
+
+ss_assert_same( 'jetpack_secrets', Safety::knife_backup_original( 'jetpack_secrets_knife_backup' ), 'a backup copy names its original' );
+ss_assert_same( 'GOOGLESITEKIT_CREDENTIALS', Safety::knife_backup_original( 'GOOGLESITEKIT_CREDENTIALS_KNIFE_BACKUP' ), 'the suffix is recognised without regard to case, like the patterns' );
+ss_assert_same( '', Safety::knife_backup_original( 'jetpack_secrets' ), 'an option without the suffix is no backup copy' );
+ss_assert_same( '', Safety::knife_backup_original( '_knife_backup' ), 'the suffix alone names no original' );
+ss_assert_same( '', Safety::knife_backup_original( 'jetpack_secrets_knife_backup_old' ), 'the suffix counts only at the end of the name' );
+
+// Backups of options the scrub empties go with them, value or not, the way
+// the patterns themselves always did.
+ss_assert_same(
+	array( 'googlesitekit_credentials_knife_backup', 'googlesitekit_analytics-4_settings_knife_backup', 'woocommerce_paypal_settings_knife_backup', 'newspack_ga4_info_knife_backup', 'klaviyo_api_key' ),
+	Safety::scrub_targets(
+		Safety::SCRUB_OPTION_PATTERNS,
+		array( 'googlesitekit_credentials_knife_backup', 'googlesitekit_analytics-4_settings_knife_backup', 'woocommerce_paypal_settings_knife_backup', 'newspack_ga4_info_knife_backup', 'klaviyo_api_key', 'blogname' ),
+		array(),
+		array()
+	),
+	'the backup copy of a scrubbed option is scrubbed like the original'
+);
+
+// Any other backup copy: never read on a sandbox, and its value is the
+// clone's, which is live's.
+$scrub_backups = array(
+	'newspack_recaptcha_use_captcha_knife_backup'        => '1',
+	'jetpack_active_modules_knife_backup'                => array( 'stats', 'publicize' ),
+	'newspack_manager_data_report_last_run_knife_backup' => '1700000000',
+	'example_object_knife_backup'                        => (object) array( 'token' => 'MadeUp0123456789' ),
+	'example_empty_knife_backup'                         => '',
+	'example_empty_object_knife_backup'                  => (object) array(),
+	'example_gone_knife_backup'                          => false,
+);
+ss_assert_same(
+	array( 'newspack_recaptcha_use_captcha_knife_backup', 'jetpack_active_modules_knife_backup', 'newspack_manager_data_report_last_run_knife_backup', 'example_object_knife_backup' ),
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, array_keys( $scrub_backups ), array(), $scrub_backups ),
+	'every other backup copy that holds a value is scrubbed; an empty one is left alone'
+);
+
+ss_test_section( 'Safety: credentials no pattern names' );
+
+$scrub_named = array( '_newspack_google_oauth', 'newspack_google_oauth_client_id', 'newspack_ga4_info', 'newspack_manager_content_restriction_global_key', 'newspack_nextdoor_settings' );
+ss_assert_same(
+	$scrub_named,
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, array_merge( $scrub_named, array( 'newspack_manager_recently_blocked_ips', 'blogname' ) ), array(), array() ),
+	'Newspack\'s Google connection, the GA4 secret, the restricted-content key and the Nextdoor connection are named'
+);
+
+$scrub_caught = array(
+	'example_slack_webhook'           => ss_test_hook( 'MadeUpMadeUpMadeUp000000' ),
+	'example_notify_url'              => 'https://hooks.zapier.com/hooks/catch/000000/madeup0/',
+	'example_chat_hook'               => 'https://discord.com/api/webhooks/000000000000000000/MadeUp',
+	'example_slack_bot_token'         => ss_test_bot_token( '000000000000-0000000000000-MadeUpMadeUpMadeUp0000' ),
+	'example_slack_signing_secret'    => '0123456789abcdef0123456789abcdef',
+	'example_zapier_secret'           => 'MadeUpZapierSecret',
+	'ga4_measurement_protocol_secret' => 'MadeUp-Secret_0123456789',
+	'example_oauth_credentials'       => array( 'refresh_token' => '1//0gMadeUpMadeUp0123456789' ),
+	'example_oauth_token'             => (object) array(
+		'access_token'  => 'ya29.MadeUpMadeUp0123456789',
+		'refresh_token' => '1//0gMadeUpMadeUp0123456789',
+	),
+	'example_private_key'             => "-----BEGIN PRIVATE KEY-----\nMadeUp0123\n-----END PRIVATE KEY-----",
+	'example_basic_auth_secret'       => 'user0123:pass0123',
+	'newspack_recaptcha_credentials'  => array(
+		'v3' => array(
+			'site_key'    => '6LcMadeUpMadeUpMadeUp0000000000000000000',
+			'site_secret' => '6LcMadeUpMadeUpMadeUp1111111111111111111',
+		),
+	),
+	'newspack_recaptcha_site_key'     => '6LcMadeUpMadeUpMadeUp0000000000000000000',
+	'example_airtable_key'            => 'patMadeUp0000000.0123456789abcdef0123456789abcdef',
+	'example_partner_api'             => 'MadeUpPartnerKey0123',
+	'example_signing_key'             => "-----BEGIN RSA PRIVATE KEY-----\nMadeUp0123\n-----END RSA PRIVATE KEY-----",
+	// Under a credential's name the name is trusted, whatever the characters.
+	'newspack_salesforce_access_token' => '00D000000000000!AQ0AQMadeUp0123456789MadeUp_0123456789.MadeUp',
+	'example_generated_secret'        => 'k#9Lm!2pQ$7vX@4zR&8tY*1u',
+	'example_rest_credentials'        => 'abcd EFGH 1234 ijkl MNOP 5678',
+	'example_header_token'            => 'Bearer MadeUpToken0123456789',
+	'example_gcp_credentials'         => '{"type":"service_account","client_email":"madeup@example.com"}',
+	'example_bearer_token'            => 'AAAAAAAAAAAAAAAAAAAAAMadeUp0123%2BMadeUp0123%3DMadeUp0123',
+	'example_helpdesk_credentials'    => 'agent@example.com/token:MadeUpToken0123456789',
+	'example_queue_credentials'       => 'amqps://user:MadeUpPass0123456789@broker.example.com/vhost',
+	'example_app_access_token'        => '000000000000000|MadeUpSecret0123456789abcdef',
+	'example_short_token'             => 'Ab3dEf7hIj1',
+	'example_lower_secret'            => 'madeuplowercasesecretvalue',
+	'example_smtp_password'           => 'Made Up Pass 0123',
+	'example_holder_token'            => new SS_Test_Token_Holder(),
+	'example_holder_token_knife_backup' => new SS_Test_Token_Holder(),
+);
+ss_assert_same(
+	array_keys( $scrub_caught ),
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, array_keys( $scrub_caught ), array(), $scrub_caught ),
+	'webhook URLs and credentials are scrubbed: under a credential\'s name any value that is not a switch, a number or short, objects included'
+);
+
+$scrub_near_misses = array(
+	// WordPress core: the address and the keys and salts it stores when wp-config.php defines none.
+	'siteurl'                                    => ss_test_hook( 'MadeUp' ),
+	'auth_key'                                   => 'MadeUp-Salt_0123456789abcdefABCDEF',
+	'nonce_key'                                  => 'MadeUp-Salt_0123456789abcdefABCDEF',
+	'secret_key'                                 => 'MadeUp-Salt_0123456789abcdefABCDEF',
+	// Sandbox Sync's own: the sandbox's identity.
+	'sandbox_sync_token'                         => 'MadeUpToken0123456789',
+	'sandbox_sync_example_secret'                => 'MadeUpSecret0123456789',
+	// A cache: an emptied transient would read as a cached value.
+	'_transient_example_token'                   => 'MadeUpToken0123456789',
+	'_site_transient_example_secret'             => 'MadeUpSecret0123456789',
+	// Licence keys: the sandbox runs the same plugins as live.
+	'example_plugin_license_key'                 => '0123456789abcdef0123456789abcdef',
+	'example_pro_licence_key'                    => 'MadeUpLicence0123456789AB',
+	'example_forms_key'                          => '0123456789abcdef0123456789abcdef',
+	// Settings under a *_key or *_api name.
+	'example_cache_key'                          => 'd41d8cd98f00b204e9800998ecf8427e',
+	'example_export_key'                         => '/var/www/uploads/2026/export-keys',
+	'example_endpoint_api'                       => 'api.example.com/v2/items',
+	'example_remote_api'                         => 'https://api.example.com/v1/AbCdEf0123456789',
+	'example_template_key'                       => 'single-post-layout-2',
+	'example_bucket_key'                         => 'homepage-latest-v3-2026',
+	'example_field_key'                          => 'field_5f3a2b1c4d5e6',
+	'example_schedule_key'                       => '2026-12-08_nightly',
+	'example_sort_key'                           => 'meta_value_num_priority2',
+	'example_assets_version_key'                 => '2026.12.08-abcdef01',
+	'example_short_key'                          => 'Ab3dEf7hIj1',
+	'example_settings_key'                       => array( 'key' => 'MadeUpKey0123456789' ),
+	'example_public_key'                         => "-----BEGIN PUBLIC KEY-----\nMadeUp0123\n-----END PUBLIC KEY-----",
+	// Settings under a credential-shaped name.
+	'example_reset_token'                        => '86400',
+	'example_auth_token'                         => 'header',
+	'example_webhook_secret'                     => 'required',
+	'example_show_secret'                        => 'yes',
+	'example_form_token'                         => array(
+		'field' => 'csrf',
+		'ttl'   => 3600,
+	),
+	'example_bearer_short_token'                 => 'Bearer abc',
+	'example_timestamp_token'                    => '1733650000000',
+	'example_ratio_secret'                       => '0.75',
+	'example_api_key'                            => '',
+	'example_empty_token'                        => (object) array(),
+	// Neither name: settings.
+	'woocommerce_registration_generate_password' => 'yes',
+	'newspack_recaptcha_use_captcha'             => '1',
+	'design_tokens'                              => array( 'color' => 'red' ),
+	'example_secret_mode'                        => 'MadeUpValue0123456789',
+	'blogdescription'                            => 'Notes on ' . ss_test_hook( 'MadeUp' ),
+	'example_webhook'                            => 'https://example.com/hooks/madeup',
+	'example_lookalike_hook'                     => 'http://hooks.slack.com.example.com/services/madeup',
+);
+ss_assert_same(
+	array(),
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, array_keys( $scrub_near_misses ), array(), $scrub_near_misses ),
+	'core options, Sandbox Sync\'s own, transients, licence keys and settings that only look like credentials are not scrubbed'
+);
+$scrub_preserved = array();
+foreach ( \SandboxSync\Auth::preserved_option_names() as $scrub_name ) {
+	$scrub_preserved[ $scrub_name ] = 'MadeUpToken0123456789';
+}
+ss_assert_same( array(), Safety::scrub_targets( array( '*' ), array_keys( $scrub_preserved ), array(), $scrub_preserved ), 'the options a sandbox carries across the swap are never scrubbed, whatever the patterns say' );
+ss_assert_same( array(), Safety::scrub_targets( array( '*' ), array( 'siteurl', 'home', 'nonce_salt', 'secret_key', 'recovery_keys' ), array(), array() ), 'nor are the site address, the keys and the salts' );
+
+// Under a credential's name the name is trusted: these settings go too.
+// The sandbox_sync_scrub_keep filter is the remedy for one that matters.
+$scrub_lookalikes = array(
+	'example_service_secret'  => 'api.example.com',
+	'example_store_secret'    => '2026-12-08T10:00:00',
+	'example_cert_secret'     => "-----BEGIN CERTIFICATE-----\nMadeUp0123\n-----END CERTIFICATE-----",
+	'example_header_token'    => 'Authorization',
+	'example_layout_token'    => 'single-post-layout-2',
+	'example_export_secret'   => 'keys/2026/private.pem',
+	'example_settings_tokens' => 'MadeUpToken0123456789',
+);
+ss_assert_same(
+	array( 'example_service_secret', 'example_store_secret', 'example_cert_secret', 'example_header_token', 'example_layout_token', 'example_export_secret' ),
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, array_keys( $scrub_lookalikes ), array(), $scrub_lookalikes ),
+	'accepted look-alikes: a setting of 10 or more characters under a credential\'s name is scrubbed'
+);
+
+ss_test_section( 'Safety: private keys under any name' );
+
+$scrub_private = array(
+	'example_dkim_private'      => "-----BEGIN PRIVATE KEY-----\nMadeUp0123\n-----END PRIVATE KEY-----",
+	'example_signing_pem'       => '{"private_key":"-----BEGIN PRIVATE KEY-----\\nMadeUp0123\\n-----END PRIVATE KEY-----\\n"}',
+	'example_pair_key'          => array(
+		'private' => "-----BEGIN EC PRIVATE KEY-----\nMadeUp0123\n-----END EC PRIVATE KEY-----",
+		'public'  => "-----BEGIN PUBLIC KEY-----\nMadeUp0123\n-----END PUBLIC KEY-----",
+	),
+	'example_mail_settings'     => array( 'gpg' => "-----BEGIN PGP PRIVATE KEY BLOCK-----\nMadeUp0123\n-----END PGP PRIVATE KEY BLOCK-----" ),
+	'example_licence_signing'   => "-----BEGIN OPENSSH PRIVATE KEY-----\nMadeUp0123\n-----END OPENSSH PRIVATE KEY-----",
+	'example_certificate'       => "-----BEGIN CERTIFICATE-----\nMadeUp0123\n-----END CERTIFICATE-----",
+	'example_public_pem'        => "-----BEGIN PUBLIC KEY-----\nMadeUp0123\n-----END PUBLIC KEY-----",
+	'example_pgp_public'        => "-----BEGIN PGP PUBLIC KEY BLOCK-----\nMadeUp0123\n-----END PGP PUBLIC KEY BLOCK-----",
+);
+ss_assert_same(
+	array( 'example_dkim_private', 'example_signing_pem', 'example_pair_key', 'example_mail_settings', 'example_licence_signing' ),
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, array_keys( $scrub_private ), array(), $scrub_private ),
+	'a PEM or PGP private key is scrubbed under any name, inside arrays and JSON too; certificates and public keys are not'
+);
+
+ss_test_section( 'Safety: options exempted from the scrub' );
+
+$scrub_keep_values = array(
+	'example_service_api_key' => 'MadeUpKey0123456789',
+	'example_other_api_key'   => 'MadeUpKey0123456789',
+	'klaviyo_api_key'         => 'MadeUpKey0123456789',
+	'example_slack_webhook'   => ss_test_hook( 'MadeUp' ),
+);
+ss_assert_same(
+	array( 'example_other_api_key' ),
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, array_keys( $scrub_keep_values ), array(), $scrub_keep_values, array( 'example_service_api_key', 'KLAVIYO_*', 'example_slack_webhook' ) ),
+	'an exempted option is left alone, named by the list or not; exemptions are names or patterns'
+);
+ss_assert_same(
+	array( 'newspack_gnp_storage_secret' ),
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, array( 'newspack_gnp_storage_secret' ), array(), array( 'newspack_gnp_storage_secret' => 'AbCdEfGhIjKlMnOpQrStUvWxYz012345' ) ),
+	'a directory name Newspack Manager keeps under a *_secret name looks like a credential'
+);
+ss_assert_same(
+	array(),
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, array( 'newspack_gnp_storage_secret' ), array(), array( 'newspack_gnp_storage_secret' => 'AbCdEfGhIjKlMnOpQrStUvWxYz012345' ), Safety::SCRUB_KEEP ),
+	'so it is exempted by default'
+);
+
+ss_test_section( 'Safety: the scrub leaves a kept connection alone' );
+
+$scrub_esp_names  = array(
+	'newspack_integration_settings_beehiiv_api_key',
+	'newspack_newsletters_mailchimp_api_key',
+	'newspack_newsletters_mailchimp_api_key_knife_backup',
+	'newspack_newsletters_list_token',
+	'newspack_reader_activation_mailchimp_audience_id',
+	'newspack_reader_activation_mailchimp_audience_id_knife_backup',
+	'jetpack_secrets_knife_backup',
+);
+$scrub_esp_values = array_fill_keys( $scrub_esp_names, 'MadeUpKey0123456789' );
+$scrub_esp_skip   = array_merge(
+	\SandboxSync\Connections::option_names( 'esp', $scrub_esp_names ),
+	\SandboxSync\Connections::backup_names( 'esp', $scrub_esp_names ),
+	\SandboxSync\Connections::backup_names( 'jetpack', $scrub_esp_names )
+);
+ss_assert_same(
+	array( 'newspack_reader_activation_mailchimp_audience_id_knife_backup' ),
+	Safety::scrub_targets( Safety::SCRUB_OPTION_PATTERNS, $scrub_esp_names, $scrub_esp_skip, $scrub_esp_values ),
+	'the options of a connection, and the backup copies the connection settles, are not scrubbed; a companion\'s backup copy is'
+);
+
+ss_assert( false !== strpos( $rules['scrub_secrets']['desc'], '_knife_backup' ), 'the scrub rule says it empties backup copies' );
+ss_assert( false !== stripos( $rules['scrub_secrets']['desc'], 'webhook' ), 'and webhook URLs' );
+ss_assert( false !== stripos( $rules['scrub_secrets']['desc'], 'under a credential\'s name' ), 'and options beyond the named list' );
+ss_assert( false !== stripos( $rules['scrub_secrets']['desc'], 'private keys' ), 'and private keys' );
+ss_assert( false !== stripos( $rules['scrub_secrets']['desc'], 'named for a licence unless the list names them' ), 'and says which licence keys it skips' );
+ss_assert( false === strpos( $rules['scrub_secrets']['desc'], 'Knife' ), 'without assuming the reader knows the tool that makes the copies' );
+
+if ( ! function_exists( 'wp_cache_delete' ) ) {
+	/** No object cache in these tests. */
+	function wp_cache_delete( $key, $group = '' ) {
+		return true;
+	}
+}
+if ( ! function_exists( 'wp_cache_flush' ) ) {
+	/** No object cache in these tests. */
+	function wp_cache_flush() {
+		return true;
+	}
+}
+if ( ! function_exists( 'maybe_serialize' ) ) {
+	/** WordPress core's maybe_serialize(), for the values these tests store. */
+	function maybe_serialize( $data ) {
+		return is_array( $data ) || is_object( $data ) ? serialize( $data ) : $data; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Matches core.
+	}
+}
+
+/**
+ * The $wpdb calls the safety step makes on the options table. The options
+ * live in the test bootstrap's in-memory store; each read copies them into
+ * an in-memory SQLite table and runs the statement there, so the webhook
+ * LIKE query executes instead of being matched as text.
+ */
+final class SS_Test_Options_Wpdb {
+	/** @var string */
+	public $options = 'wp_options';
+
+	/** @var string */
+	public $last_error = '';
+
+	/** @var string[] Every statement read. */
+	public $reads = array();
+
+	/** @var string A statement containing this text fails. */
+	public $fail_on = '';
+
+	/**
+	 * @param string $text Text for a LIKE pattern.
+	 * @return string
+	 */
+	public function esc_like( $text ) {
+		return addcslashes( $text, '_%\\' );
+	}
+
+	/**
+	 * Fills %s placeholders in order; an array of arguments counts as the list.
+	 *
+	 * @param string $query   Statement with placeholders.
+	 * @param mixed  ...$args Values.
+	 * @return string
+	 */
+	public function prepare( $query, ...$args ) {
+		if ( 1 === count( $args ) && is_array( $args[0] ) ) {
+			$args = $args[0];
+		}
+		return (string) preg_replace_callback(
+			'/%s/',
+			function () use ( &$args ) {
+				return "'" . str_replace( "'", "''", (string) array_shift( $args ) ) . "'";
+			},
+			$query
+		);
+	}
+
+	/**
+	 * @param string $sql SELECT on the options table.
+	 * @return string[] First column.
+	 */
+	public function get_col( $sql ) {
+		$this->reads[]    = $sql;
+		$this->last_error = '';
+		if ( '' !== $this->fail_on && false !== strpos( $sql, $this->fail_on ) ) {
+			$this->last_error = 'refused';
+			return array();
+		}
+		$pdo       = $this->table();
+		$statement = $pdo->query( $sql );
+		if ( false === $statement ) {
+			$this->last_error = implode( ' ', $pdo->errorInfo() );
+			return array();
+		}
+		return $statement->fetchAll( PDO::FETCH_COLUMN, 0 );
+	}
+
+	/** @return PDO The options as a table. */
+	private function table() {
+		$pdo = new PDO( 'sqlite::memory:' );
+		$pdo->exec( 'CREATE TABLE wp_options (option_name TEXT, option_value TEXT)' );
+		$insert = $pdo->prepare( 'INSERT INTO wp_options VALUES (?, ?)' );
+		foreach ( $GLOBALS['ss_test_options'] as $name => $value ) {
+			$insert->execute( array( $name, (string) maybe_serialize( $value ) ) );
+		}
+		return $pdo;
+	}
+
+	/**
+	 * Runs an UPDATE or DELETE (the job lease's) and writes back the options
+	 * it changed.
+	 *
+	 * @param string $sql Statement.
+	 * @return int|false Rows changed.
+	 */
+	public function query( $sql ) {
+		$this->last_error = '';
+		$pdo              = $this->table();
+		$changed          = $pdo->exec( $sql );
+		if ( false === $changed ) {
+			$this->last_error = implode( ' ', $pdo->errorInfo() );
+			return false;
+		}
+		$rows = $pdo->query( 'SELECT option_name, option_value FROM wp_options' );
+		$rows = false === $rows ? array() : $rows->fetchAll( PDO::FETCH_KEY_PAIR );
+		foreach ( $GLOBALS['ss_test_options'] as $name => $value ) {
+			if ( ! isset( $rows[ $name ] ) ) {
+				unset( $GLOBALS['ss_test_options'][ $name ] );
+			} elseif ( (string) maybe_serialize( $value ) !== $rows[ $name ] ) {
+				$GLOBALS['ss_test_options'][ $name ] = maybe_unserialize( $rows[ $name ] );
+			}
+		}
+		return $changed;
+	}
+
+	/**
+	 * @param string $table Table.
+	 * @param array  $data  option_value => stored value.
+	 * @param array  $where option_name => name.
+	 * @return int Rows changed.
+	 */
+	public function update( $table, $data, $where ) {
+		$value = $data['option_value'];
+		$GLOBALS['ss_test_options'][ $where['option_name'] ] = is_string( $value ) && is_serialized( $value ) ? unserialize( $value ) : $value; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- Reading back what the test stored.
+		return 1;
+	}
+}
+
+/**
+ * Runs a private Safety method.
+ *
+ * @param string $method Method name.
+ * @param mixed  ...$args Arguments.
+ * @return mixed
+ */
+function ss_test_safety_call( $method, ...$args ) {
+	$reflection = new ReflectionMethod( Safety::class, $method );
+	if ( PHP_VERSION_ID < 80100 ) {
+		$reflection->setAccessible( true );
+	}
+	return $reflection->invokeArgs( null, $args );
+}
+
+/**
+ * The options a sandbox runs on right after the swap from a live site that
+ * is itself a staging clone.
+ *
+ * @return array
+ */
+function ss_test_scrub_store() {
+	return array(
+		'siteurl'                                          => 'https://sandbox.example',
+		'sandbox_sync_token'                               => 'MadeUpToken0123456789',
+		'blogname'                                         => 'Example',
+		// Named by the list.
+		'klaviyo_api_key'                                  => 'MadeUpKey0123456789',
+		'newspack_ga4_info'                                => array(
+			'measurement_id'              => 'G-MADEUP0',
+			'measurement_protocol_secret' => 'MadeUp-Secret_0123456789',
+		),
+		'newspack_nextdoor_settings'                       => array(
+			'client_id'        => 'madeup-client',
+			'client_secret'    => 'MadeUpSecret0123456789',
+			'access_token'     => 'MadeUpAccess0123456789',
+			'refresh_token'    => 'MadeUpRefresh0123456789',
+			'token_expires_at' => 1700000000,
+			'page_id'          => '12345',
+			'allowed_roles'    => array( 'administrator', 'editor' ),
+		),
+		'woocommerce_ppcp-gateway_settings_knife_backup'   => array(
+			'enabled'       => 'yes',
+			'client_secret' => 'MadeUpSecret0123456789',
+			'title'         => 'PayPal',
+		),
+		// Judged on the value.
+		'example_slack_webhook'                            => ss_test_hook( 'MadeUpMadeUp0000' ),
+		'example_slack_bot_token'                          => ss_test_bot_token( '000000000000-MadeUpMadeUp0000' ),
+		'example_oauth_token'                              => (object) array( 'access_token' => 'ya29.MadeUpMadeUp0123456789' ),
+		'jetpack_active_modules_knife_backup'              => array( 'stats', 'publicize' ),
+		'example_padded_hook'                              => '  ' . ss_test_hook( 'Padded0000' ),
+		'example_mail_settings'                            => array( 'dkim' => "-----BEGIN PRIVATE KEY-----\nMadeUp0123\n-----END PRIVATE KEY-----" ),
+		// Left alone.
+		'example_cache_key'                                => 'd41d8cd98f00b204e9800998ecf8427e',
+		'example_plugin_license_key'                       => '0123456789abcdef0123456789abcdef',
+		'example_reset_token'                              => '86400',
+		'_transient_example_hook'                          => ss_test_hook( 'Cached0000' ),
+	);
+}
+
+ss_test_section( 'Safety: scrubbing the options table' );
+
+$scrub_db_previous = isset( $GLOBALS['wpdb'] ) ? $GLOBALS['wpdb'] : null;
+$scrub_db          = new SS_Test_Options_Wpdb();
+$GLOBALS['wpdb']   = $scrub_db;
+
+ss_test_reset_options();
+$GLOBALS['ss_test_options'] = ss_test_scrub_store();
+$scrub_db_result            = ss_test_safety_call( 'scrub_options', Safety::SCRUB_OPTION_PATTERNS, array(), true );
+$scrub_db_scrubbed          = is_array( $scrub_db_result ) ? $scrub_db_result : array();
+sort( $scrub_db_scrubbed );
+ss_assert_same(
+	array( 'example_mail_settings', 'example_oauth_token', 'example_padded_hook', 'example_slack_bot_token', 'example_slack_webhook', 'jetpack_active_modules_knife_backup', 'klaviyo_api_key', 'newspack_ga4_info', 'newspack_nextdoor_settings', 'woocommerce_ppcp-gateway_settings_knife_backup' ),
+	$scrub_db_scrubbed,
+	'after options came from live: the named list, backup copies, credentials, webhook URLs (padded too) and private keys are scrubbed and listed'
+);
+ss_assert_same( '', get_option( 'example_slack_webhook' ), 'a webhook URL found by the query is emptied' );
+ss_assert_same( '', get_option( 'example_oauth_token' ), 'a token stored as an object is emptied' );
+ss_assert_same( array(), get_option( 'newspack_ga4_info' ), 'the GA4 info holds no secret any more' );
+ss_assert_same(
+	array(
+		'client_id'        => 'madeup-client',
+		'client_secret'    => '',
+		'access_token'     => '',
+		'refresh_token'    => '',
+		'token_expires_at' => 0,
+		'page_id'          => '12345',
+		'allowed_roles'    => array( 'administrator', 'editor' ),
+	),
+	get_option( 'newspack_nextdoor_settings' ),
+	'Nextdoor loses its credentials and keeps its other settings'
+);
+ss_assert_same(
+	array(
+		'enabled'       => '',
+		'client_secret' => '',
+		'title'         => 'PayPal',
+	),
+	get_option( 'woocommerce_ppcp-gateway_settings_knife_backup' ),
+	'a backup copy gets its original\'s special case'
+);
+foreach ( array( 'siteurl', 'sandbox_sync_token', 'blogname', 'example_cache_key', 'example_plugin_license_key', 'example_reset_token', '_transient_example_hook' ) as $scrub_db_name ) {
+	ss_assert_same( ss_test_scrub_store()[ $scrub_db_name ], get_option( $scrub_db_name ), "{$scrub_db_name} is left as it was" );
+}
+ss_assert( 1 === count( preg_grep( '/hooks\.slack\.com.*PRIVATE KEY/', $scrub_db->reads ) ), 'webhook URLs and private keys are found with one query' );
+ss_assert_same( array(), get_option( 'example_mail_settings' ), 'a private key inside an array empties the option' );
+
+// A second pass finds nothing left to remove, and lists nothing: the log
+// names only the options whose value the rule changed.
+$scrub_db_result = ss_test_safety_call( 'scrub_options', Safety::SCRUB_OPTION_PATTERNS, array(), true );
+ss_assert_same( array(), $scrub_db_result, 'options already emptied are not listed again' );
+ss_test_reset_options();
+$GLOBALS['ss_test_options'] = array(
+	'siteurl'                     => 'https://sandbox.example',
+	'klaviyo_api_key'             => '',
+	'newspack_ga4_info'           => array(),
+	'woocommerce_stripe_settings' => array(
+		'testmode'   => 'yes',
+		'enabled'    => '',
+		'secret_key' => '',
+		'title'      => 'Stripe',
+	),
+	'leadin_access_token'         => 'MadeUpToken0123456789',
+);
+$scrub_db_result = ss_test_safety_call( 'scrub_options', Safety::SCRUB_OPTION_PATTERNS, array(), false );
+ss_assert_same( array( 'leadin_access_token' ), $scrub_db_result, 'a named option that holds nothing, or a gateway already without credentials, is not listed' );
+
+// A sync that brought no options from live: what is there is the sandbox's
+// own, so only what the list names goes, as before.
+ss_test_reset_options();
+$GLOBALS['ss_test_options'] = ss_test_scrub_store();
+$scrub_db->reads            = array();
+$scrub_db_result            = ss_test_safety_call( 'scrub_options', Safety::SCRUB_OPTION_PATTERNS, array(), false );
+$scrub_db_scrubbed          = is_array( $scrub_db_result ) ? $scrub_db_result : array();
+sort( $scrub_db_scrubbed );
+ss_assert_same(
+	array( 'klaviyo_api_key', 'newspack_ga4_info', 'newspack_nextdoor_settings', 'woocommerce_ppcp-gateway_settings_knife_backup' ),
+	$scrub_db_scrubbed,
+	'without options from live only the named list (and copies of it) is scrubbed'
+);
+foreach ( array( 'example_slack_webhook', 'example_slack_bot_token', 'example_oauth_token', 'jetpack_active_modules_knife_backup', 'example_padded_hook', 'example_mail_settings' ) as $scrub_db_name ) {
+	// Loose comparison: a stored object is a copy, not the same instance.
+	ss_assert( ss_test_scrub_store()[ $scrub_db_name ] == get_option( $scrub_db_name ), "{$scrub_db_name}, the sandbox's own, is left as it was" ); // phpcs:ignore Universal.Operators.StrictComparisons.LooseEqual -- Objects compare by value.
+}
+ss_assert( array() === preg_grep( '/hooks\.slack\.com/', $scrub_db->reads ), 'and no webhook query runs' );
+
+// Failed reads fail the step: going on would leave live's credentials.
+ss_test_reset_options();
+$GLOBALS['ss_test_options'] = ss_test_scrub_store();
+$scrub_db->fail_on          = 'hooks.slack.com';
+$scrub_db_result            = ss_test_safety_call( 'scrub_options', Safety::SCRUB_OPTION_PATTERNS, array(), true );
+ss_assert_same( 'scrub_read', is_wp_error( $scrub_db_result ) ? $scrub_db_result->get_error_code() : null, 'a failed webhook query fails the scrub' );
+$scrub_db->fail_on = 'FROM wp_options';
+$scrub_db_result   = ss_test_safety_call( 'scrub_options', Safety::SCRUB_OPTION_PATTERNS, array(), false );
+ss_assert_same( 'scrub_read', is_wp_error( $scrub_db_result ) ? $scrub_db_result->get_error_code() : null, 'so does a failed read of the option names' );
+$scrub_db->fail_on = '';
+
+// Exemptions come from the filter, with the built-in ones by default.
+ss_test_reset_options();
+$GLOBALS['ss_test_options'] = array(
+	'siteurl'                     => 'https://sandbox.example',
+	'newspack_gnp_storage_secret' => 'AbCdEfGhIjKlMnOpQrStUvWxYz012345',
+	'example_service_api_key'     => 'MadeUpKey0123456789',
+	'example_other_api_key'       => 'MadeUpKey0123456789',
+);
+$scrub_db_result = ss_test_safety_call( 'scrub_options', Safety::SCRUB_OPTION_PATTERNS, array(), true );
+ss_assert_same( array( 'example_service_api_key', 'example_other_api_key' ), $scrub_db_result, 'the built-in exemption holds without a filter' );
+$GLOBALS['ss_test_options']['example_service_api_key'] = 'MadeUpKey0123456789';
+$GLOBALS['ss_test_options']['example_other_api_key']   = 'MadeUpKey0123456789';
+$GLOBALS['ss_test_filters']['sandbox_sync_scrub_keep'] = function ( $keep ) {
+	$keep[] = 'example_service_*';
+	return $keep;
+};
+$scrub_db_result = ss_test_safety_call( 'scrub_options', Safety::SCRUB_OPTION_PATTERNS, array(), true );
+unset( $GLOBALS['ss_test_filters']['sandbox_sync_scrub_keep'] );
+ss_assert_same( array( 'example_other_api_key' ), $scrub_db_result, 'the sandbox_sync_scrub_keep filter exempts more options' );
+ss_assert_same( 'MadeUpKey0123456789', get_option( 'example_service_api_key' ), 'and they keep their value' );
+
+// Whether the options came from live, as the safety step reads it from the
+// job: the swap's mapping, which the release before this one writes too.
+$scrub_job_swapped = array(
+	'manifest' => array( 'site' => array( 'prefix' => 'live_' ) ),
+	'db_swap'  => array(
+		'state'   => 'active',
+		'mapping' => array(
+			'live_options' => array( 'target' => 'wp_options' ),
+			'live_posts'   => array( 'target' => 'wp_posts' ),
+		),
+	),
+);
+$scrub_job_posts_only = $scrub_job_swapped;
+unset( $scrub_job_posts_only['db_swap']['mapping']['live_options'] );
+$scrub_job_files_only            = $scrub_job_swapped;
+$scrub_job_files_only['db_swap'] = null;
+ss_assert( \SandboxSync\Sync_Runner::options_came_from_live( $scrub_job_swapped ), 'a swap that replaced the options table: from live' );
+ss_assert( ! \SandboxSync\Sync_Runner::options_came_from_live( $scrub_job_posts_only ), 'a swap without the options table: the sandbox\'s own' );
+ss_assert( ! \SandboxSync\Sync_Runner::options_came_from_live( $scrub_job_files_only ), 'a sync without the database: the sandbox\'s own' );
+ss_assert( ! \SandboxSync\Sync_Runner::options_came_from_live( array() ), 'a job without a manifest: the sandbox\'s own' );
+
+// And what the safety step hands to the rules.
+$scrub_context = new ReflectionMethod( \SandboxSync\Sync_Runner::class, 'safety_context' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$scrub_context->setAccessible( true );
+}
+foreach ( array( true => $scrub_job_swapped, false => $scrub_job_files_only ) as $scrub_expected => $scrub_job ) {
+	$scrub_job['connections'] = array( 'esp' => 'kept' );
+	$scrub_job_context        = $scrub_context->invoke( null, $scrub_job, array( 'esp' ) );
+	ss_assert_same( (bool) $scrub_expected, $scrub_job_context['options_replaced'], $scrub_expected ? 'the safety step tells the rules the options came from live' : 'and that they did not' );
+	ss_assert_same(
+		array(
+			'ticked'   => array( 'esp' ),
+			'outcomes' => array( 'esp' => 'kept' ),
+		),
+		$scrub_job_context['connections'],
+		'with the connections'
+	);
+}
+
+// The rule as a sync runs it: the safety step itself, from wp-admin and
+// the CLI alike, with a job whose swap did or did not replace the options.
+$scrub_step = new ReflectionMethod( \SandboxSync\Sync_Runner::class, 'step_safety' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$scrub_step->setAccessible( true );
+}
+foreach ( array( 'swapped' => $scrub_job_swapped, 'posts only' => $scrub_job_posts_only, 'files only' => $scrub_job_files_only ) as $scrub_case => $scrub_step_job ) {
+	ss_test_reset_options();
+	$GLOBALS['ss_test_options'] = ss_test_scrub_store();
+	ss_assert_same( true, \SandboxSync\Job::acquire_slice_lock( 'scrub-step-job' ), "safety step ({$scrub_case}): the test worker holds the lease" );
+	$scrub_step_job += array(
+		'id'          => 'scrub-step-job',
+		'user_id'     => 1,
+		'log'         => array(),
+		'options'     => array( 'safety' => array( 'scrub_secrets' ) ),
+		'connections' => array(),
+	);
+	$scrub_step_result = $scrub_step->invokeArgs( null, array( &$scrub_step_job ) );
+	ss_assert( ! is_wp_error( $scrub_step_result ), "safety step ({$scrub_case}) runs" );
+	$scrub_from_live = 'swapped' === $scrub_case;
+	ss_assert_same( $scrub_from_live ? '' : ss_test_hook( 'MadeUpMadeUp0000' ), get_option( 'example_slack_webhook' ), $scrub_from_live ? 'a swap that replaced the options table: the step judges them on their value' : "{$scrub_case}: the step leaves the sandbox's own values alone" );
+	ss_assert_same( '', get_option( 'klaviyo_api_key' ), "{$scrub_case}: the named list is scrubbed either way" );
+	\SandboxSync\Job::release_slice_lock();
+}
+
+ss_test_section( 'Safety: erasing the backup copies of connection options' );
+
+ss_test_reset_options();
+$GLOBALS['ss_test_options'] = array(
+	'siteurl'                                             => 'https://sandbox.example',
+	// The sandbox's own ESP, kept.
+	'newspack_newsletters_mailchimp_api_key'              => 'MadeUpSandboxKey0123-us1',
+	'newspack_newsletters_service_provider'               => 'mailchimp',
+	// Backup copies of connection options.
+	'newspack_newsletters_mailchimp_api_key_knife_backup' => 'MadeUpLiveKey0123-us1',
+	'newspack_newsletters_active_campaign_key_knife_backup' => 'MadeUpLiveKey0123',
+	'jetpack_secrets_knife_backup'                        => array( 'registration' => 'MadeUp0123' ),
+	'jetpack_private_options_knife_backup'                => array( 'blog_token' => 'MadeUp.0123' ),
+	'newspack_manager_api_key_knife_backup'               => 'MadeUpHubKey0123',
+	'apple_news_settings_knife_backup'                    => array(
+		'api_key'   => 'MadeUpKey0123',
+		'body_font' => 'Georgia',
+	),
+	// Not a connection's.
+	'jetpack_active_modules_knife_backup'                 => array( 'stats' ),
+);
+$scrub_db_connections = ss_test_safety_call(
+	'apply_connections',
+	array(
+		'jetpack'    => \SandboxSync\Connections::ERASED,
+		'apple-news' => \SandboxSync\Connections::ERASED,
+		'esp'        => \SandboxSync\Connections::KEPT,
+		'stripe'     => \SandboxSync\Connections::NONE,
+		'manager'    => \SandboxSync\Connections::ERASED,
+	)
+);
+ss_assert( is_array( $scrub_db_connections ), 'the connections are settled' );
+$scrub_db_backups = is_array( $scrub_db_connections ) ? $scrub_db_connections['backups'] : array();
+sort( $scrub_db_backups );
+ss_assert_same(
+	array( 'apple_news_settings_knife_backup', 'jetpack_private_options_knife_backup', 'jetpack_secrets_knife_backup', 'newspack_manager_api_key_knife_backup', 'newspack_newsletters_active_campaign_key_knife_backup', 'newspack_newsletters_mailchimp_api_key_knife_backup' ),
+	$scrub_db_backups,
+	'the backup copies erased with the connections are reported, for the job log'
+);
+ss_assert( is_array( $scrub_db_connections ) && array() === array_diff( $scrub_db_backups, $scrub_db_connections['settled'] ), 'and the scrub leaves them alone afterwards' );
+ss_assert_same( 'MadeUpSandboxKey0123-us1', get_option( 'newspack_newsletters_mailchimp_api_key' ), 'a kept connection keeps its own options' );
+ss_assert_same( 'mailchimp', get_option( 'newspack_newsletters_service_provider' ), 'all of them' );
+ss_assert_same( '', get_option( 'newspack_newsletters_mailchimp_api_key_knife_backup' ), 'its backup copy is emptied all the same, as an erase empties the original' );
+ss_assert_same( false, get_option( 'newspack_newsletters_active_campaign_key_knife_backup' ), 'and deleted where an erase deletes the original' );
+ss_assert_same( false, get_option( 'jetpack_secrets_knife_backup' ), 'the copy of what Jetpack always deletes is deleted' );
+ss_assert_same( false, get_option( 'jetpack_private_options_knife_backup' ), 'so is the copy of an erased Jetpack option' );
+ss_assert_same( false, get_option( 'newspack_manager_api_key_knife_backup' ), 'and of the hub key' );
+ss_assert_same(
+	array(
+		'api_key'   => '',
+		'body_font' => 'Georgia',
+	),
+	get_option( 'apple_news_settings_knife_backup' ),
+	'the Apple News copy loses its credentials like the original'
+);
+ss_assert_same( array( 'stats' ), get_option( 'jetpack_active_modules_knife_backup' ), 'a copy of another option is left to the scrub rule' );
+
+// The next sync finds the copies already erased: nothing to report.
+$GLOBALS['ss_test_options']['newspack_manager_api_key_knife_backup'] = '';
+$scrub_db_connections = ss_test_safety_call(
+	'apply_connections',
+	array(
+		'jetpack'    => \SandboxSync\Connections::ERASED,
+		'apple-news' => \SandboxSync\Connections::ERASED,
+		'esp'        => \SandboxSync\Connections::KEPT,
+		'stripe'     => \SandboxSync\Connections::NONE,
+		'manager'    => \SandboxSync\Connections::ERASED,
+	)
+);
+ss_assert_same( array(), is_array( $scrub_db_connections ) ? $scrub_db_connections['backups'] : null, 'copies that hold nothing any more, emptied or deleted, are not reported again' );
+ss_assert_same( false, get_option( 'newspack_manager_api_key_knife_backup' ), 'an empty copy of a deleted option is still deleted' );
+
+$GLOBALS['wpdb'] = $scrub_db_previous;
+ss_test_reset_options();

@@ -7,10 +7,14 @@
  * ordinary requests cannot observe cloned data before safety completes.
  * Every rule is a checkbox in the sync options; all are
  * on by default except DISABLE_WP_CRON (it would idle our own background
- * worker). Pattern lists are filterable.
+ * worker). Pattern lists are filterable. When the sync brought the
+ * options table from live, the secrets rule also judges options by name
+ * and value (see scrub_targets()); the sandbox_sync_scrub_keep filter
+ * exempts options from all of the rule.
  *
  * Differences from the Knife worth knowing:
- * - No *_knife_backup copies of scrubbed options: a sandbox's source of
+ * - No *_knife_backup copies of scrubbed options, and the copies that a
+ *   live site made by the Knife passes on are erased: a sandbox's source of
  *   truth is the live site, re-syncing restores anything.
  * - Outgoing email is blocked by the mu-plugin before activation. A
  *   preinstalled Stop Emails plugin is activated as an optional second
@@ -169,10 +173,112 @@ class Safety {
 		'zmail_refresh_token',
 		'passport_api_key',
 		'passport_api_secret',
+		// Newspack's Google connection (Ad Manager, Analytics): live's account.
+		'_newspack_google_oauth',
+		'newspack_google_oauth_client_id',
+		// Newspack Manager, from the Knife scrublist: the GA4 measurement
+		// protocol secret, and the key that opens restricted content (the
+		// plugin issues a new one when it is empty).
+		'newspack_ga4_info',
+		'newspack_manager_content_restriction_global_key',
+		// Newspack's Nextdoor connection: only its credentials are emptied.
+		'newspack_nextdoor_settings',
 		// Settings of integrations built on Newspack's integrations framework:
 		// each stores its API key under this prefix.
 		'newspack_integration_settings_*',
 	);
+
+	// What the Knife (Newspack's site-creation tool) appends to the name of
+	// an option it moves aside on a staging clone. A live site made that
+	// way syncs the copies too.
+	const KNIFE_BACKUP_SUFFIX = '_knife_backup';
+
+	/**
+	 * Names that say "credential" (strong names): a plugin of the
+	 * publisher's own, an integration added later. The name is trusted:
+	 * anything stored under it goes unless it is plainly a setting (see
+	 * holds_credential()). *_access_token, *_client_secret and the like are
+	 * covered by the suffixes here.
+	 */
+	const SECRET_NAME_SHAPES = array(
+		'*_secret',
+		'*_secrets',
+		'*_secret_key',
+		'*_token',
+		'*_password',
+		'*_api_key',
+		'*_apikey',
+		'*_private_key',
+		'*_access_key',
+		'*_credential',
+		'*_credentials',
+	);
+
+	// Under a strong name, a shorter value is a setting ("header",
+	// "required"), not a credential.
+	const CREDENTIAL_MIN_LENGTH = 10;
+
+	/**
+	 * Names that hold a credential only some of the time ("sort_key",
+	 * "rest_api"): scrubbed when the value looks like a generated key (see
+	 * looks_like_generated_key()).
+	 */
+	const KEY_NAME_SHAPES = array( '*_key', '*_api' );
+
+	/**
+	 * Licence keys match the shapes above. The sandbox runs live's plugins,
+	 * and an emptied licence turns off their updates or licensed features.
+	 */
+	const LICENCE_NAME_SHAPES = array( '*licence*', '*license*' );
+
+	/**
+	 * Incoming webhook URLs: the URL is the credential, whatever the option
+	 * is called. Matched on an option whose whole value is the URL.
+	 */
+	const SECRET_URL_PREFIXES = array(
+		'https://hooks.slack.com/',
+		'https://hooks.zapier.com/',
+		'https://discord.com/api/webhooks/',
+		'https://discordapp.com/api/webhooks/',
+	);
+
+	// A PEM or PGP private key: secret under any name, wherever it sits in
+	// the value. Certificates and public keys do not match.
+	const PRIVATE_KEY_PATTERN = '/-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----/';
+
+	/**
+	 * WordPress core options a scrub never touches: the site address, and
+	 * the keys and salts core stores as options when wp-config.php defines
+	 * none. Emptying those would log every user out and break nonces, and
+	 * they are the sandbox's concern, not a third party's.
+	 */
+	const NEVER_SCRUBBED = array(
+		'siteurl',
+		'home',
+		'auth_key',
+		'auth_salt',
+		'secure_auth_key',
+		'secure_auth_salt',
+		'logged_in_key',
+		'logged_in_salt',
+		'nonce_key',
+		'nonce_salt',
+		'secret_key',
+		'recovery_keys',
+	);
+
+	/**
+	 * Options the scrub leaves alone, by name or pattern; the
+	 * sandbox_sync_scrub_keep filter changes the list.
+	 * newspack_gnp_storage_secret names a directory under uploads, not a
+	 * credential: emptied, it moves to a new directory and leaves the
+	 * synced files behind.
+	 */
+	const SCRUB_KEEP = array( 'newspack_gnp_storage_secret' );
+
+	// Credentials inside newspack_nextdoor_settings. The plugin merges the
+	// option with its defaults, so the rest of the settings can stay.
+	const NEXTDOOR_CREDENTIALS = array( 'client_secret', 'access_token', 'refresh_token' );
 
 	/**
 	 * Newsletter / ESP option patterns (scrubbed or deleted) — separate rule
@@ -209,7 +315,7 @@ class Safety {
 		return array(
 			'scrub_secrets'      => array(
 				'label'   => 'Scrub API keys & payment secrets',
-				'desc'    => 'Changes: empties matching wp_options credentials (payment gateways, analytics keys, integration settings, etc.), except those of a connection this sandbox keeps. Does not touch users, posts, or comments.',
+				'desc'    => 'Changes: empties credentials in wp_options: a named list (payment gateways, analytics, integration settings) and, when the sync brings the options from live, any value under a credential\'s name (a secret, token, password, API key or credentials) unless it is a switch, a number or short, generated-looking values under *_key and *_api names, private keys and Slack, Zapier and Discord webhook URLs under any name, and backup copies that site-creation tooling leaves with a _knife_backup suffix. Skips the options of a connection this sandbox keeps, options named for a licence unless the list names them, the site address, the salts and Sandbox Sync\'s own options. Does not touch users, posts, or comments.',
 				'default' => true,
 			),
 			'deactivate_plugins' => array(
@@ -279,6 +385,9 @@ class Safety {
 		$outcomes    = null !== $connections && isset( $connections['outcomes'] ) && is_array( $connections['outcomes'] ) ? $connections['outcomes'] : array();
 		$ticked      = null !== $connections && isset( $connections['ticked'] ) && is_array( $connections['ticked'] ) ? $connections['ticked'] : array();
 		$settled     = array();
+		// Whether the options table was replaced with live's. Without that,
+		// the options are the sandbox's own.
+		$from_live = ! empty( $context['options_replaced'] );
 		try {
 
 			// First, and once: the options of a connection are kept or erased
@@ -287,18 +396,22 @@ class Safety {
 			// from a cached copy of what it held before and write part of it
 			// back.
 			if ( null !== $connections ) {
-				$settled = self::apply_connections( $outcomes );
-				if ( is_wp_error( $settled ) ) {
-					return $settled;
+				$connected = self::apply_connections( $outcomes );
+				if ( is_wp_error( $connected ) ) {
+					return $connected;
 				}
+				$settled = $connected['settled'];
 				foreach ( Connections::log_lines( $outcomes ) as $line ) {
 					$log[] = 'Connection ' . $line;
+				}
+				if ( ! empty( $connected['backups'] ) ) {
+					$log[] = sprintf( 'Erased %d backup copy option(s) of connections: %s.', count( $connected['backups'] ), implode( ', ', $connected['backups'] ) );
 				}
 			}
 
 			if ( in_array( 'scrub_secrets', $enabled, true ) ) {
 				$patterns = apply_filters( 'sandbox_sync_scrub_patterns', self::SCRUB_OPTION_PATTERNS );
-				$scrubbed = self::scrub_options( $patterns, $settled );
+				$scrubbed = self::scrub_options( $patterns, $settled, $from_live );
 				if ( is_wp_error( $scrubbed ) ) {
 					return $scrubbed;
 				}
@@ -397,7 +510,8 @@ class Safety {
 	 * audience-facing modules are switched off either way.
 	 *
 	 * @param array $outcomes Connection key => outcome.
-	 * @return string[]|\WP_Error Every option that belongs to a connection: the scrub rules leave those alone.
+	 * @return array{settled:string[],backups:string[]}|\WP_Error `settled`: every option that belongs to a
+	 *         connection, which the scrub rules leave alone. `backups`: the backup copies erased, for the log.
 	 */
 	private static function apply_connections( $outcomes ) {
 		global $wpdb;
@@ -409,6 +523,7 @@ class Safety {
 			return new \WP_Error( 'connection_read', 'Could not list the options to settle the sandbox connections: ' . $wpdb->last_error );
 		}
 		$settled = array();
+		$erased  = array();
 		foreach ( Connections::registry() as $key => $entry ) {
 			$outcome = isset( $outcomes[ $key ] ) ? $outcomes[ $key ] : '';
 			foreach ( $entry['always_delete'] as $name ) {
@@ -417,7 +532,8 @@ class Safety {
 
 			$kept    = Connections::protects( $outcome );
 			$unit    = Connections::option_names( $key, $names, $kept );
-			$settled = array_merge( $settled, Connections::option_names( $key, $names ) );
+			$backups = Connections::backup_names( $key, $names );
+			$settled = array_merge( $settled, Connections::option_names( $key, $names ), $backups );
 			foreach ( $unit as $name ) {
 				$current = get_option( $name );
 				$value   = $kept ? Connections::kept_value( $key, $outcome, $name, $current ) : Connections::erased_value( $key, $name, $current );
@@ -425,6 +541,21 @@ class Safety {
 					delete_option( $name );
 				} elseif ( $value !== $current && ! self::update_option_direct( $name, $value ) ) {
 					return new \WP_Error( 'connection_option', "Could not update the {$name} option of the {$entry['label']} connection." );
+				}
+			}
+			// Kept or not: a backup copy on a sandbox is a copy of what a clone
+			// held, which is live's. It goes the way an erased original goes.
+			// Only a copy that held a value is reported.
+			foreach ( $backups as $name ) {
+				$current = get_option( $name );
+				$value   = Connections::backup_value( $key, $name, $current );
+				if ( null === $value ) {
+					delete_option( $name );
+				} elseif ( $value !== $current && ! self::update_option_direct( $name, $value ) ) {
+					return new \WP_Error( 'connection_option', "Could not erase the {$name} backup copy of the {$entry['label']} connection." );
+				}
+				if ( $current && $value !== $current ) {
+					$erased[] = $name;
 				}
 			}
 			// The newsletter plugin needs a provider; without credentials that is "manual".
@@ -443,7 +574,10 @@ class Safety {
 		// The direct writes above bypass the options cache.
 		wp_cache_flush();
 
-		return array_values( array_unique( $settled ) );
+		return array(
+			'settled' => array_values( array_unique( $settled ) ),
+			'backups' => array_values( array_unique( $erased ) ),
+		);
 	}
 
 	/**
@@ -496,59 +630,340 @@ class Safety {
 	}
 
 	/**
-	 * Scrubs matching options, with the Knife's special cases: payment
-	 * gateway options keep their structure (only credential keys emptied,
-	 * Stripe forced into test mode), everything else becomes ''/[].
+	 * The original of a Knife backup copy.
+	 *
+	 * @param string $name Option name.
+	 * @return string The original's name, or '' when the option is no backup copy.
+	 */
+	public static function knife_backup_original( $name ) {
+		$name   = (string) $name;
+		$length = strlen( self::KNIFE_BACKUP_SUFFIX );
+		if ( strlen( $name ) <= $length || 0 !== substr_compare( $name, self::KNIFE_BACKUP_SUFFIX, -$length, $length, true ) ) {
+			return '';
+		}
+		return substr( $name, 0, -$length );
+	}
+
+	/**
+	 * Whether no scrub may touch an option: core's address, keys and salts,
+	 * the sandbox's identity, and transients, which an emptied value would
+	 * turn into a cached '' instead of a miss.
+	 *
+	 * @param string $name Option name.
+	 * @return bool
+	 */
+	private static function never_scrubbed( $name ) {
+		$lower = strtolower( (string) $name );
+		return in_array( $lower, self::NEVER_SCRUBBED, true )
+			|| 0 === strpos( $lower, 'sandbox_sync_' )
+			|| 0 === strpos( $lower, '_transient_' )
+			|| 0 === strpos( $lower, '_site_transient_' )
+			|| in_array( (string) $name, Auth::preserved_option_names(), true );
+	}
+
+	/**
+	 * Which test an option's value has to pass to be scrubbed, by its name.
+	 * The one place that decides which values the scrub reads.
+	 *
+	 * @param string $name Option name.
+	 * @return string 'backup', 'credential', 'key', or '' when only the tests that
+	 *                apply under any name are left (webhook URL, private key).
+	 */
+	private static function value_test( $name ) {
+		$name = array( (string) $name );
+		if ( '' !== self::knife_backup_original( $name[0] ) ) {
+			return 'backup';
+		}
+		if ( array() !== self::match_patterns( self::LICENCE_NAME_SHAPES, $name ) ) {
+			return '';
+		}
+		if ( array() !== self::match_patterns( self::SECRET_NAME_SHAPES, $name ) ) {
+			return 'credential';
+		}
+		return array() !== self::match_patterns( self::KEY_NAME_SHAPES, $name ) ? 'key' : '';
+	}
+
+	/**
+	 * Which options the scrub empties. Pure function (unit-tested).
+	 *
+	 * An option matching a pattern is scrubbed as before, value or not, and
+	 * so is the Knife backup copy of one. The rest is decided on the value,
+	 * so only the options in $values can match: any other backup copy that
+	 * holds something, a strong name with a value that is not plainly a
+	 * setting, a *_key or *_api name with a generated-looking value, and,
+	 * under any name, an incoming webhook URL or a private key.
 	 *
 	 * @param string[] $patterns Option name patterns.
-	 * @param string[] $skip     Option names to leave alone: those of the sandbox's connections, already kept or erased.
+	 * @param string[] $names    Every option name, in the order to report them.
+	 * @param string[] $skip     Option names to leave alone: those of the sandbox's connections.
+	 * @param array    $values   Option name => value, for the options read.
+	 * @param string[] $keep     Names or patterns of options to leave alone.
+	 * @return string[] Names to scrub.
+	 */
+	public static function scrub_targets( $patterns, $names, $skip, $values, $keep = array() ) {
+		$skip    = array_flip( array_map( 'strval', (array) $skip ) );
+		$keep    = array_values( array_filter( (array) $keep, 'is_string' ) );
+		$targets = array();
+		foreach ( (array) $names as $name ) {
+			$name = (string) $name;
+			if ( isset( $skip[ $name ] ) || self::never_scrubbed( $name ) || array() !== self::match_patterns( $keep, array( $name ) ) ) {
+				continue;
+			}
+			$original = self::knife_backup_original( $name );
+			if ( array() !== self::match_patterns( (array) $patterns, '' === $original ? array( $name ) : array( $name, $original ) ) ) {
+				$targets[] = $name;
+				continue;
+			}
+			if ( ! is_array( $values ) || ! array_key_exists( $name, $values ) ) {
+				continue;
+			}
+			$value = $values[ $name ];
+			switch ( self::value_test( $name ) ) {
+				case 'backup':
+					// Never read on a sandbox: any value is the clone's, which is live's.
+					$secret = ! self::is_empty_value( $value );
+					break;
+				case 'credential':
+					$secret = self::holds_credential( $value );
+					break;
+				case 'key':
+					$secret = self::looks_like_generated_key( $value );
+					break;
+				default:
+					$secret = false;
+			}
+			$secret = $secret || self::is_secret_url( $value ) || self::holds_private_key( $value );
+			if ( $secret ) {
+				$targets[] = $name;
+			}
+		}
+		return $targets;
+	}
+
+	/** Whether a stored value holds nothing. */
+	private static function is_empty_value( $value ) {
+		if ( is_object( $value ) ) {
+			// Every property, whatever its visibility.
+			$value = (array) $value;
+		}
+		return null === $value || false === $value || '' === $value || array() === $value;
+	}
+
+	/**
+	 * Whether a value under a strong name holds a credential. The name is
+	 * trusted, so the value only has to not be plainly a setting: an on/off
+	 * or yes/no switch, a number, or text shorter than
+	 * CREDENTIAL_MIN_LENGTH (after a leading "Bearer "). Any characters
+	 * count. An array or object holds one when any value in it does; the
+	 * whole option is then emptied.
+	 *
+	 * @param mixed $value Stored value.
+	 * @param int   $depth Nesting level.
+	 * @return bool
+	 */
+	private static function holds_credential( $value, $depth = 0 ) {
+		if ( is_object( $value ) ) {
+			$value = (array) $value;
+		}
+		if ( is_array( $value ) ) {
+			if ( $depth >= 5 ) {
+				return false;
+			}
+			foreach ( $value as $item ) {
+				if ( self::holds_credential( $item, $depth + 1 ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if ( ! is_string( $value ) ) {
+			return false;
+		}
+		$value = trim( (string) preg_replace( '/^\s*Bearer\s+/i', '', $value ) );
+		return strlen( $value ) >= self::CREDENTIAL_MIN_LENGTH
+			&& ! is_numeric( $value )
+			&& ! in_array( strtolower( $value ), array( 'yes', 'no', 'on', 'off', 'true', 'false', 'enabled', 'disabled' ), true );
+	}
+
+	/**
+	 * Whether a value under a *_key or *_api name looks generated: one word
+	 * of 16 or more letters, digits, dots, dashes and underscores, with
+	 * capitals, small letters and digits. That rules out an md5 or other
+	 * hex hash, a URL, an absolute path, and most slugs, host names and
+	 * dates; an identifier with a capital and a digit, such as
+	 * "HomepageLayout_V3_2026", still matches.
+	 *
+	 * @param mixed $value Stored value.
+	 * @return bool
+	 */
+	private static function looks_like_generated_key( $value ) {
+		if ( ! is_string( $value ) ) {
+			return false;
+		}
+		$value = trim( $value );
+		return 1 === preg_match( '/^[A-Za-z0-9._-]{16,}$/', $value )
+			&& 1 === preg_match( '/[A-Z]/', $value )
+			&& 1 === preg_match( '/[a-z]/', $value )
+			&& 1 === preg_match( '/[0-9]/', $value );
+	}
+
+	/**
+	 * Whether a value holds a PEM or PGP private key anywhere: in a string,
+	 * a JSON string, or any value of an array or object.
+	 *
+	 * @param mixed $value Stored value.
+	 * @param int   $depth Nesting level.
+	 * @return bool
+	 */
+	private static function holds_private_key( $value, $depth = 0 ) {
+		if ( is_object( $value ) ) {
+			$value = (array) $value;
+		}
+		if ( is_array( $value ) ) {
+			if ( $depth >= 5 ) {
+				return false;
+			}
+			foreach ( $value as $item ) {
+				if ( self::holds_private_key( $item, $depth + 1 ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		return is_string( $value ) && 1 === preg_match( self::PRIVATE_KEY_PATTERN, $value );
+	}
+
+	/** Whether a value is an incoming webhook URL, whole. */
+	private static function is_secret_url( $value ) {
+		if ( ! is_string( $value ) ) {
+			return false;
+		}
+		$value = trim( $value );
+		foreach ( self::SECRET_URL_PREFIXES as $prefix ) {
+			if ( 0 === strncasecmp( $value, $prefix, strlen( $prefix ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Scrubs matching options: each becomes what scrubbed_value() makes of it.
+	 *
+	 * @param string[] $patterns  Option name patterns.
+	 * @param string[] $skip      Option names to leave alone: those of the sandbox's connections, already kept or erased.
+	 * @param bool     $from_live Whether the options table came from live. Only then are options judged on their value:
+	 *                            otherwise they are the sandbox's own, and only what the patterns name goes, as before.
 	 * @return string[]|\WP_Error Scrubbed option names.
 	 */
-	private static function scrub_options( $patterns, $skip = array() ) {
+	private static function scrub_options( $patterns, $skip, $from_live ) {
 		global $wpdb;
 
-		$names    = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options}" );
-		$to_scrub = array_values( array_diff( self::match_patterns( $patterns, $names ), (array) $skip ) );
+		$names = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options}" );
+		if ( empty( $names ) || '' !== (string) $wpdb->last_error ) {
+			return new \WP_Error( 'scrub_read', 'Could not list the options to scrub: ' . $wpdb->last_error );
+		}
+		$keep = (array) apply_filters( 'sandbox_sync_scrub_keep', self::SCRUB_KEEP );
 
+		$values = array();
+		if ( $from_live ) {
+			// Read only the values a test needs, and find webhook URLs and
+			// private keys, which count under any name, with one query rather
+			// than by reading every option. The query is wide (a URL inside an
+			// array, a padded one); the tests on the values decide.
+			foreach ( $names as $name ) {
+				if ( '' !== self::value_test( $name ) ) {
+					$values[ $name ] = get_option( $name );
+				}
+			}
+			$likes = array();
+			foreach ( self::SECRET_URL_PREFIXES as $prefix ) {
+				$likes[] = '%' . $wpdb->esc_like( $prefix ) . '%';
+			}
+			$likes[] = '%' . $wpdb->esc_like( '-----BEGIN ' ) . '%' . $wpdb->esc_like( 'PRIVATE KEY' ) . '%';
+			$hooks   = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE " . implode( ' OR ', array_fill( 0, count( $likes ), 'option_value LIKE %s' ) ), $likes ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- One placeholder per fixed pattern.
+			if ( '' !== (string) $wpdb->last_error ) {
+				return new \WP_Error( 'scrub_read', 'Could not look for webhook URLs and private keys among the options: ' . $wpdb->last_error );
+			}
+			foreach ( (array) $hooks as $name ) {
+				$values[ $name ] = get_option( $name );
+			}
+		}
+
+		$to_scrub = self::scrub_targets( $patterns, $names, $skip, $values, $keep );
+
+		// Only the options whose value changes are written and listed: one
+		// that holds nothing, or a gateway already without credentials, was
+		// not scrubbed by this sync.
+		$scrubbed = array();
 		foreach ( $to_scrub as $name ) {
 			$current = get_option( $name );
 			if ( ! $current ) {
 				continue;
 			}
-
-			if ( in_array( $name, array( 'woocommerce_stripe_settings', 'woocommerce_ppcp-gateway_settings', 'woocommerce-ppcp-settings' ), true ) ) {
-				$value = is_array( $current ) ? $current : array();
-				if ( 'woocommerce_stripe_settings' === $name ) {
-					$value['testmode'] = 'yes';
-				}
-				foreach ( array( 'enabled', 'client_secret_production', 'client_id_production', 'client_secret', 'client_id', 'merchant_id', 'merchant_email', 'merchant_id_production', 'merchant_email_production', 'publishable_key', 'secret_key', 'webhook_secret' ) as $key ) {
-					if ( array_key_exists( $key, $value ) ) {
-						$value[ $key ] = '';
-					}
-				}
-				if ( ! self::update_option_direct( $name, $value ) ) {
-					return new \WP_Error( 'scrub_option', "Could not scrub safety-sensitive option {$name}." );
-				}
-			} elseif ( 'wprus' === $name && is_array( $current ) ) {
-				// WP Remote Users Sync: empty only the connection keys.
-				if ( isset( $current['encryption'] ) && is_array( $current['encryption'] ) ) {
-					foreach ( array( 'aes_key', 'hmac_key' ) as $key ) {
-						if ( array_key_exists( $key, $current['encryption'] ) ) {
-							$current['encryption'][ $key ] = '';
-						}
-					}
-				}
-				if ( ! self::update_option_direct( $name, $current ) ) {
-					return new \WP_Error( 'scrub_option', "Could not scrub safety-sensitive option {$name}." );
-				}
-			} else {
-				if ( ! self::update_option_direct( $name, is_array( $current ) ? array() : '' ) ) {
-					return new \WP_Error( 'scrub_option', "Could not scrub safety-sensitive option {$name}." );
-				}
+			$value = self::scrubbed_value( $name, $current );
+			if ( $value === $current ) {
+				continue;
 			}
+			if ( ! self::update_option_direct( $name, $value ) ) {
+				return new \WP_Error( 'scrub_option', "Could not scrub safety-sensitive option {$name}." );
+			}
+			$scrubbed[] = $name;
 		}
 
-		return $to_scrub;
+		return $scrubbed;
+	}
+
+	/**
+	 * What the scrub rule makes of one option, with the Knife's special
+	 * cases: payment gateway options keep their structure (only credential
+	 * keys emptied, Stripe forced into test mode), and so do WP Remote Users
+	 * Sync and Nextdoor; everything else becomes ''/[]. A Knife backup copy
+	 * gets what its original gets.
+	 *
+	 * @param string $name    Option name.
+	 * @param mixed  $current Its value, not empty.
+	 * @return mixed
+	 */
+	private static function scrubbed_value( $name, $current ) {
+		$original = self::knife_backup_original( $name );
+		$original = '' === $original ? $name : $original;
+
+		if ( in_array( $original, array( 'woocommerce_stripe_settings', 'woocommerce_ppcp-gateway_settings', 'woocommerce-ppcp-settings' ), true ) ) {
+			$value = is_array( $current ) ? $current : array();
+			if ( 'woocommerce_stripe_settings' === $original ) {
+				$value['testmode'] = 'yes';
+			}
+			foreach ( array( 'enabled', 'client_secret_production', 'client_id_production', 'client_secret', 'client_id', 'merchant_id', 'merchant_email', 'merchant_id_production', 'merchant_email_production', 'publishable_key', 'secret_key', 'webhook_secret' ) as $key ) {
+				if ( array_key_exists( $key, $value ) ) {
+					$value[ $key ] = '';
+				}
+			}
+			return $value;
+		}
+		if ( 'wprus' === $original && is_array( $current ) ) {
+			// WP Remote Users Sync: empty only the connection keys.
+			if ( isset( $current['encryption'] ) && is_array( $current['encryption'] ) ) {
+				foreach ( array( 'aes_key', 'hmac_key' ) as $key ) {
+					if ( array_key_exists( $key, $current['encryption'] ) ) {
+						$current['encryption'][ $key ] = '';
+					}
+				}
+			}
+			return $current;
+		}
+		if ( 'newspack_nextdoor_settings' === $original && is_array( $current ) ) {
+			foreach ( self::NEXTDOOR_CREDENTIALS as $key ) {
+				if ( array_key_exists( $key, $current ) ) {
+					$current[ $key ] = '';
+				}
+			}
+			if ( array_key_exists( 'token_expires_at', $current ) ) {
+				$current['token_expires_at'] = 0;
+			}
+			return $current;
+		}
+		return is_array( $current ) ? array() : '';
 	}
 
 	/**
