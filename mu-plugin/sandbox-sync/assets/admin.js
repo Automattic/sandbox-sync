@@ -706,7 +706,7 @@ function runDiskCheck( options, fromStart ) {
 	post( { op: 'disk_check', options: JSON.stringify( options ) } )
 		.then( ( res ) => {
 			if ( ! res.success ) { return finish( 'failed', 'Free space not compared: ' + ( res.data && res.data.message ? res.data.message : 'the check failed.' ) ); }
-			finish( 'done', ( res.data.lines || [] ).join( ' ' ), res.data.refusal );
+			finish( 'done', res.data.line || '', res.data.refusal );
 		} )
 		.catch( ( err ) => finish( 'failed', 'Free space not compared: ' + ( err && err.message ? err.message : 'the check failed.' ) ) );
 }
@@ -757,7 +757,7 @@ function startSync( anyway ) {
 				if ( ! res.success ) {
 					// The server compared again, with free space read now.
 					if ( res.data && res.data.disk ) {
-						diskHint( ( res.data.disk.lines || [] ).join( ' ' ) );
+						diskHint( res.data.disk.line || '' );
 						return diskRefusalNotice( res.data.disk.refusal );
 					}
 					return notice( res.data.message, false );
