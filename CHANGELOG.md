@@ -2,7 +2,9 @@
 
 All notable public changes are documented here. Sandbox Sync follows semantic versioning; before 1.0, minor releases may include protocol or configuration changes.
 
-## Unreleased
+## 0.3.2 - 2026-12-11
+
+Protocol 16, as in 0.3.1. Nothing to do when upgrading: a sandbox keeps the admin email it has at its next sync.
 
 ### Changed
 

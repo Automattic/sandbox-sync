@@ -4,7 +4,7 @@ Pull a live WordPress site into a sandbox over authenticated HTTPS: selected dat
 
 One must-use plugin is installed on **both** the live site and each sandbox. The sandbox initiates every sync; the live site is never paused. Multiple sandboxes can pair to one source.
 
-**Status:** 0.3.1. The protocol and configuration remain pre-1.0 and may change between minor releases. Review [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) and the remaining [production-readiness backlog](BACKLOG.md) before using sensitive production data.
+**Status:** 0.3.2. The protocol and configuration remain pre-1.0 and may change between minor releases. Review [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) and the remaining [production-readiness backlog](BACKLOG.md) before using sensitive production data.
 
 | Doc | Contents |
 |-----|----------|
