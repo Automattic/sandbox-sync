@@ -43,6 +43,7 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 - Incremental table checksums; when `posts`/`postmeta` checksums miss, a **row delta** can clone the local table and transfer only changed posts (and their scoped metadata) via `(ID, post_modified_gmt)` — protocol 14+.
 - Excluded tables (keep sandbox data) and schema-only tables (empty recreate; default includes newsletter subscription attempts).
 - Opt-in shell fast path (`mysqldump` → `mysql`) when both sites enable it.
+- The sandbox keeps its own admin email (**Settings → General → Administration Email Address**) when a sync replaces the options table, along with a change of address still waiting for its confirmation link. WordPress sends its own notices there, such as the one after a fatal error. Live's address and live's pending change never reach the sandbox. A sandbox cloned from live starts with live's address: change it once, and syncs keep it.
 
 ### Files
 
@@ -293,7 +294,7 @@ The plugin runs on the sandbox and also fills it, so the sandbox has to exist as
 
 ### Clone first, then adopt
 
-1. Create the sandbox the existing way: a platform clone of live or a restored backup. The mu-plugin comes with it when live has it; otherwise install it on both sites. Until its first sync starts, the clone holds live's settings and keys with nothing blocked, so pair it and start that sync soon.
+1. Create the sandbox the existing way: a platform clone of live or a restored backup. The mu-plugin comes with it when live has it; otherwise install it on both sites. Until its first sync starts, the clone holds live's settings and keys with nothing blocked, so pair it and start that sync soon. It also holds live's admin email, which syncs do not change: set the sandbox's own under **Settings → General**.
 2. Pair it and tick **This site is a sandbox**, as in steps 3 and 4 above. A clone of a live site that already has sandboxes lists them under **This site as a source (live)** and refuses to be synced into. Revoke them there, on the sandbox (`wp sandbox-sync revoke` on the sandbox): this changes only the clone's copy, and live keeps its sandboxes.
 3. To keep Newspack Manager on the sandbox, give it a [hub address](#newspack-manager-hub) now.
 4. Start a sync with **Adopt existing uploads in never-synced folders** ticked (`--adopt-uploads`) and **Skip unchanged tables and files** left ticked. The files already on disk are the baseline: each period is compared with live by file size, modification time and permissions, and only missing or changed files are fetched. A copy that did not keep modification times or permissions fetches those files again.

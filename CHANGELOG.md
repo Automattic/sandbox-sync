@@ -2,6 +2,12 @@
 
 All notable public changes are documented here. Sandbox Sync follows semantic versioning; before 1.0, minor releases may include protocol or configuration changes.
 
+## Unreleased
+
+### Changed
+
+- **The sandbox keeps its own admin email.** A sync that replaces the options table no longer overwrites the sandbox's **Administration Email Address** with live's, nor a change of address waiting for its confirmation link. The job log says when the kept address differs from live's. A sandbox cloned from live still starts with live's address: change it once under **Settings → General**.
+
 ## 0.3.1 - 2026-12-10
 
 Protocol 16, as in 0.3.0.

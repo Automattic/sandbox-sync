@@ -1381,6 +1381,46 @@ trait Sync_Runner_Database {
 	}
 
 	/**
+	 * Puts the sandbox's admin email into the shadow options table in place
+	 * of live's, before that table replaces the sandbox's own. WordPress
+	 * sends its own notices there (a fatal error, an automatic update), and
+	 * on a sandbox they belong to whoever runs it, not to the publisher.
+	 *
+	 * The address travels with the two options that go with it: the one the
+	 * settings screen shows while a change waits for its confirmation link,
+	 * and that pending change. Live's pending change never comes along.
+	 *
+	 * A sandbox with no address of its own takes live's.
+	 *
+	 * @param array  $job            Job; logged to when the address differs from live's.
+	 * @param string $shadow_options Shadow options table.
+	 * @return true|\WP_Error
+	 */
+	private static function carry_sandbox_admin_email( &$job, $shadow_options ) {
+		global $wpdb;
+		// Read both rows as stored, as the activation carry does.
+		$local = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", 'admin_email' ) );
+		if ( null === $local ) {
+			return true;
+		}
+		$imported = $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $shadow_options, 'admin_email' ) );
+		foreach ( array( 'admin_email', 'new_admin_email', 'adminhash' ) as $name ) {
+			if ( false === $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name = %s', $shadow_options, $name ) ) ) {
+				return new \WP_Error( 'option_preserve', "Failed clearing live's {$name} from the shadow table: " . $wpdb->last_error );
+			}
+			// The row is copied whole, so it keeps the sandbox's autoload setting.
+			$copied = $wpdb->query( $wpdb->prepare( "INSERT INTO %i (option_name, option_value, autoload) SELECT option_name, option_value, autoload FROM {$wpdb->options} WHERE option_name = %s", $shadow_options, $name ) );
+			if ( false === $copied ) {
+				return new \WP_Error( 'option_preserve', "Failed preserving sandbox option {$name}: " . $wpdb->last_error );
+			}
+		}
+		if ( $imported !== $local ) {
+			Job::log( $job, 'Kept this sandbox\'s admin email address across the database swap, in place of live\'s.' );
+		}
+		return true;
+	}
+
+	/**
 	 * Option values of one table, read as stored: option filters and caches
 	 * describe the running request, not the two tables a swap compares.
 	 *
@@ -1633,6 +1673,12 @@ trait Sync_Runner_Database {
 			$carried = self::carry_kept_plugin_activation( $job, $shadow_options );
 			if ( is_wp_error( $carried ) ) {
 				return $carried;
+			}
+
+			// WordPress's own notices keep going to whoever runs the sandbox.
+			$admin_email = self::carry_sandbox_admin_email( $job, $shadow_options );
+			if ( is_wp_error( $admin_email ) ) {
+				return $admin_email;
 			}
 
 			// Prefix-bearing option/meta keys are data, not table identifiers. Map
