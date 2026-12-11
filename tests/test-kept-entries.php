@@ -1208,6 +1208,137 @@ if ( ! $carry_has_sqlite ) {
 	}
 }
 
+ss_test_section( 'Kept entries: the sandbox\'s admin email written into the shadow options table' );
+
+if ( ! $carry_has_sqlite ) {
+	echo "  SKIPPED: PDO SQLite is not available here, so the admin email carry statements were not run.\n";
+} else {
+	$email_write = new ReflectionMethod( Sync_Runner::class, 'carry_sandbox_admin_email' );
+	if ( PHP_VERSION_ID < 80100 ) {
+		$email_write->setAccessible( true );
+	}
+	$email_db = new SS_Test_Sqlite_Wpdb();
+	foreach ( array( 'wp_options', 'ss_shadow_options' ) as $email_table ) {
+		$email_db->query( "CREATE TABLE {$email_table} (option_name TEXT NOT NULL UNIQUE, option_value TEXT NOT NULL, autoload TEXT NOT NULL)" );
+	}
+	$email_set = function ( $table, $rows ) use ( $email_db ) {
+		$email_db->query( $email_db->prepare( 'DELETE FROM %i', $table ) );
+		foreach ( $rows as $name => $value ) {
+			$email_db->query( $email_db->prepare( 'INSERT INTO %i (option_name, option_value, autoload) VALUES (%s, %s, %s)', $table, $name, $value, 'wp_options' === $table ? 'on' : 'yes' ) );
+		}
+	};
+	$email_rows = function ( $table, $column = 'option_value' ) use ( $email_db ) {
+		$rows = array();
+		foreach ( array( 'admin_email', 'new_admin_email', 'adminhash', 'blogname' ) as $name ) {
+			$value = $email_db->get_var( $email_db->prepare( "SELECT {$column} FROM %i WHERE option_name = %s", $table, $name ) );
+			if ( null !== $value ) {
+				$rows[ $name ] = $value;
+			}
+		}
+		return $rows;
+	};
+	$email_previous_wpdb = isset( $GLOBALS['wpdb'] ) ? $GLOBALS['wpdb'] : null;
+	$GLOBALS['wpdb']     = $email_db;
+
+	// The sandbox has an address of its own, and live a change waiting for
+	// its confirmation link.
+	$email_sandbox = array(
+		'admin_email'     => 'dev@sandbox.example.org',
+		'new_admin_email' => 'dev@sandbox.example.org',
+		'blogname'        => 'Sandbox',
+	);
+	$email_set( 'wp_options', $email_sandbox );
+	$email_set(
+		'ss_shadow_options',
+		array(
+			'admin_email'     => 'publisher@live.example.com',
+			'new_admin_email' => 'next@live.example.com',
+			'adminhash'       => 'a:2:{s:4:"hash";s:3:"abc";s:8:"newemail";s:21:"next@live.example.com";}',
+			'blogname'        => 'Live',
+		)
+	);
+	$email_job = ss_kept_test_job( null );
+	ss_assert_same( true, $email_write->invokeArgs( null, array( &$email_job, 'ss_shadow_options' ) ), 'the carry succeeds against a shadow table that has live\'s address' );
+	ss_assert_same(
+		array(
+			'admin_email'     => 'dev@sandbox.example.org',
+			'new_admin_email' => 'dev@sandbox.example.org',
+			'blogname'        => 'Live',
+		),
+		$email_rows( 'ss_shadow_options' ),
+		'the sandbox\'s address replaces live\'s, live\'s pending change does not come along, and no other option is touched'
+	);
+	ss_assert_same(
+		array(
+			'admin_email'     => 'on',
+			'new_admin_email' => 'on',
+			'blogname'        => 'yes',
+		),
+		$email_rows( 'ss_shadow_options', 'autoload' ),
+		'the carried rows keep the sandbox\'s autoload setting'
+	);
+	ss_assert_same( $email_sandbox, $email_rows( 'wp_options' ), 'the sandbox\'s own rows are read, never written' );
+	$email_log = implode( "\n", array_column( $email_job['log'], 1 ) );
+	ss_assert( 1 === count( $email_job['log'] ) && false !== strpos( $email_log, 'admin email' ), 'the job log says the sandbox kept its admin email' );
+	ss_assert( false === strpos( $email_log, 'example' ), 'without naming either address' );
+
+	// The activate step can run twice.
+	ss_assert_same( true, $email_write->invokeArgs( null, array( &$email_job, 'ss_shadow_options' ) ), 'a replayed carry succeeds' );
+	ss_assert_same(
+		array(
+			'admin_email'     => 'dev@sandbox.example.org',
+			'new_admin_email' => 'dev@sandbox.example.org',
+			'blogname'        => 'Live',
+		),
+		$email_rows( 'ss_shadow_options' ),
+		'a replayed carry leaves the same rows'
+	);
+	ss_assert_same( 1, count( $email_job['log'] ), 'and does not report it again' );
+
+	// A change of address the sandbox is waiting to confirm survives too.
+	$email_pending              = $email_sandbox;
+	$email_pending['adminhash'] = 'a:2:{s:4:"hash";s:3:"xyz";s:8:"newemail";s:24:"other@sandbox.example.org";}';
+	$email_set( 'wp_options', $email_pending );
+	$email_set( 'ss_shadow_options', array( 'admin_email' => 'publisher@live.example.com' ) );
+	$email_pending_job = ss_kept_test_job( null );
+	ss_assert_same( true, $email_write->invokeArgs( null, array( &$email_pending_job, 'ss_shadow_options' ) ), 'the carry succeeds when the sandbox has a pending change' );
+	ss_assert_same( $email_pending['adminhash'], $email_rows( 'ss_shadow_options' )['adminhash'], 'the sandbox\'s own pending change is carried' );
+
+	// Both sites on the same address: nothing worth a log line.
+	$email_set( 'wp_options', array( 'admin_email' => 'same@example.org' ) );
+	$email_set( 'ss_shadow_options', array( 'admin_email' => 'same@example.org' ) );
+	$email_same_job = ss_kept_test_job( null );
+	ss_assert_same( true, $email_write->invokeArgs( null, array( &$email_same_job, 'ss_shadow_options' ) ), 'the carry succeeds when both sites have the same address' );
+	ss_assert_same( array( 'admin_email' => 'same@example.org' ), $email_rows( 'ss_shadow_options' ), 'the address is unchanged' );
+	ss_assert_same( array(), $email_same_job['log'], 'and nothing is logged' );
+
+	// A sandbox with no address of its own takes live's, as before.
+	$email_live_only = array(
+		'admin_email'     => 'publisher@live.example.com',
+		'new_admin_email' => 'publisher@live.example.com',
+	);
+	$email_set( 'wp_options', array( 'blogname' => 'Sandbox' ) );
+	$email_set( 'ss_shadow_options', $email_live_only );
+	$email_none_job = ss_kept_test_job( null );
+	ss_assert_same( true, $email_write->invokeArgs( null, array( &$email_none_job, 'ss_shadow_options' ) ), 'a sandbox with no admin email row carries nothing' );
+	ss_assert_same( $email_live_only, $email_rows( 'ss_shadow_options' ), 'live\'s rows are then left as imported' );
+	ss_assert_same( array(), $email_none_job['log'], 'and nothing is logged' );
+
+	// A write the database refuses stops the swap instead of going unnoticed.
+	$email_set( 'wp_options', $email_sandbox );
+	$email_db->query( 'CREATE TABLE ss_narrow_email_options (option_name TEXT NOT NULL UNIQUE, option_value TEXT NOT NULL)' );
+	$email_fail_job = ss_kept_test_job( null );
+	$email_failed   = $email_write->invokeArgs( null, array( &$email_fail_job, 'ss_narrow_email_options' ) );
+	ss_assert( is_wp_error( $email_failed ) && 'option_preserve' === $email_failed->get_error_code(), 'a refused write is returned as an error' );
+	ss_assert_same( array(), $email_fail_job['log'], 'and the address is not reported as kept' );
+
+	if ( null === $email_previous_wpdb ) {
+		unset( $GLOBALS['wpdb'] );
+	} else {
+		$GLOBALS['wpdb'] = $email_previous_wpdb;
+	}
+}
+
 ss_test_section( 'Kept entries: one-line summary of a report' );
 
 ss_assert_same(
