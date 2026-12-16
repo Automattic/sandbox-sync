@@ -2,6 +2,17 @@
 
 All notable public changes are documented here. Sandbox Sync follows semantic versioning; before 1.0, minor releases may include protocol or configuration changes.
 
+## Unreleased
+
+### Changed
+
+- **Allow Jetpack setup turns Jetpack's offline mode off.** Besides Sandbox Sync's own line in `wp-config.php`, it removes a `JETPACK_DEV_DEBUG` line outside that block, such as the one some site-creation tools write on staging sites. Nothing else removes that line: not a sync, not an install. Where it cannot be removed, the action says so and opens nothing. `wp sandbox-sync allow-connection jetpack` does the same.
+- The setup button next to a connection reads **Allow … setup** in place of **Allow … until the next sync**, and says that later syncs keep the connection once it is set up.
+
+### Fixed
+
+- A sync that runs out of disk space says so: "The sandbox ran out of disk space", with what to do next (free space, untick uploads periods, or ask the host for a larger quota). A database that runs out of space says that instead. Both show on the sync page and in `wp sandbox-sync run`.
+
 ## 0.3.2 - 2026-12-11
 
 Protocol 16, as in 0.3.1. Nothing to do when upgrading: a sandbox keeps the admin email it has at its next sync.

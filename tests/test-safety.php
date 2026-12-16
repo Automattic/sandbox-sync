@@ -104,6 +104,22 @@ $stripped = Safety::strip_config_defines( $with_cli, array( 'JETPACK_DEV_DEBUG' 
 ss_assert( false === strpos( $stripped, 'JETPACK_DEV_DEBUG' ), 'CLI define for listed name is removed' );
 ss_assert( false !== strpos( $stripped, "define( 'WP_DEBUG', false )" ), 'unlisted defines are preserved' );
 
+ss_test_section( 'Safety: Jetpack offline mode outside the block' );
+// A staging site as site-creation tooling leaves it: its own line before a
+// sync's block, both turning offline mode on.
+$staging = "<?php\ndefine( 'JETPACK_DEV_DEBUG', true );\ndefine( 'DISABLE_WP_CRON', true );\n\n" . Safety::build_config_block( array( 'JETPACK_DEV_DEBUG' => true, 'WP_ENVIRONMENT_TYPE' => 'staging' ) ) . "\n/* That's all, stop editing! */\n";
+ss_assert( Safety::defines_outside_block( $staging, 'JETPACK_DEV_DEBUG' ), 'a line outside the block is seen' );
+ss_assert( ! Safety::defines_outside_block( $staging, 'WP_ENVIRONMENT_TYPE' ), 'a constant only the block defines is not outside it' );
+ss_assert( Safety::defines_outside_block( "<?php\ndefine('jetpack_dev_debug',TRUE);\n", 'JETPACK_DEV_DEBUG' ), 'any spacing or case counts' );
+ss_assert( ! Safety::defines_outside_block( "<?php\ndefine( 'JETPACK_DEV_DEBUG_LOG', true );\n", 'JETPACK_DEV_DEBUG' ), 'a longer name does not count' );
+// What opening Jetpack writes: the block without offline mode, and the
+// outside line stripped.
+$opened = Safety::upsert_config_block( Safety::strip_config_defines( $staging, array( 'JETPACK_DEV_DEBUG' ) ), Safety::build_config_block( array( 'WP_ENVIRONMENT_TYPE' => 'staging' ) ) );
+ss_assert( false === strpos( $opened, 'JETPACK_DEV_DEBUG' ), 'opening Jetpack leaves no offline mode anywhere in the file' );
+ss_assert( false !== strpos( $opened, "define( 'DISABLE_WP_CRON', true );" ), 'the site\'s other lines stay' );
+ss_assert( false !== strpos( $opened, "define( 'WP_ENVIRONMENT_TYPE', 'staging' );" ), 'the block keeps its other constants' );
+ss_assert( ! Safety::defines_outside_block( $opened, 'JETPACK_DEV_DEBUG' ), 'and nothing is left to report' );
+
 ss_test_section( 'Safety: replication denylist' );
 ss_assert( false !== strpos( $removed, "define( 'DB_NAME', 'wp' );" ), 'removal leaves the rest of the config intact' );
 
@@ -342,7 +358,7 @@ update_option(
 	)
 );
 ss_assert_same(
-	'Apple News can reach its service until the next sync. Connect it on this sandbox now; later syncs keep a connection that is this sandbox\'s own.',
+	'Apple News can reach its service until the next sync. Connect it now with a sandbox account, and later syncs keep the connection.',
 	Safety::allow_connection( 'apple-news' ),
 	'opening a connection says what it did and what comes next'
 );

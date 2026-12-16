@@ -94,7 +94,7 @@ Two rules apply whatever is ticked:
 
 Stripe is kept working only in test mode, and only requests signed with a test key reach Stripe from a sandbox, whichever plugin sends them. Outside test mode every key is kept, the gateway is disabled in its settings, and the risky-plugins rule deactivates it.
 
-After an erase, a service is blocked like everything else. To set a connection up, use **Allow … until the next sync** next to it (or `wp sandbox-sync allow-connection <connection>`), connect it, and later syncs keep it. The action is offered once a sync has recorded the connection: before that, what the sandbox holds for it could be live's.
+After an erase, a service is blocked like everything else. To set a connection up, use **Allow … setup** next to it (or `wp sandbox-sync allow-connection <connection>`), connect it, and later syncs keep it. The action is offered once a sync has recorded the connection: before that, what the sandbox holds for it could be live's.
 
 The tool knows no hub address. Without `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` in the sandbox's `wp-config.php`, each sync deactivates Newspack Manager, and the options say so. With it, Newspack Manager stays active across syncs while its tickbox is ticked.
 
@@ -310,7 +310,9 @@ On the sandbox, check:
 - **Settings → Reading** has **Discourage search engines from indexing this site** ticked.
 - Under **Sandbox connections**, each connection reads "After the last sync: erased: …" or "nothing to keep, this sandbox has no credentials for it". On the command line, `wp sandbox-sync status` has a `Connections:` line naming the erased ones, and none when there was nothing to erase.
 
-To set a connection up with test accounts, click **Allow … until the next sync** next to it (`wp sandbox-sync allow-connection <connection>`), activate its plugin if the sync deactivated it (a first sync always deactivates WooCommerce Stripe Gateway), connect it on its own settings page, and later syncs keep it and leave its plugin active.
+To set a connection up with test accounts, click **Allow … setup** next to it (`wp sandbox-sync allow-connection <connection>`), activate its plugin if the sync deactivated it (a first sync always deactivates WooCommerce Stripe Gateway), connect it on its own settings page, and later syncs keep it and leave its plugin active.
+
+For Jetpack, **Allow Jetpack setup** also turns off Jetpack's offline mode (`JETPACK_DEV_DEBUG`) in `wp-config.php`: in Sandbox Sync's block, and in a line outside it, such as the one some site-creation tools write on staging sites. Nothing else removes that outside line. Where it cannot be removed, the action says so and opens nothing.
 
 ### Newspack Manager hub
 

@@ -1003,6 +1003,43 @@ foreach ( array( false, 0, '', '10GB', -5, null, true ) as $off ) {
 	ss_assert_same( null, Disk_Space::simulated_free( $off ), 'the test constant is off when set to ' . var_export( $off, true ) );
 }
 
+ss_test_section( 'Disk space: a sync that runs out of room says so' );
+$write_failed = new WP_Error( 'tar_write', 'Cannot write file wp-content/uploads/2024/05/a.jpg.' );
+$full         = Disk_Space::recognise_full( $write_failed, 'fwrite(): Write of 8192 bytes failed with errno=122 Disk quota exceeded' );
+ss_assert_same( 'disk_full', $full->get_error_code(), 'a write that failed on a full quota is a full disk' );
+ss_assert_same( 'The sandbox ran out of disk space (Disk quota exceeded). Cannot write file wp-content/uploads/2024/05/a.jpg.', $full->get_error_message(), 'the message says why, then what failed' );
+ss_assert_same( 'disk_full', Disk_Space::recognise_full( $write_failed, 'file_put_contents(): Only 0 of 4096 bytes written, possibly out of free disk space' )->get_error_code(), 'a short file_put_contents() counts' );
+ss_assert_same( 'disk_full', Disk_Space::recognise_full( new WP_Error( 'mkdir', 'mkdir(): No space left on device' ) )->get_error_code(), 'the reason in the error itself counts' );
+ss_assert_same( 'database_full', Disk_Space::recognise_full( new WP_Error( 'db_import', "Import failed: The table 'ssx_wp_posts' is full" ) )->get_error_code(), 'a full table is the database running out of room' );
+ss_assert_same( 'database_full', Disk_Space::recognise_full( new WP_Error( 'db_import', 'Got error 28 "No space left on device" from storage engine InnoDB' ) )->get_error_code(), 'the storage engine\'s error 28 is the database, not the files' );
+ss_assert_same( 'tar_write', Disk_Space::recognise_full( $write_failed, 'unlink(x): No such file or directory' )->get_error_code(), 'another warning leaves the error as it is' );
+ss_assert_same( 'tar_write', Disk_Space::recognise_full( $write_failed, null )->get_error_code(), 'no warning leaves the error as it is' );
+$checked = new WP_Error( 'disk_space', 'uploads/ needs approximately 10.0 MB of free transfer capacity; only 1.0 MB is available.' );
+ss_assert_same( $checked, Disk_Space::recognise_full( $checked, 'fwrite(): No space left on device' ), 'the job\'s own free space check keeps its message' );
+ss_assert_same( 'capacity', \SandboxSync\Error_Info::category( 'disk_full' ), 'a full disk is a capacity error' );
+ss_assert( false !== strpos( \SandboxSync\Error_Info::from_wp_error( $full )['remediation'], 'untick uploads periods' ), 'and its next step names the options' );
+ss_assert( false !== strpos( \SandboxSync\Error_Info::from_wp_error( $checked )['remediation'], 'larger disk quota' ), 'as does the job\'s own check' );
+
+// The warning is caught as it is raised, silenced or not, and still reaches
+// the handler that was in place before.
+$ss_seen = array();
+set_error_handler(
+	function ( $number, $text ) use ( &$ss_seen ) {
+		$ss_seen[] = $text;
+		return true;
+	}
+);
+Disk_Space::watch_writes();
+@trigger_error( 'fwrite(): Write of 8192 bytes failed with errno=28 No space left on device', E_USER_WARNING );
+@trigger_error( 'unlink(/tmp/x): No such file or directory', E_USER_WARNING );
+ss_assert_same( 'fwrite(): Write of 8192 bytes failed with errno=28 No space left on device', Disk_Space::stop_watching(), 'the first full-disk warning of the step is kept, not the last warning' );
+ss_assert_same( 2, count( $ss_seen ), 'every warning still reaches the earlier handler' );
+@trigger_error( 'after: Disk quota exceeded', E_USER_WARNING );
+ss_assert_same( 3, count( $ss_seen ), 'stop_watching() puts the earlier handler back' );
+restore_error_handler();
+Disk_Space::watch_writes();
+ss_assert_same( null, Disk_Space::stop_watching(), 'a step without such a warning reports none' );
+
 ss_disk_reset();
 unset( $GLOBALS['ss_test_capacity'], $GLOBALS['ss_test_remote_post'], $GLOBALS['ss_test_remote_get'] );
 ss_test_rmrf( $ss_disk_live );

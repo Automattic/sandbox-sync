@@ -398,8 +398,11 @@ class CLI {
 	 *
 	 * A sync erases a connection the first time it meets it, and blocks
 	 * outbound requests, so the service cannot be connected again without
-	 * this. For Jetpack it also lifts offline mode. The next sync closes the
-	 * service again unless the connection is by then this sandbox's own.
+	 * this. For Jetpack it also turns offline mode off: it removes
+	 * JETPACK_DEV_DEBUG from wp-config.php, in Sandbox Sync's block and in a
+	 * line outside it, and refuses when such a line cannot be removed. The
+	 * next sync closes the service again unless the connection is by then
+	 * this sandbox's own.
 	 *
 	 * ## OPTIONS
 	 *
