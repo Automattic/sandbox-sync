@@ -1328,6 +1328,18 @@ class Safety {
 	}
 
 	/**
+	 * Whether wp-config.php contents define $name outside the managed block.
+	 * Pure function (unit-tested).
+	 *
+	 * @param string $contents wp-config.php contents.
+	 * @param string $name     Constant name.
+	 */
+	public static function defines_outside_block( $contents, $name ) {
+		$outside = self::upsert_config_block( (string) $contents, '' );
+		return 1 === preg_match( '/\bdefine\s*\(\s*[\'"]' . preg_quote( (string) $name, '/' ) . '[\'"]\s*,/i', $outside );
+	}
+
+	/**
 	 * Inserts/replaces/removes the managed block in wp-config.php contents.
 	 * Pure function (unit-tested). The block goes right before the
 	 * "That's all, stop editing" line (or is appended) so any constants the
@@ -1908,12 +1920,17 @@ class Safety {
 		if ( is_array( $allowed ) ) {
 			update_option( self::OPT_BLOCK_HTTP, array_values( array_unique( array_merge( $allowed, $origins ) ) ), false );
 		}
-		return Connections::label( $key ) . ' can reach its service until the next sync. Connect it on this sandbox now; later syncs keep a connection that is this sandbox\'s own.';
+		return Connections::label( $key ) . ' can reach its service until the next sync. Connect it now with a sandbox account, and later syncs keep the connection.';
 	}
 
 	/**
-	 * Takes JETPACK_DEV_DEBUG out of what a sync wrote to wp-config.php. In
-	 * offline mode Jetpack cannot connect at all.
+	 * Takes JETPACK_DEV_DEBUG out of wp-config.php: the line a sync wrote in
+	 * its block, and a line outside it, such as the one site-creation tooling
+	 * writes on staging sites. In offline mode Jetpack cannot connect at all.
+	 *
+	 * Only this action removes the line outside the block. Until someone opens
+	 * Jetpack, a sync's own line keeps the sandbox offline whatever else the
+	 * file says.
 	 *
 	 * @return true|\WP_Error
 	 */
@@ -1921,11 +1938,20 @@ class Safety {
 		$path     = self::locate_wp_config();
 		$contents = null === $path ? false : file_get_contents( $path );
 		$block    = false === $contents ? array() : self::parse_config_block( $contents );
-		if ( array_key_exists( 'JETPACK_DEV_DEBUG', $block ) ) {
+		$outside  = false !== $contents && self::defines_outside_block( $contents, 'JETPACK_DEV_DEBUG' );
+		if ( array_key_exists( 'JETPACK_DEV_DEBUG', $block ) || $outside ) {
 			unset( $block['JETPACK_DEV_DEBUG'] );
-			$written = self::write_config_constants_direct( $block );
+			$written = self::write_config_constants_direct( $block, $outside ? array( 'JETPACK_DEV_DEBUG' ) : array() );
+			if ( is_wp_error( $written ) && $outside ) {
+				// Where the file cannot be replaced, WP-CLI may still edit it.
+				$written = self::wp_config_cli_delete( 'JETPACK_DEV_DEBUG' );
+			}
 			if ( is_wp_error( $written ) ) {
 				return $written;
+			}
+			$after = file_get_contents( $path );
+			if ( false !== $after && self::defines_outside_block( $after, 'JETPACK_DEV_DEBUG' ) ) {
+				return new \WP_Error( 'jetpack_offline', 'wp-config.php turns on Jetpack\'s offline mode in a line Sandbox Sync cannot remove (JETPACK_DEV_DEBUG). Delete that line, then open Jetpack again: offline, it cannot connect.' );
 			}
 		}
 		// Where the block could not be written, WP-CLI set the constants.

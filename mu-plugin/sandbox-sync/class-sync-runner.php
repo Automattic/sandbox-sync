@@ -1253,7 +1253,15 @@ class Sync_Runner {
 
 				$session_ready   = $session_checked ? true : self::maintain_source_transfer( $job );
 				$session_checked = true;
-				$result          = is_wp_error( $session_ready ) ? $session_ready : self::run_step( $job, $index );
+				// A failure is checked for a full disk against the warnings
+				// PHP raised during this step.
+				$full_warning = null;
+				Disk_Space::watch_writes();
+				try {
+					$result = is_wp_error( $session_ready ) ? $session_ready : self::run_step( $job, $index );
+				} finally {
+					$full_warning = Disk_Space::stop_watching();
+				}
 				// Cancellation can arrive while a blocking source request is in
 				// progress. Prefer the operator's cancellation over classifying the
 				// source's cooperative abort response as an ordinary job failure.
@@ -1273,6 +1281,7 @@ class Sync_Runner {
 						$lease_lost = true;
 						break;
 					}
+					$result = Disk_Space::recognise_full( $result, $full_warning );
 					$job['steps'][ $index ]['status']  = 'failed';
 					$job['steps'][ $index ]['message'] = $result->get_error_message();
 					$job['status']                     = Job::S_FAILED;

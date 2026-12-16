@@ -963,6 +963,76 @@ class Disk_Space {
 		return defined( 'SANDBOX_SYNC_TEST_FREE_SPACE' ) ? constant( 'SANDBOX_SYNC_TEST_FREE_SPACE' ) : null;
 	}
 
+	/** What the system says when a write finds no room. */
+	const FULL_PATTERN = '/No space left on device|Disk quota exceeded|out of free disk space/i';
+
+	/** The first warning of a full disk since watch_writes(), if any. */
+	private static $full_warning = null;
+
+	/**
+	 * Records, until stop_watching(), the first PHP warning that says a write
+	 * found no room. Warnings silenced with @ are seen too, and every warning
+	 * still goes on to the handler that was in place.
+	 */
+	public static function watch_writes() {
+		self::$full_warning = null;
+		$previous           = null;
+		$previous           = set_error_handler(
+			function ( $number, $text, $file = '', $line = 0 ) use ( &$previous ) {
+				if ( null === self::$full_warning && preg_match( self::FULL_PATTERN, (string) $text ) ) {
+					self::$full_warning = (string) $text;
+				}
+				return is_callable( $previous ) ? call_user_func( $previous, $number, $text, $file, $line ) : false;
+			}
+		);
+	}
+
+	/**
+	 * Ends watch_writes().
+	 *
+	 * @return string|null The first warning of a full disk, if any.
+	 */
+	public static function stop_watching() {
+		restore_error_handler();
+		$warning            = self::$full_warning;
+		self::$full_warning = null;
+		return $warning;
+	}
+
+	/**
+	 * Says so when a sync step failed because the sandbox ran out of disk
+	 * space or disk quota, which on WP Cloud is the only way to learn it:
+	 * the quota cannot be read beforehand (see quota_hidden()). Any other
+	 * error is returned as it is.
+	 *
+	 * The database server reports its own lack of room in the error text
+	 * (a full table, error 28 from the storage engine). A file write that
+	 * fails gives the system's reason only in a PHP warning, such as
+	 * "fwrite(): Write of 8192 bytes failed with errno=122 Disk quota
+	 * exceeded", which watch_writes() records during the step.
+	 *
+	 * @param \WP_Error   $error   The step's error.
+	 * @param string|null $warning What stop_watching() returned.
+	 * @return \WP_Error
+	 */
+	public static function recognise_full( $error, $warning = null ) {
+		if ( ! is_wp_error( $error ) || in_array( $error->get_error_code(), array( 'disk_space', 'disk_full', 'database_full' ), true ) ) {
+			return $error;
+		}
+		$message = $error->get_error_message();
+		$system  = self::FULL_PATTERN;
+		if ( preg_match( '/The table .{1,200} is full|Got error 28 |Errcode: 28\b|errno: 28\b|Disk full/i', $message ) ) {
+			return new \WP_Error( 'database_full', 'The database ran out of space. ' . $message );
+		}
+		if ( preg_match( $system, $message ) ) {
+			return new \WP_Error( 'disk_full', 'The sandbox ran out of disk space. ' . $message );
+		}
+		if ( preg_match( $system, (string) $warning, $reason ) ) {
+			return new \WP_Error( 'disk_full', sprintf( 'The sandbox ran out of disk space (%s). %s', $reason[0], $message ) );
+		}
+		return $error;
+	}
+
 	/**
 	 * Whether the host limits each site by a quota PHP cannot see. WP Cloud
 	 * (ATOMIC_SITE_ID defined) does: disk_free_space() reports its shared

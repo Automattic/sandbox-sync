@@ -14,6 +14,9 @@ class Error_Info {
 	const CODE_REMEDIATION = array(
 		'database_left_swapped'   => 'Run a sync with the database to bring the sandbox to a safe state, or put its earlier tables back with wp sandbox-sync restore-earlier-tables (docs/RECOVERY.md).',
 		'earlier_tables_restored' => 'The sandbox is back on its earlier data. Start a new sync when ready.',
+		'disk_space'              => 'Free space on the sandbox, untick uploads periods it does not need, or ask the host for a larger disk quota, then start the sync again.',
+		'disk_full'               => 'Free space on the sandbox, untick uploads periods it does not need, or ask the host for a larger disk quota, then start the sync again.',
+		'database_full'           => 'Ask the host for more database space, or leave large tables out of the sync, then start it again.',
 	);
 
 	/** Converts a WP_Error into a redacted, actionable public record. */
@@ -36,7 +39,7 @@ class Error_Info {
 		if ( preg_match( '/^(curl|curl_multi|http_request_failed|http_408|http_425|http_429|http_5\d\d|manifest_download|response_empty)/', $code ) ) {
 			return 'transport';
 		}
-		if ( preg_match( '/(capacity|disk_space|packet|memory|too_large|_limit$|manifest_count|manifest_size)/', $code ) ) {
+		if ( preg_match( '/(capacity|disk_space|disk_full|database_full|packet|memory|too_large|_limit$|manifest_count|manifest_size)/', $code ) ) {
 			return 'capacity';
 		}
 		if ( preg_match( '/(protocol|compat|unsupported|multisite|db_version|identity_group|primary_key|foreign_key)/', $code ) ) {
