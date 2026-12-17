@@ -254,6 +254,43 @@ Safety::restore_runtime_guard( $previous );
 ss_assert_same( false, get_option( Safety::OPT_BLOCK_EMAIL ), 'email guard state restores after rollback' );
 ss_assert_same( false, get_option( Safety::OPT_BLOCK_HTTP ), 'HTTP guard state restores after rollback' );
 
+ss_test_section( 'Safety: a sync without the request block' );
+// What a request gets in this process: null, or the error that blocks it.
+$ss_request = function ( $url ) {
+	$answer = null;
+	foreach ( $GLOBALS['ss_test_registered_filters']['pre_http_request'] ?? array() as $registered ) {
+		$answer = call_user_func( $registered[0], $answer, array(), $url );
+	}
+	return $answer;
+};
+ss_test_reset_options();
+$previous = Safety::engage_runtime_guard( 'https://live.example.com' );
+ss_assert_same( null, $ss_request( 'https://live.example.com/?sandbox_sync=transfer' ), 'live can be reached while the sync runs' );
+ss_assert( is_wp_error( $ss_request( 'https://api.production.example/' ) ), 'nothing else can, whatever the rules' );
+ss_assert( ! is_wp_error( Safety::apply( array() ) ), 'the rules apply without the request block' );
+ss_assert_same( false, get_option( Safety::OPT_BLOCK_HTTP ), 'which takes the allowlist away' );
+ss_assert_same( null, $ss_request( 'https://live.example.com/?sandbox_sync=transfer' ), 'the last step of the same sync can still reach live' );
+ss_assert_same( null, $ss_request( 'https://api.production.example/' ), 'and the block is off, as chosen' );
+Safety::engage_runtime_guard( 'https://live.example.com' );
+ss_assert( is_wp_error( $ss_request( 'https://api.production.example/' ) ), 'the next sync blocks requests again while it runs' );
+ss_assert_same( null, $ss_request( 'https://live.example.com/' ), 'and reaches live' );
+ss_assert_same( 1, count( $GLOBALS['ss_test_registered_filters']['pre_http_request'] ), 'with one block, not two' );
+
+// A sync that fails after its rules applied puts back the block it found.
+ss_test_reset_options();
+update_option( Safety::OPT_BLOCK_HTTP, array( 'https://live.example.com' ) );
+$previous = Safety::engage_runtime_guard( 'https://live.example.com' );
+Safety::apply( array() );
+Safety::restore_runtime_guard( $previous );
+ss_assert_same( array( 'https://live.example.com' ), get_option( Safety::OPT_BLOCK_HTTP ), 'a failed sync puts the earlier allowlist back' );
+ss_assert( is_wp_error( $ss_request( 'https://api.production.example/' ) ), 'and the block with it' );
+
+// Where there was none, none is left.
+ss_test_reset_options();
+$previous = Safety::engage_runtime_guard( 'https://live.example.com' );
+Safety::restore_runtime_guard( $previous );
+ss_assert_same( null, $ss_request( 'https://api.production.example/' ), 'a sandbox without the block gets none from a failed sync' );
+
 ss_test_section( 'Safety: outbound allowlist' );
 
 $safety_allowed = array( 'https://live.example', 'https://*.api.mailchimp.com', 'https://api.cc.email' );

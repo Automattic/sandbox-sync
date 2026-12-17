@@ -13,6 +13,7 @@ All notable public changes are documented here. Sandbox Sync follows semantic ve
 ### Fixed
 
 - A sync that runs out of disk space says so: "The sandbox ran out of disk space", with what to do next (free space, untick uploads periods, or ask the host for a larger quota). A database that runs out of space says that instead. Both show on the sync page and in `wp sandbox-sync run`.
+- A sync with **Block outbound HTTP requests** unticked completes. It used to fail at its last step, with "Outbound HTTP request blocked by Sandbox Sync safety policy", and put the sandbox back as it was. The same goes for `wp sandbox-sync run --no-safety`.
 
 ## 0.3.2 - 2026-12-11
 
