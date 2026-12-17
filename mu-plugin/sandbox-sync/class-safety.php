@@ -37,7 +37,7 @@ class Safety {
 	const OPT_BLOCK_HTTP  = 'sandbox_sync_block_http';
 
 	private static $email_hook_added   = false;
-	private static $http_hook_added    = false;
+	private static $http_hook          = null;
 	private static $marker_hooks_added = false;
 
 	// The Stop Emails plugin (wordpress.org), the Knife's email kill switch.
@@ -485,7 +485,7 @@ class Safety {
 					? 'Outbound WordPress HTTP requests blocked except for the paired source.'
 					: 'Outbound WordPress HTTP requests blocked except for the paired source and the kept connections: ' . implode( ', ', $opened ) . '.';
 			} else {
-				delete_option( self::OPT_BLOCK_HTTP );
+				self::remove_http_block();
 			}
 
 			// Last: only a safety pass that got this far has decided anything.
@@ -1919,8 +1919,9 @@ class Safety {
 		}
 		if ( ! empty( $previous['http'] ) ) {
 			update_option( self::OPT_BLOCK_HTTP, $previous['http'], false );
+			self::add_http_hook();
 		} else {
-			delete_option( self::OPT_BLOCK_HTTP );
+			self::remove_http_block();
 		}
 	}
 
@@ -2110,33 +2111,41 @@ class Safety {
 	}
 
 	private static function add_http_hook() {
-		if ( self::$http_hook_added ) {
+		if ( null !== self::$http_hook ) {
 			return;
 		}
-		self::$http_hook_added = true;
-		add_filter(
-			'pre_http_request',
-			function ( $preempt, $args, $url ) {
-				// Merge local origins at request time as well, so sites upgrading from
-				// an older stored allowlist recover loopback behavior immediately.
-				$allowed = array_values(
-					array_unique(
-						array_merge(
-							(array) get_option( self::OPT_BLOCK_HTTP, array() ),
-							self::http_origins( array( home_url(), site_url() ) )
-						)
+		self::$http_hook = function ( $preempt, $args, $url ) {
+			// Merge local origins at request time as well, so sites upgrading from
+			// an older stored allowlist recover loopback behavior immediately.
+			$allowed = array_values(
+				array_unique(
+					array_merge(
+						(array) get_option( self::OPT_BLOCK_HTTP, array() ),
+						self::http_origins( array( home_url(), site_url() ) )
 					)
-				);
-				if ( ! self::origin_allowed( $url, $allowed ) ) {
-					return new \WP_Error( 'sandbox_sync_http_blocked', 'Outbound HTTP request blocked by Sandbox Sync safety policy.' );
-				}
-				if ( ! Connections::request_permitted( $url, $args ) ) {
-					return new \WP_Error( 'sandbox_sync_http_blocked', 'Outbound HTTP request blocked by Sandbox Sync safety policy: only test-mode keys may reach Stripe from a sandbox.' );
-				}
-				return $preempt;
-			},
-			PHP_INT_MAX,
-			3
-		);
+				)
+			);
+			if ( ! self::origin_allowed( $url, $allowed ) ) {
+				return new \WP_Error( 'sandbox_sync_http_blocked', 'Outbound HTTP request blocked by Sandbox Sync safety policy.' );
+			}
+			if ( ! Connections::request_permitted( $url, $args ) ) {
+				return new \WP_Error( 'sandbox_sync_http_blocked', 'Outbound HTTP request blocked by Sandbox Sync safety policy: only test-mode keys may reach Stripe from a sandbox.' );
+			}
+			return $preempt;
+		};
+		add_filter( 'pre_http_request', self::$http_hook, PHP_INT_MAX, 3 );
+	}
+
+	/**
+	 * Takes the request block off: the allowlist, and the hook of this
+	 * process. Without its allowlist the hook denies everything, live
+	 * included, and the sync still has live to call after its safety step.
+	 */
+	private static function remove_http_block() {
+		delete_option( self::OPT_BLOCK_HTTP );
+		if ( null !== self::$http_hook ) {
+			remove_filter( 'pre_http_request', self::$http_hook, PHP_INT_MAX );
+			self::$http_hook = null;
+		}
 	}
 }

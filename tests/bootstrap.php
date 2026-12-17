@@ -104,6 +104,16 @@ function add_filter( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
 	return true;
 }
 
+function remove_filter( $hook, $callback, $priority = 10 ) {
+	foreach ( $GLOBALS['ss_test_registered_filters'][ $hook ] ?? array() as $index => $registered ) {
+		if ( $registered[0] === $callback && $registered[1] === $priority ) {
+			array_splice( $GLOBALS['ss_test_registered_filters'][ $hook ], $index, 1 );
+			return true;
+		}
+	}
+	return false;
+}
+
 function add_action( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
 	return add_filter( $hook, $callback, $priority, $accepted_args );
 }
