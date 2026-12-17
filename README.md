@@ -87,7 +87,7 @@ Five connections can be set up on a sandbox with test accounts and kept across s
 
 It works in two stages.
 
-**The first sync erases them all.** A sandbox usually starts as a copy of live, so the keys it holds are live's. Its first sync erases every connection, whatever the boxes say, and blocks their services.
+**The first sync erases them all.** A sandbox usually starts as a copy of live, so the keys it holds are live's. Its first sync erases every connection and blocks their services. The tickboxes apply from the next sync on.
 
 **Then each is set up once.** After the first sync, under **Sandbox connections**, click **Allow … setup** next to the connection (`wp sandbox-sync allow-connection <connection>`) and connect it on its own settings page with a test account. The service stays open until the next sync: connect it before then, or that sync blocks it again.
 
