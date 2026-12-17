@@ -1100,7 +1100,7 @@ class Connections {
 				'help'     => $entry['help'],
 				'state'    => isset( $record[ $key ] )
 					? 'After the last sync: ' . self::reason( $record[ $key ] ) . '.'
-					: 'No sync has recorded this connection yet: the next one erases it, and later syncs keep what is then set up on this sandbox.',
+					: 'The next sync erases it, whatever the box says. Set it up after that, and later syncs follow the box.',
 				'warnings' => $warnings,
 				// No allowlist means outbound requests are not blocked at all.
 				'open'     => ! is_array( $allowed ) || ( ! empty( $needed ) && array() === array_diff( $needed, $allowed ) ),
