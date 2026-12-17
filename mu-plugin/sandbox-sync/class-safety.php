@@ -1303,26 +1303,86 @@ class Safety {
 	}
 
 	/**
-	 * Removes bare define( 'NAME', … ) lines for the given names (e.g. leftovers
-	 * from `wp config set`). Does not touch if-not-defined wrappers or the
-	 * managed block. Pure function.
+	 * The define() calls for one constant in PHP source, read as PHP reads it:
+	 * a define in a comment or a string is none.
+	 *
+	 * Each says whether its statement can go without changing another one: it
+	 * stands on its own, after the opening tag, a semicolon or a brace, and
+	 * sets a plain value. Without a define under a condition that has no
+	 * braces, the condition would apply to the statement after it.
+	 *
+	 * @param string $contents PHP source.
+	 * @param string $name     Constant name.
+	 * @return array[] Each entry: [ 'start', 'end', 'removable' ], the first two as byte offsets.
+	 */
+	private static function find_config_defines( $contents, $name ) {
+		$tokens = array(); // [ type or null, text, offset ], without whitespace and comments.
+		$offset = 0;
+		foreach ( token_get_all( $contents ) as $token ) {
+			$type = is_array( $token ) ? $token[0] : null;
+			$text = is_array( $token ) ? $token[1] : $token;
+			if ( ! in_array( $type, array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true ) ) {
+				$tokens[] = array( $type, $text, $offset );
+			}
+			$offset += strlen( $text );
+		}
+
+		$text_at = function ( $index ) use ( $tokens ) {
+			return isset( $tokens[ $index ] ) ? $tokens[ $index ][1] : '';
+		};
+		$defines = array();
+		foreach ( $tokens as $index => $token ) {
+			// PHP 8 reads \define as one token.
+			if ( null === $token[0] || 'define' !== strtolower( ltrim( $token[1], '\\' ) )
+				|| '(' !== $text_at( $index + 1 ) || ',' !== $text_at( $index + 3 )
+				|| T_CONSTANT_ENCAPSED_STRING !== $tokens[ $index + 2 ][0]
+				|| 0 !== strcasecmp( trim( $text_at( $index + 2 ), '\'"' ), $name ) ) {
+				continue;
+			}
+			$value = $index + ( '-' === $text_at( $index + 4 ) ? 5 : 4 );
+			$plain = isset( $tokens[ $value ] ) && ( in_array( $tokens[ $value ][0], array( T_LNUMBER, T_DNUMBER, T_CONSTANT_ENCAPSED_STRING ), true )
+				|| in_array( strtolower( $text_at( $value ) ), array( 'true', 'false' ), true ) );
+			$ends  = ')' === $text_at( $value + 1 ) && ';' === $text_at( $value + 2 );
+			$alone = $index > 0 && ( T_OPEN_TAG === $tokens[ $index - 1 ][0] || in_array( $tokens[ $index - 1 ][1], array( ';', '{', '}' ), true ) );
+
+			$defines[] = array(
+				'start'     => $token[2],
+				'end'       => $ends ? $tokens[ $value + 2 ][2] + 1 : $token[2],
+				'removable' => $plain && $ends && $alone,
+			);
+		}
+		return $defines;
+	}
+
+	/**
+	 * Removes the define( 'NAME', … ) statements for the given names (e.g.
+	 * leftovers from `wp config set`), with the rest of their line when that
+	 * is only a comment. One that cannot go without changing another statement
+	 * stays, and so does one in a comment. Pure function (unit-tested).
 	 *
 	 * @param string   $contents wp-config.php contents.
 	 * @param string[] $names    Constant names to strip.
 	 */
 	public static function strip_config_defines( $contents, $names ) {
+		$contents = (string) $contents;
 		foreach ( (array) $names as $name ) {
-			$name = (string) $name;
-			if ( ! preg_match( '/^[A-Za-z_][A-Za-z0-9_]*$/', $name ) ) {
-				continue;
+			// From the last one, so that the offsets of the others still hold.
+			foreach ( array_reverse( self::find_config_defines( $contents, (string) $name ) ) as $define ) {
+				if ( ! $define['removable'] ) {
+					continue;
+				}
+				$before = substr( $contents, 0, $define['start'] );
+				$after  = substr( $contents, $define['end'] );
+				$above  = rtrim( $before, " \t" );
+				$opens  = '' === $above || "\n" === substr( $above, -1 );
+				// Nothing else on the line, up to its end: a closing tag ends
+				// a // comment, and must stay.
+				if ( $opens && 1 === preg_match( '~^[ \t]*(?:(?://|#)(?:(?!\?>)[^\r\n])*|/\*(?:(?!\*/)[^\r\n])*\*/[ \t]*)?(?:\r\n|\r|\n|\z)~', $after, $rest ) ) {
+					$before = $above;
+					$after  = substr( $after, strlen( $rest[0] ) );
+				}
+				$contents = $before . $after;
 			}
-			$quoted = preg_quote( $name, '/' );
-			// WP-CLI typically writes: define( 'NAME', 'value' );
-			$contents = preg_replace(
-				'/\n?[ \t]*define\s*\(\s*[\'"]' . $quoted . '[\'"]\s*,\s*(?:true|false|-?\d+(?:\.\d+)?|\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*")\s*\)\s*;[ \t]*/i',
-				'',
-				$contents
-			);
 		}
 		return $contents;
 	}
@@ -1335,8 +1395,7 @@ class Safety {
 	 * @param string $name     Constant name.
 	 */
 	public static function defines_outside_block( $contents, $name ) {
-		$outside = self::upsert_config_block( (string) $contents, '' );
-		return 1 === preg_match( '/\bdefine\s*\(\s*[\'"]' . preg_quote( (string) $name, '/' ) . '[\'"]\s*,/i', $outside );
+		return array() !== self::find_config_defines( self::upsert_config_block( (string) $contents, '' ), (string) $name );
 	}
 
 	/**
@@ -1938,6 +1997,12 @@ class Safety {
 		$contents = null === $path ? false : file_get_contents( $path );
 		$block    = false === $contents ? array() : self::parse_config_block( $contents );
 		$outside  = false !== $contents && self::defines_outside_block( $contents, 'JETPACK_DEV_DEBUG' );
+		$refusal  = new \WP_Error( 'jetpack_offline', 'Jetpack cannot connect yet: this sandbox keeps it in offline mode. Ask a developer to remove JETPACK_DEV_DEBUG from wp-config.php, then try again.' );
+		// Before anything is written, and before WP-CLI, which would remove a
+		// line whatever depends on it.
+		if ( $outside && self::defines_outside_block( self::strip_config_defines( $contents, array( 'JETPACK_DEV_DEBUG' ) ), 'JETPACK_DEV_DEBUG' ) ) {
+			return $refusal;
+		}
 		if ( array_key_exists( 'JETPACK_DEV_DEBUG', $block ) || $outside ) {
 			unset( $block['JETPACK_DEV_DEBUG'] );
 			$written = self::write_config_constants_direct( $block, $outside ? array( 'JETPACK_DEV_DEBUG' ) : array() );
@@ -1950,7 +2015,7 @@ class Safety {
 			}
 			$after = file_get_contents( $path );
 			if ( false !== $after && self::defines_outside_block( $after, 'JETPACK_DEV_DEBUG' ) ) {
-				return new \WP_Error( 'jetpack_offline', 'wp-config.php turns on Jetpack\'s offline mode in a line Sandbox Sync cannot remove (JETPACK_DEV_DEBUG). Delete that line, then open Jetpack again: offline, it cannot connect.' );
+				return $refusal;
 			}
 		}
 		// Where the block could not be written, WP-CLI set the constants.

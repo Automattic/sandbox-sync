@@ -120,6 +120,39 @@ ss_assert( false !== strpos( $opened, "define( 'DISABLE_WP_CRON', true );" ), 't
 ss_assert( false !== strpos( $opened, "define( 'WP_ENVIRONMENT_TYPE', 'staging' );" ), 'the block keeps its other constants' );
 ss_assert( ! Safety::defines_outside_block( $opened, 'JETPACK_DEV_DEBUG' ), 'and nothing is left to report' );
 
+ss_test_section( 'Safety: a define is removed only where nothing depends on it' );
+$offline = "define( 'JETPACK_DEV_DEBUG', true );";
+$next    = "define( 'DB_NAME', 'wp' );\n";
+foreach (
+	array(
+		// label => [ before, after ].
+		'a line and the comment that ends it go together, and nothing joins the opening tag' => array( "<?php\n{$offline} // offline on staging\n{$next}", "<?php\n{$next}" ),
+		'a define inside braces goes, and the braces stay'                                  => array( "<?php\nif ( \$staging ) { {$offline} }\n{$next}", "<?php\nif ( \$staging ) {  }\n{$next}" ),
+		'a define after the opening tag, on its line, leaves the tag whole'                 => array( "<?php {$offline} {$next}", "<?php  {$next}" ),
+		'a define between two others leaves both'                                           => array( "<?php\n\$a = 1; {$offline} {$next}", "<?php\n\$a = 1;  {$next}" ),
+		'a define written over several lines goes whole'                                    => array( "<?php\ndefine(\n\t'JETPACK_DEV_DEBUG',\n\ttrue\n);\n{$next}", "<?php\n{$next}" ),
+		'a closing tag after the comment stays'                                             => array( "<?php\n{$offline} // offline ?>\n", "<?php\n // offline ?>\n" ),
+	) as $label => $case
+) {
+	ss_assert_same( $case[1], Safety::strip_config_defines( $case[0], array( 'JETPACK_DEV_DEBUG' ) ), $label );
+}
+foreach (
+	array(
+		'a define under a condition without braces stays: without it, the condition would apply to the next line' => "<?php\nif ( \$staging )\n\t{$offline}\n{$next}",
+		'so does one after else'                 => "<?php\nif ( \$live ) { \$a = 1; } else\n\t{$offline}\n{$next}",
+		'and one that is part of an expression'  => "<?php\ndefined( 'JETPACK_DEV_DEBUG' ) || {$offline}\n{$next}",
+		'and one whose value is not a plain one' => "<?php\ndefine( 'JETPACK_DEV_DEBUG', WP_DEBUG || true );\n{$next}",
+	) as $label => $case
+) {
+	ss_assert_same( $case, Safety::strip_config_defines( $case, array( 'JETPACK_DEV_DEBUG' ) ), $label );
+	ss_assert( Safety::defines_outside_block( $case, 'JETPACK_DEV_DEBUG' ), 'and is still reported: ' . $label );
+}
+foreach ( array( "// {$offline}", "# {$offline}", "/* {$offline} */", "// define( 'JETPACK_DEV_DEBUG', WP_DEBUG );" ) as $comment ) {
+	$commented = "<?php\n{$comment}\n{$next}";
+	ss_assert( ! Safety::defines_outside_block( $commented, 'JETPACK_DEV_DEBUG' ), 'a define in a comment defines nothing: ' . $comment );
+	ss_assert_same( $commented, Safety::strip_config_defines( $commented, array( 'JETPACK_DEV_DEBUG' ) ), 'and the comment stays: ' . $comment );
+}
+
 ss_test_section( 'Safety: replication denylist' );
 ss_assert( false !== strpos( $removed, "define( 'DB_NAME', 'wp' );" ), 'removal leaves the rest of the config intact' );
 
@@ -384,6 +417,18 @@ ss_test_rmrf( ABSPATH . 'wp-config.php' );
 ss_test_rmrf( ABSPATH . '.sandbox-sync-wp-config-backup.php' );
 ss_assert_same( "<?php\ndefine( 'DB_NAME', 'wp' );\n\n/* That's all, stop editing! */\n", $safety_config, 'without a managed block, opening Jetpack still removes the offline mode line, and only that' );
 ss_assert( ! is_wp_error( $safety_opened ), 'and the action succeeds' );
+// A line that cannot go without changing another, next to a sync's block:
+// the action is refused before it writes anything, the block included.
+$safety_before = "<?php\nif ( \$staging )\n\tdefine( 'JETPACK_DEV_DEBUG', true );\ndefine( 'DB_NAME', 'wp' );\n\n" . Safety::build_config_block( array( 'JETPACK_DEV_DEBUG' => true ) ) . "\n\n/* That's all, stop editing! */\n";
+update_option( Safety::OPT_BLOCK_HTTP, array( 'https://live.example' ) );
+file_put_contents( ABSPATH . 'wp-config.php', $safety_before );
+$safety_opened = Safety::allow_connection( 'jetpack' );
+$safety_config = file_get_contents( ABSPATH . 'wp-config.php' );
+ss_test_rmrf( ABSPATH . 'wp-config.php' );
+ss_test_rmrf( ABSPATH . '.sandbox-sync-wp-config-backup.php' );
+ss_assert_same( 'jetpack_offline', is_wp_error( $safety_opened ) ? $safety_opened->get_error_code() : null, 'a line that cannot be removed safely is refused' );
+ss_assert_same( $safety_before, $safety_config, 'and wp-config.php is left as it was' );
+ss_assert_same( array( 'https://live.example' ), get_option( Safety::OPT_BLOCK_HTTP ), 'and WordPress.com stays blocked' );
 ss_assert_same( 'no_hub', is_wp_error( Safety::allow_connection( 'manager' ) ) ? Safety::allow_connection( 'manager' )->get_error_code() : null, 'Newspack Manager is not opened without a hub address of the sandbox\'s own' );
 
 $safety_running_job = \SandboxSync\Job::create( array(), 1, false );

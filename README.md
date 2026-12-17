@@ -315,7 +315,7 @@ On the sandbox, check:
 
 To set a connection up with test accounts, click **Allow … setup** next to it (`wp sandbox-sync allow-connection <connection>`), activate its plugin if the sync deactivated it (a first sync always deactivates WooCommerce Stripe Gateway), connect it on its own settings page, and later syncs keep it and leave its plugin active.
 
-For Jetpack, **Allow Jetpack setup** also turns off Jetpack's offline mode (`JETPACK_DEV_DEBUG`) in `wp-config.php`: in Sandbox Sync's block, and in a line outside it, such as the one some site-creation tools write on staging sites. Nothing else removes that outside line. Where it cannot be removed, the action says so and opens nothing.
+For Jetpack, **Allow Jetpack setup** also turns off Jetpack's offline mode (`JETPACK_DEV_DEBUG`) in `wp-config.php`: in Sandbox Sync's block, and in a line outside it, such as the one some site-creation tools write on staging sites. Nothing else removes that outside line. Where it cannot be removed without changing another line, such as under an `if` without braces, the action says so, leaves the file as it is and opens nothing.
 
 ### Newspack Manager hub
 
