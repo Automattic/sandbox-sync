@@ -50,6 +50,9 @@
 /* The button and the sentence beside it share one line, centred on each other. */
 .sbs-connection-action { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 #sbs-connections-list .sbs-allow-connection { flex: none; margin: 0; }
+.sbs-connection-message { display: block; color: #007017; font-weight: 600; }
+.sbs-connection-message.is-error { color: #b32d2e; }
+.sbs-connection-message:not(:empty) { margin-top: 6px; }
 
 /* Uploads year/month picker (foldable years) */
 #sbs-uploads-list.sbs-picker { padding: 0; }
