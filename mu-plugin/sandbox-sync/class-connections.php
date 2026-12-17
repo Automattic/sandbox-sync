@@ -1069,7 +1069,7 @@ class Connections {
 	 * Each connection as the sync options show it: where the last sync left
 	 * it, what to watch out for, and whether its service can be reached now.
 	 *
-	 * @return array[] key => [ label, help, state, warnings, open, can_open ].
+	 * @return array[] key => [ label, help, state, warnings, open, offline, can_open ].
 	 */
 	public static function status() {
 		$record  = self::record();
@@ -1104,6 +1104,9 @@ class Connections {
 				'warnings' => $warnings,
 				// No allowlist means outbound requests are not blocked at all.
 				'open'     => ! is_array( $allowed ) || ( ! empty( $needed ) && array() === array_diff( $needed, $allowed ) ),
+				// Jetpack alone needs more than its service: see
+				// Safety::allow_connection(), which lifts its offline mode too.
+				'offline'  => 'jetpack' === $key && Safety::jetpack_kept_offline(),
 				// Not before a sync has recorded it, nor while a failed sync left
 				// the sandbox closed: see Safety::allow_connection().
 				'can_open' => ! empty( $origins ) && isset( $record[ $key ] ) && null === Sync_Runner::left_swapped(),

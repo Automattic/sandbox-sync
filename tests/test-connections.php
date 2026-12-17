@@ -916,6 +916,14 @@ ss_assert( false !== strpos( $connection_status['apple-news']['state'], 'The fir
 ss_assert_same( array( true, false, false ), array( $connection_status['jetpack']['open'], $connection_status['apple-news']['open'], $connection_status['manager']['open'] ), 'a service is open when the allowlist has all of it' );
 ss_assert_same( array( true, false ), array( $connection_status['jetpack']['can_open'], $connection_status['manager']['can_open'] ), 'a connection without a known service cannot be opened' );
 ss_assert( ! $connection_status['apple-news']['can_open'], 'nor can one that no sync has recorded yet: what the sandbox holds for it could be live\'s' );
+// An open service is not enough for Jetpack: offline, it cannot connect, and
+// the row must still offer the action that lifts it.
+ss_assert_same( false, $connection_status['jetpack']['offline'], 'Jetpack is not offline where wp-config.php does not say so' );
+file_put_contents( ABSPATH . 'wp-config.php', "<?php\n" . Safety::build_config_block( array( 'JETPACK_DEV_DEBUG' => true ) ) . "\n" );
+$connection_status = Connections::status();
+ss_test_rmrf( ABSPATH . 'wp-config.php' );
+ss_assert_same( array( true, true ), array( $connection_status['jetpack']['open'], $connection_status['jetpack']['offline'] ), 'with its service open and its offline mode on, the row knows both' );
+ss_assert_same( false, $connection_status['stripe']['offline'], 'offline mode is Jetpack\'s only' );
 
 update_option(
 	'woocommerce_stripe_settings',

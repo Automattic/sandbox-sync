@@ -1982,6 +1982,32 @@ class Safety {
 		return Connections::label( $key ) . ' can reach its service until the next sync. Connect it now with a sandbox account, and later syncs keep the connection.';
 	}
 
+	/** Whether Jetpack is offline for a line that opening it for setup takes out. */
+	public static function jetpack_kept_offline() {
+		$path     = self::locate_wp_config();
+		$contents = null === $path ? false : file_get_contents( $path );
+		return false !== $contents && self::config_keeps_offline( $contents, defined( 'JETPACK_DEV_DEBUG' ) ? (bool) JETPACK_DEV_DEBUG : null );
+	}
+
+	/**
+	 * Whether wp-config.php turns Jetpack's offline mode on. The constant
+	 * tells what a line outside the block comes to, with its condition and its
+	 * value; the file tells that the line is there. A sync's own line counts
+	 * without the constant: PHP can serve the file from its cache for a moment
+	 * after the sync wrote it. Pure function (unit-tested).
+	 *
+	 * @param string    $contents wp-config.php contents.
+	 * @param bool|null $constant JETPACK_DEV_DEBUG in this request, null when not defined.
+	 * @return bool
+	 */
+	public static function config_keeps_offline( $contents, $constant ) {
+		if ( false === $constant ) {
+			return false;
+		}
+		return ! empty( self::parse_config_block( $contents )['JETPACK_DEV_DEBUG'] )
+			|| ( true === $constant && self::defines_outside_block( $contents, 'JETPACK_DEV_DEBUG' ) );
+	}
+
 	/**
 	 * Takes JETPACK_DEV_DEBUG out of wp-config.php: the line a sync wrote in
 	 * its block, and a line outside it, such as the one site-creation tooling
