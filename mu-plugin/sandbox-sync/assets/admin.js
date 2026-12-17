@@ -408,6 +408,19 @@ if ( schemaOnlyEl ) { schemaOnlyEl.addEventListener( 'input', updateHints ); }
 
 // -- Sandbox connections ---------------------------------------------
 
+// What a setup action answered, by connection. It is shown in the row, since
+// the notice at the top of the page is out of sight from there, and kept here
+// because the rows are drawn again after the action.
+let connectionMessages = {};
+
+function showConnectionMessage( key ) {
+	const el = document.querySelector( '.sbs-connection-message[data-key="' + key + '"]' );
+	if ( ! el ) { return; }
+	const message = connectionMessages[ key ] || { text: '', ok: true };
+	el.textContent = message.text;
+	el.classList.toggle( 'is-error', ! message.ok );
+}
+
 // Renders one row per connection: its tickbox, where the last sync left it,
 // what to watch out for, and the action that opens its service for setup.
 // The boxes open as the last sync left them. A box the user had unticked
@@ -432,8 +445,10 @@ function renderConnections( connections ) {
 			+ '<span><strong>' + esc( c.label ) + '</strong><br>'
 			+ '<span class="description">' + esc( c.help ) + '</span><br>'
 			+ '<span class="sbs-connection-state">' + esc( c.state ) + '</span>'
-			+ warnings + action + '</span></label>';
+			+ warnings + action
+			+ '<span class="sbs-connection-message" data-key="' + esc( key ) + '" role="status"></span></span></label>';
 	} ).join( '' );
+	Object.keys( connectionMessages ).forEach( showConnectionMessage );
 }
 
 // A sync that just ended, or a setup action, changed what the rows say.
@@ -451,12 +466,23 @@ document.addEventListener( 'click', ( event ) => {
 	const button = event.target.closest( '.sbs-allow-connection' );
 	if ( ! button ) { return; }
 	event.preventDefault();
+	const key    = button.dataset.key;
+	const answer = ( text, ok ) => {
+		connectionMessages[ key ] = { text, ok };
+		showConnectionMessage( key );
+	};
+	// Cleared first, so the same answer to a second click is seen to be new.
+	answer( '', true );
 	button.disabled = true;
-	post( { op: 'allow_connection', key: button.dataset.key } ).then( ( res ) => {
-		notice( res.data.message, res.success );
+	post( { op: 'allow_connection', key } ).then( ( res ) => {
+		answer( res.data.message, res.success );
 		button.disabled = false;
 		if ( res.success ) { refreshConnections(); }
-	} ).catch( ( err ) => { button.disabled = false; fail( err ); } );
+	} ).catch( ( err ) => {
+		console.error( 'sandbox-sync:', err );
+		button.disabled = false;
+		answer( String( err && err.message ? err.message : err ), false );
+	} );
 } );
 
 renderConnections( config.connections );
@@ -567,6 +593,8 @@ function renderJob( job ) {
 	// and where each connection stands.
 	if ( justEnded ) {
 		refreshPlugins();
+		// The sync closed or kept each service: an earlier answer is out of date.
+		connectionMessages = {};
 		refreshConnections();
 	}
 	jobIsActive = active;

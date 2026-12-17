@@ -8,6 +8,7 @@ All notable public changes are documented here. Sandbox Sync follows semantic ve
 
 - **Allow Jetpack setup turns Jetpack's offline mode off.** Besides Sandbox Sync's own line in `wp-config.php`, it removes a `JETPACK_DEV_DEBUG` line outside that block, such as the one some site-creation tools write on staging sites. Nothing else removes that line: not a sync, not an install. Where it cannot be removed, the action says so and opens nothing. `wp sandbox-sync allow-connection jetpack` does the same.
 - The setup button next to a connection reads **Allow … setup** in place of **Allow … until the next sync**, and says that later syncs keep the connection once it is set up. Before a connection's first sync, its row says that sync erases it, and that later syncs keep it while its box is ticked. The README's **Sandbox connections** section goes through the same stages in order.
+- The answer to **Allow … setup** shows in the connection's own row. It was in the notice at the top of the page, out of sight from the button.
 
 ### Fixed
 
