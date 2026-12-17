@@ -1442,10 +1442,9 @@ class Safety {
 		if ( false === $contents ) {
 			return new \WP_Error( 'config_read', "Could not read {$path}." );
 		}
-		if ( ! empty( $strip_names ) ) {
-			$contents = self::strip_config_defines( $contents, $strip_names );
-		}
-		$updated = self::upsert_config_block( $contents, self::build_config_block( $constants ) );
+		$updated = self::strip_config_defines( $contents, $strip_names );
+		$updated = self::upsert_config_block( $updated, self::build_config_block( $constants ) );
+		// Against the file as it is on disk: a stripped define is a change too.
 		if ( $updated === $contents ) {
 			return '';
 		}

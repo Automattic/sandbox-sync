@@ -375,6 +375,15 @@ update_option( Safety::OPT_APPLIED_CONFIG, array( 'JETPACK_DEV_DEBUG' ) );
 ss_assert( is_wp_error( Safety::allow_connection( 'jetpack' ) ), 'opening Jetpack fails when its offline mode cannot be lifted' );
 ss_assert_same( array( 'https://live.example' ), get_option( Safety::OPT_BLOCK_HTTP ), 'and WordPress.com stays blocked: a failed action opens nothing' );
 delete_option( Safety::OPT_APPLIED_CONFIG );
+// A staging site whose last sync wrote no constants: the tooling's line and
+// no managed block. Taking that line out is the only change to the file.
+file_put_contents( ABSPATH . 'wp-config.php', "<?php\ndefine( 'DB_NAME', 'wp' );\ndefine( 'JETPACK_DEV_DEBUG', true );\n\n/* That's all, stop editing! */\n" );
+$safety_opened = Safety::allow_connection( 'jetpack' );
+$safety_config = file_get_contents( ABSPATH . 'wp-config.php' );
+ss_test_rmrf( ABSPATH . 'wp-config.php' );
+ss_test_rmrf( ABSPATH . '.sandbox-sync-wp-config-backup.php' );
+ss_assert_same( "<?php\ndefine( 'DB_NAME', 'wp' );\n\n/* That's all, stop editing! */\n", $safety_config, 'without a managed block, opening Jetpack still removes the offline mode line, and only that' );
+ss_assert( ! is_wp_error( $safety_opened ), 'and the action succeeds' );
 ss_assert_same( 'no_hub', is_wp_error( Safety::allow_connection( 'manager' ) ) ? Safety::allow_connection( 'manager' )->get_error_code() : null, 'Newspack Manager is not opened without a hub address of the sandbox\'s own' );
 
 $safety_running_job = \SandboxSync\Job::create( array(), 1, false );
