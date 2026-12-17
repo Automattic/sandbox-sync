@@ -879,7 +879,7 @@ ss_test_reset_options();
 $connection_status = Connections::status();
 ss_assert_same( Connections::keys(), array_keys( $connection_status ), 'the page gets every connection, in order' );
 ss_assert_same(
-	'No sync has recorded this connection yet: the next one erases it, and later syncs keep what is then set up on this sandbox.',
+	'The next sync erases it, whatever the box says. Set it up after that, and later syncs follow the box.',
 	$connection_status['jetpack']['state'] ?? null,
 	'before any record, a connection says the next sync erases it'
 );
@@ -912,7 +912,7 @@ update_option(
 $connection_status = Connections::status();
 ss_assert_same( 'After the last sync: kept.', $connection_status['jetpack']['state'], 'a recorded connection says how the last sync left it' );
 ss_assert_same( 'After the last sync: erased: its settings on this sandbox were the same as live\'s.', $connection_status['esp']['state'], 'with the reason' );
-ss_assert( false !== strpos( $connection_status['apple-news']['state'], 'No sync has recorded' ), 'a connection the record does not have is still to be erased once' );
+ss_assert( false !== strpos( $connection_status['apple-news']['state'], 'The next sync erases it' ), 'a connection the record does not have is still to be erased once' );
 ss_assert_same( array( true, false, false ), array( $connection_status['jetpack']['open'], $connection_status['apple-news']['open'], $connection_status['manager']['open'] ), 'a service is open when the allowlist has all of it' );
 ss_assert_same( array( true, false ), array( $connection_status['jetpack']['can_open'], $connection_status['manager']['can_open'] ), 'a connection without a known service cannot be opened' );
 ss_assert( ! $connection_status['apple-news']['can_open'], 'nor can one that no sync has recorded yet: what the sandbox holds for it could be live\'s' );
