@@ -75,7 +75,7 @@ A sync without live's options table leaves the sandbox's own values alone and em
 
 ### Sandbox connections
 
-A sync never leaves live's connections on the sandbox, whichever safety rules are ticked. For five of them the sandbox can keep a connection of its own across syncs, so that test keys and a Jetpack connection are not set up again every time:
+Five connections can be set up on a sandbox with test accounts and kept across syncs, so that they are not set up again after every sync. A sync never leaves live's connections on the sandbox.
 
 | Connection | What is kept | Service opened when kept |
 |------------|--------------|--------------------------|
@@ -85,16 +85,19 @@ A sync never leaves live's connections on the sandbox, whichever safety rules ar
 | Stripe | The WooCommerce Stripe Gateway settings | Stripe API, for test keys only |
 | Newspack Manager | Its connection to the sandbox's own hub | That hub |
 
-Each is a tickbox in the sync options, ticked by default (`--erase-connections=` on the command line). Ticked means: keep the sandbox's own connection, leave its plugin active (for Newspack Manager, only on a sandbox with a hub address of its own, see below), and let it reach its service through the outbound HTTP block. Unticked means: erase it.
+It works in two stages.
 
-Two rules apply whatever is ticked:
+**The first sync erases them all.** A sandbox usually starts as a copy of live, so the keys it holds are live's. Its first sync erases every connection, whatever the boxes say, and blocks their services.
 
-- **The first sync that meets a connection erases it.** A sandbox is usually a clone of live, so until then its connections are live's. That includes the first sync after upgrading to 0.2.0.
-- **A connection that is the same account as live's is erased.** The sync compares what identifies the account: Jetpack's site ID, the Apple News channel and key, the ESP credential or account identifier, the hub key. A sync without the database has no options of live's to compare with, so it leaves a connection decided before as it is; the next sync with the database compares it. The finished job says which connection was not kept, and why.
+**Then each is set up once.** After the first sync, under **Sandbox connections**, click **Allow … setup** next to the connection (`wp sandbox-sync allow-connection <connection>`) and connect it on its own settings page with a test account. The service stays open until the next sync: connect it before then, or that sync blocks it again.
+
+**Every later sync follows the box.** Each connection has a tickbox in the sync options, ticked by default. Ticked: the sync keeps the sandbox's connection, leaves its plugin active (for Newspack Manager, only on a sandbox with a hub address of its own, see below) and lets it reach its service. Unticked: the sync erases it and blocks its service again. On the command line, `--erase-connections=` names the ones to erase.
+
+**A connection to live's account is erased, ticked or not.** Each sync with the database compares what identifies the account with live's: Jetpack's site ID, the Apple News channel and key, the ESP credential or account identifier, the hub key. A sync without the database has nothing of live's to compare with and leaves the connection as it is, until the next sync with the database. The finished job says which connection was erased, and why.
 
 Stripe is kept working only in test mode, and only requests signed with a test key reach Stripe from a sandbox, whichever plugin sends them. Outside test mode every key is kept, the gateway is disabled in its settings, and the risky-plugins rule deactivates it.
 
-After an erase, a service is blocked like everything else. To set a connection up, use **Allow … setup** next to it (or `wp sandbox-sync allow-connection <connection>`), connect it, and later syncs keep it. The action is offered once a sync has recorded the connection: before that, what the sandbox holds for it could be live's.
+A "first sync" is counted per connection: a connection that no sync has recorded on this sandbox is erased the first time a sync meets it. That includes the first sync after upgrading to 0.2.0, and the first sync on another host of a copy of the sandbox's database.
 
 The tool knows no hub address. Without `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` in the sandbox's `wp-config.php`, each sync deactivates Newspack Manager, and the options say so. With it, Newspack Manager stays active across syncs while its tickbox is ticked.
 
