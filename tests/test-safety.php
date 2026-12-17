@@ -404,6 +404,24 @@ ss_assert_same(
 	'a value with multibyte characters reads back whole: rewriting the block must not drop a constant'
 );
 
+ss_test_section( 'Safety: whether wp-config.php keeps Jetpack offline' );
+$ss_block   = Safety::build_config_block( array( 'JETPACK_DEV_DEBUG' => true ) );
+$ss_outside = "<?php\ndefine( 'JETPACK_DEV_DEBUG', true );\n";
+foreach (
+	array(
+		'a sync\'s line does'                                              => array( true, "<?php\n{$ss_block}\n", true ),
+		'also in a request that read the file before the sync wrote it'    => array( true, "<?php\n{$ss_block}\n", null ),
+		'a line outside the block does'                                    => array( true, $ss_outside, true ),
+		'not where its condition does not hold'                            => array( false, "<?php\nif ( \$staging ) { define( 'JETPACK_DEV_DEBUG', true ); }\n", null ),
+		'nor when it sets false'                                           => array( false, "<?php\ndefine( 'JETPACK_DEV_DEBUG', false );\n", false ),
+		'nor when it sets false before a sync\'s line'                     => array( false, "<?php\ndefine( 'JETPACK_DEV_DEBUG', false );\n{$ss_block}\n", false ),
+		'a constant set elsewhere is not the file\'s'                      => array( false, "<?php\ndefine( 'DB_NAME', 'wp' );\n", true ),
+		'a line just removed no longer counts, though the request has it'  => array( false, "<?php\n// define( 'JETPACK_DEV_DEBUG', true );\n", true ),
+	) as $label => $case
+) {
+	ss_assert_same( $case[0], Safety::config_keeps_offline( $case[1], $case[2] ), $label );
+}
+
 ss_test_section( 'Safety: opening a connection for setup' );
 
 ss_test_reset_options();

@@ -435,12 +435,11 @@ function renderConnections( connections ) {
 	list.innerHTML = Object.keys( connections ).map( ( key ) => {
 		const c = connections[ key ];
 		const warnings = ( c.warnings || [] ).map( ( text ) => '<br><span class="sbs-connection-warning">' + esc( text ) + '</span>' ).join( '' );
-		const action = c.open
-			? ''
-			: ( c.can_open
-				? '<span class="sbs-connection-action"><button type="button" class="button button-small sbs-allow-connection" data-key="' + esc( key ) + '">Allow ' + esc( c.label ) + ' setup</button>'
-					+ '<span class="description">Its service is blocked on this sandbox. Allow it, connect a sandbox account, and later syncs keep the connection.</span></span>'
-				: '' );
+		const reason = c.open ? esc( c.label ) + ' is in offline mode on this sandbox.' : 'Its service is blocked on this sandbox.';
+		const action = ( ! c.open || c.offline ) && c.can_open
+			? '<span class="sbs-connection-action"><button type="button" class="button button-small sbs-allow-connection" data-key="' + esc( key ) + '">Allow ' + esc( c.label ) + ' setup</button>'
+				+ '<span class="description">' + reason + ' Allow it, connect a sandbox account, and later syncs keep the connection.</span></span>'
+			: '';
 		return '<label class="sbs-rule"><input type="checkbox" class="sbs-connection" value="' + esc( key ) + '" data-label="' + esc( c.label ) + '"' + ( ticked( key ) ? ' checked' : '' ) + '>'
 			+ '<span><strong>' + esc( c.label ) + '</strong><br>'
 			+ '<span class="description">' + esc( c.help ) + '</span><br>'
