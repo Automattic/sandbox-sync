@@ -16,7 +16,8 @@
  *   files_manifest  GET, bearer. File list (path/size/mtime) of one dir.
  *   progress        GET, bearer. Bounded live progress for manifest traversal.
  *   constants       GET names; POST exact selected values under a transfer grant.
- *   plugins         GET, bearer. Installed plugins (for selective sync).
+ *   plugins         GET, bearer. Installed plugins (for selective sync), the top-level
+ *                   layout of plugins/ and themes/, and where their links point (for a reset).
  *   uploads_scopes  GET, bearer. Year/month layout of uploads/ (scoped sync).
  *   sizes           POST, bearer. Size of a selection, before a sync starts (see Disk_Space).
  */
@@ -625,12 +626,29 @@ class Source_Endpoints {
 	// -- plugins --------------------------------------------------------------
 
 	/**
+	 * Answers the `plugins` action with plugins_answer().
+	 */
+	private static function handle_plugins() {
+		self::respond_json( self::plugins_answer() );
+	}
+
+	/**
 	 * Installed plugins on this site, so the sandbox can offer a per-plugin
 	 * sync selection, plus the top-level layout of plugins/ and themes/. An
 	 * entry this site runs as a symlink reaches no sandbox through a sync, and
 	 * the sandbox needs its name to keep a local build of the same package.
+	 *
+	 * For a reset the answer also carries 'reset_layout': this site's release
+	 * and where every top-level link of both directories points. The key comes
+	 * after the other two and is built apart from them (reset_layout()). When
+	 * it cannot be built it is left out, and 'plugins' and 'tops' are the same
+	 * with or without it. A sandbox that finds no such key refuses to reset
+	 * and syncs as usual.
+	 *
+	 * @return array [ 'plugins' => rows, 'tops' => [ 'plugins' => listing, 'themes' => listing ] ],
+	 *               and 'reset_layout' => Reset_Layout::live_payload() when the links could be read.
 	 */
-	private static function handle_plugins() {
+	private static function plugins_answer() {
 		if ( ! function_exists( 'get_plugins' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
@@ -654,15 +672,35 @@ class Source_Endpoints {
 			);
 		}
 
-		self::respond_json(
-			array(
-				'plugins' => $plugins,
-				'tops'    => array(
-					'plugins' => Files::top_level_listing( WP_CONTENT_DIR . '/plugins' ),
-					'themes'  => Files::top_level_listing( WP_CONTENT_DIR . '/themes' ),
-				),
-			)
+		$answer = array(
+			'plugins' => $plugins,
+			'tops'    => array(
+				'plugins' => Files::top_level_listing( WP_CONTENT_DIR . '/plugins' ),
+				'themes'  => Files::top_level_listing( WP_CONTENT_DIR . '/themes' ),
+			),
 		);
+
+		$layout = self::reset_layout();
+		if ( null !== $layout ) {
+			$answer['reset_layout'] = $layout;
+		}
+		return $answer;
+	}
+
+	/**
+	 * Where the top-level links of plugins/ and themes/ point, for a reset.
+	 * Anything thrown while the links are read is caught here, so that a sync
+	 * still gets the rest of the answer to the `plugins` action.
+	 *
+	 * @return array|null Reset_Layout::live_payload(); null when it could not be built.
+	 */
+	private static function reset_layout() {
+		try {
+			$layout = Reset_Layout::live_payload( WP_CONTENT_DIR );
+		} catch ( \Throwable $e ) {
+			return null;
+		}
+		return is_array( $layout ) ? $layout : null;
 	}
 
 	// -- files_manifest -------------------------------------------------------

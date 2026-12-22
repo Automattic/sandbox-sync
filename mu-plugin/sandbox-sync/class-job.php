@@ -186,9 +186,12 @@ class Job {
 	 * @param array  $options    Sync options (db, dirs, incremental, excluded/schema-only tables).
 	 * @param int    $user_id    Admin starting the job (their session survives the swap).
 	 * @param bool   $background Whether a cron worker should drive the job.
+	 * @param array  $fields     More top-level fields for the job to carry from its
+	 *                           first save on, such as the marker of a reset. None
+	 *                           of them replaces a field every job has.
 	 * @return array The job.
 	 */
-	public static function create( $options, $user_id, $background ) {
+	public static function create( $options, $user_id, $background, array $fields = array() ) {
 		delete_option( self::CANCEL_OPT );
 		$job = array(
 			'id'                     => substr( bin2hex( random_bytes( 8 ) ), 0, 12 ),
@@ -222,6 +225,8 @@ class Job {
 			'error'                  => '',
 			'error_info'             => null,
 		);
+		// The union keeps every field above as it is.
+		$job = $job + $fields;
 		self::save( $job );
 		self::begin_log_file( $job['id'] );
 		return $job;
@@ -245,6 +250,41 @@ class Job {
 	public static function get() {
 		$job = get_option( self::OPT );
 		return is_array( $job ) ? $job : null;
+	}
+
+	/**
+	 * The current job as the options table holds it now. WordPress answers
+	 * get_option() from the copy a process keeps once it has read or written
+	 * an option, so get() does not show what another worker stored since:
+	 * a new job, a step it ran, or that it removed the record. This is the
+	 * read for an answer that decides whether this process writes the record.
+	 *
+	 * @return array|null The current job, if any.
+	 */
+	public static function get_fresh() {
+		self::forget_cached_option( self::OPT );
+		return self::get();
+	}
+
+	/**
+	 * Drops what the object cache of this process holds of one option: its
+	 * value, and the note that it does not exist. The next get_option() reads
+	 * the row.
+	 *
+	 * @param string $name Option.
+	 * @return void
+	 */
+	private static function forget_cached_option( $name ) {
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( $name, 'options' );
+		}
+		if ( function_exists( 'wp_cache_get' ) && function_exists( 'wp_cache_set' ) ) {
+			$missing = wp_cache_get( 'notoptions', 'options' );
+			if ( is_array( $missing ) && isset( $missing[ $name ] ) ) {
+				unset( $missing[ $name ] );
+				wp_cache_set( 'notoptions', $missing, 'options' );
+			}
+		}
 	}
 
 	public static function save( $job ) {
@@ -325,7 +365,7 @@ class Job {
 			&& hash_equals( (string) $job['id'], (string) $lock['job_id'] )
 			&& (int) $lock['expires_at'] > time();
 
-		return array(
+		$state = array(
 			'id'               => $job['id'],
 			'status'           => $job['status'],
 			'background'       => $job['background'],
@@ -359,13 +399,33 @@ class Job {
 				? Connections::not_kept_notices( $job['connections'], Connections::clean_selection( isset( $job['options']['connections'] ) ? $job['options']['connections'] : null ) )
 				: array(),
 		);
+		// A reset also says that it is one, and what to tell the person once it
+		// stopped: what it changed in plugins/ and themes/, the entries it left
+		// alone, and whether a failed one put the layout back. An ordinary job
+		// has neither key.
+		if ( Sync_Runner::is_reset( $job ) ) {
+			$state['reset']         = true;
+			$state['reset_notices'] = Sync_Runner::reset_outcome_lines( $job );
+		}
+		return $state;
 	}
 
 	public static function request_cancel( $job_id ) {
 		update_option( self::CANCEL_OPT, (string) $job_id, false );
 	}
 
+	/**
+	 * Whether a cancellation of this job is asked for, as the options table
+	 * says now. The request is stored by another process than the worker,
+	 * and a worker that runs for the whole sync (`wp sandbox-sync run`) read
+	 * it as missing at its first checkpoint: answered from the copy that
+	 * process keeps, the request would never reach it.
+	 *
+	 * @param string $job_id Job id.
+	 * @return bool
+	 */
 	public static function is_cancel_requested( $job_id ) {
+		self::forget_cached_option( self::CANCEL_OPT );
 		return hash_equals( (string) $job_id, (string) get_option( self::CANCEL_OPT, '' ) );
 	}
 
@@ -441,6 +501,11 @@ class Job {
 		if ( ! is_array( self::$held_lock ) ) {
 			return false;
 		}
+		// The row is read, not the copy this process keeps of it: that copy
+		// is the lease as this process last wrote it, and compared with it a
+		// renewal in the same second answers true without asking the table,
+		// also once another worker has taken the lease.
+		self::forget_cached_option( self::SLICE_LOCK );
 		$current = get_option( self::SLICE_LOCK );
 		if ( ! self::same_lock( $current, self::$held_lock ) ) {
 			self::$held_lock = null;
@@ -476,6 +541,18 @@ class Job {
 		}
 		update_option( self::SLICE_LOCK, self::$held_lock, false );
 		return true;
+	}
+
+	/**
+	 * Whether this process holds a lease, as far as it knows: one it took
+	 * and has not released, and that no renewal found to be another's. It
+	 * does not ask the table, so a worker that another one took for dead
+	 * still gets true. Before a write, renew_slice_lock() is the test.
+	 *
+	 * @return bool
+	 */
+	public static function holds_slice_lock() {
+		return is_array( self::$held_lock );
 	}
 
 	public static function release_slice_lock() {

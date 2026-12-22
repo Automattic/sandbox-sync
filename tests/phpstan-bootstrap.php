@@ -15,6 +15,10 @@ if ( ! class_exists( 'WP_CLI' ) ) {
 		public static function add_command( ...$args ) {}
 		public static function confirm( ...$args ) {}
 		public static function error( ...$args ) {}
+		/** @return \stdClass */
+		public static function get_runner() {
+			return new \stdClass();
+		}
 		public static function log( ...$args ) {}
 		public static function line( ...$args ) {}
 		public static function success( ...$args ) {}

@@ -10,7 +10,7 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 |-----|----------|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Structure, design decisions, job/code flow |
 | [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) | Trust boundaries and controls |
-| [docs/RECOVERY.md](docs/RECOVERY.md) | Failed activation, guards, cleanup |
+| [docs/RECOVERY.md](docs/RECOVERY.md) | Failed activation, a reset that could not put an entry back, guards, cleanup |
 | [SECURITY.md](SECURITY.md) | Reporting and security notes |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Checks, protocol bumps, release gate |
@@ -32,6 +32,7 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 ### Sync engine
 
 - Selective DB + `plugins/` / `mu-plugins/` / `themes/` / `uploads/`.
+- [Reset sandbox](#reset-sandbox): one action that syncs everything and lays out `plugins/` and `themes/` like live's, symlinks included.
 - Incremental mode (**Skip unchanged tables and files**, on by default): file manifests + table `CHECKSUM TABLE` skips. A changed table or file is replaced with the live version, `posts`/`postmeta` post by post (row delta, below); sandbox edits in what is replaced are lost.
 - Background jobs (WP-Cron) or foreground UI/CLI slices with a fenced lease.
 - Cancel from sandbox; emergency `source-stop` on live.
@@ -49,7 +50,7 @@ One must-use plugin is installed on **both** the live site and each sandbox. The
 
 - Code dirs: staged, hashed, then activated (content-swap on hosts that cannot rename `plugins/` etc.).
 - Uploads: in-place + quarantine; year-streamed first baseline; per-partition cursor; adopt and full-audit modes.
-- Symlinks never followed, synced, overwritten, or deleted.
+- A sync never follows, syncs, overwrites or deletes a symlink. Only a [reset](#reset-sandbox) changes links, and only the links a managed host makes to its own builds of a plugin or theme.
 - Plugins and themes that only the sandbox has are kept. An entry of `plugins/` or `themes/` that is neither on live nor written by an earlier sync is left where it is, not copied or moved, so work done in it while a sync runs is not lost. A kept plugin that was active stays active. An entry live removes after a sync is still removed from the sandbox.
 - The first sync after upgrading to 0.2.0 has no record of earlier syncs yet, so it still removes what live does not have. A first sync limited to some plugins removes none: the unselected plugins only the sandbox has are kept, then and afterwards. The start confirmation in wp-admin and `wp sandbox-sync run` both name what that is before the sync starts. Where live's directory cannot be listed (an older release does not list its themes), they say that any sandbox-only entries go, without naming them.
 - A Newspack branch build installed on the sandbox is kept too, from the first sync. For a theme build this needs live to run 0.2.0 or later as well.
@@ -101,6 +102,53 @@ A "first sync" is counted per connection: a connection that no sync has recorded
 
 The tool knows no hub address. Without `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` in the sandbox's `wp-config.php`, each sync deactivates Newspack Manager, and the options say so. With it, Newspack Manager stays active across syncs while its tickbox is ticked.
 
+### Reset sandbox
+
+A reset makes the sandbox match live, plugin and theme versions included, and keeps what any sync keeps of the sandbox's own: its pairing, its connections and its admin email. It is one action with nothing to tick: **Reset sandbox from live** on Tools → Sandbox Sync, or `wp sandbox-sync run --reset`. Both run the same code on the sandbox.
+
+A sync alone cannot do this. It leaves every symlink as it is, and on a managed host most plugins and all themes are links to the host's own builds: `wp-content/plugins/<name>` reads `../../../wordpress/plugins/<name>/<build>`, where the build is `latest`, `alpha`, `canary`, `previous` or a version number. A sandbox on another release channel, or one that holds a branch build as a real folder, stays different from live however often it syncs.
+
+A reset is a sync of the database and all four directories that also lays out the top level of `plugins/` and `themes/` like live's. "Link to a build" below means a link whose text is exactly the one above, for that entry's own name:
+
+| Live has | The sandbox has | A reset |
+|----------|-----------------|---------|
+| a link to a build | a link to the same build | changes nothing |
+| a link to a build | a link to another build | re-points the sandbox link to the build live uses |
+| a link to a build | a real folder | replaces the folder with a link like live's, and removes a `<name>--symlink` link beside it |
+| a link to a build | nothing | creates the link |
+| a real folder | a link to a build | removes the link, and the sync brings live's folder. A `<name>--symlink` link beside it goes too, unless live has one |
+| a real folder or a file | a real folder, a file or nothing | does what any sync does: live's copy replaces it |
+| nothing | anything | does what any sync does: the entry is kept or removed like any plugin or theme only the sandbox has (see [Files](#files)) |
+
+The sandbox never writes a link text live sends. It takes the entry's name and the build from live's answer, checks both, writes the link itself, and requires that build to be on its own host. `mu-plugins/` and `uploads/` get no rule of their own, and a link only the sandbox has stays as it is.
+
+**What is left alone.** An entry a reset does not change safely is handled as a sync handles it, and named with the reason, in one sentence per reason:
+
+- The sandbox link, or the `--symlink` link beside the entry, does not point at the host's builds of that entry. A link to a development checkout is never replaced.
+- Live's link does not point at the host's builds of the entry.
+- The sandbox's host does not hold the build live uses. On a sandbox with none of those builds, such as a local one, that is every link of live's: the reset still syncs everything, and changes no link.
+- The sandbox folder is a Git checkout (it holds a `.git`). Remove the folder or its `.git` to let a reset replace it.
+- One site has a link where the other has a file.
+- The `<name>--symlink` entry beside it is a real folder or a file, on either site.
+- The name holds a character other than a letter, a digit, `.`, `_` or `-`.
+- Live reports a folder but delivers no file for it.
+
+**The options are fixed.** A reset reads nothing from the sync form, and `--reset` takes no flag that selects or tunes what a sync does. It runs with every table (none excluded, the default schema-only tables), every plugin, all uploads periods, **Skip unchanged tables and files** on, the default safety rules, every sandbox connection kept, no `wp-config.php` constant replicated, and neither uploads rescan nor adopt. Kept means what it means for any sync: a connection no earlier sync recorded is erased (see [Sandbox connections](#sandbox-connections)), and the check names it. So a reset blocks outbound requests again on a sandbox that had **Block outbound HTTP requests** unticked, and removes the constants an earlier sync replicated from live. The next sync that asks for either brings it back. A reset is not remembered: the sync form opens with the same options as before it.
+
+**Both sites on the same version.** A reset is refused unless live and the sandbox run the same Sandbox Sync version. Live says where its links point from this version on, and a sync of `mu-plugins/` copies live's Sandbox Sync to the sandbox, so the rest of the reset, and a rollback, may run live's copy. A live site that cannot list its `plugins/` or `themes/`, or read one of their links, does not say where they point either, and is refused in the same words: the refusal names both causes.
+
+**Before it starts.** On the page, the first press of **Reset sandbox from live** only checks. Under the button it shows what a reset started now would change ("Reset: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone"), the entries left alone, a connection it erases because no earlier sync recorded it, what a first reset removes, and the free space comparison. A second press within about three minutes opens the confirmation and starts the reset, in the background. A sync that starts or ends in between makes the next press check again. `wp sandbox-sync run --reset` prints the same sentences before its prompt, also with `--yes` and `--dry-run`.
+
+The sandbox decides again when the reset starts, when it plans each directory, and right before it changes the links. A reset whose answer differs from the one that was shown is not started ("What a reset would change is different now. Check again."). One that finds an entry changed later, on either site, stops before it moves anything.
+
+**The first reset.** Plugins and themes only the sandbox has are kept by a reset as by any sync, which needs the record an earlier sync left. On a sandbox where no sync has recorded `plugins/` or `themes/` yet, a reset removes them, as a first full sync does, and says so before it starts, in the words a sync uses.
+
+**A closed sandbox.** After a failed sync left the sandbox closed (see [docs/RECOVERY.md](docs/RECOVERY.md)), a reset is one of the syncs that open it again. As for any sync there, nothing is skipped as unchanged and every connection is erased. The check says so.
+
+**Afterwards.** The job log, the sync history and the command line give the counts and the entries left alone. A reset that fails or is cancelled puts every link and folder back, and says "The plugin and theme layout was restored." What a reset replaced is deleted when it completes, not before. If an entry cannot be put back, the reset names the directory and the two directories under `wp-content/` that hold what it moved, and no sync or reset starts until that entry is back ([docs/RECOVERY.md](docs/RECOVERY.md#a-reset-that-could-not-put-an-entry-back)).
+
+`scripts/reset-sandbox.sh` is something else: a development script that wipes a local test site so that it can be paired again (see [Repeatable loop](#repeatable-loop)).
+
 ---
 
 ## UI (Tools → Sandbox Sync)
@@ -125,8 +173,9 @@ The tool knows no hub address. Without `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` in
   - The plugin picker shows the sandbox version next to the live version where they differ, marks plugins that are symlinks on the sandbox as kept (the live copy is skipped), and names the sandbox's release channel: Release, Alpha, Canary, or a branch build. The start confirmation and the sync history carry the counts.
   - Sandbox connections: which of the sandbox's own connections to keep, where the last sync left each, and the action that opens a service for setup.
   - Safety rule checkboxes.
-  - The form opens with the options of the last sync started on this page. A sync started with `wp sandbox-sync run` does not change them. A line above it says so, and whether they are the defaults, with **Reset to defaults**. A plugin or uploads selection of all stays all, so a plugin or period live adds later is ticked; a selection of some ticks only those, and live's new entries stay unticked. A safety rule or connection added in a later release opens with its default. The uploads rescan and adopt boxes are not remembered. Safety rules that are off and connections set to erase are named in a warning under that line, and their sections open. While live's plugin, uploads or constants list is still loading, or after it failed to load, a remembered selection in it cannot be applied, and the page refuses to start the sync until the list is shown or the form is reset. A database copied to another host does not bring the options along: the form there opens with the defaults.
+  - The form opens with the options of the last sync started on this page. A sync started with `wp sandbox-sync run` does not change them, and neither does a reset. A line above it says so, and whether they are the defaults, with **Use the default options**. A plugin or uploads selection of all stays all, so a plugin or period live adds later is ticked; a selection of some ticks only those, and live's new entries stay unticked. A safety rule or connection added in a later release opens with its default. The uploads rescan and adopt boxes are not remembered. Safety rules that are off and connections set to erase are named in a warning under that line, and their sections open. While live's plugin, uploads or constants list is still loading, or after it failed to load, a remembered selection in it cannot be applied, and the page refuses to start the sync until the list is shown or **Use the default options** is chosen. A database copied to another host does not bring the options along: the form there opens with the defaults.
 - Start sync (with confirmation), live progress + step log, Cancel. The job panel shows a running sync, and the one that just ended until the page is reloaded; earlier syncs are in the history.
+- **Reset sandbox from live**, in its own section under the sync options: the first press checks what a reset would change and shows it under the button, the second starts it after a short confirmation (see [Reset sandbox](#reset-sandbox)). Nothing ticked in the sync options applies to it.
 - Free disk space: the line under the Start button compares the selected files with free space on the sandbox, when the page opens and shortly after the selection changes. When they do not fit, Start shows a notice on the page instead of the confirmation, with a Start anyway button that opens the usual confirmation. The start request compares again on the server.
 - Sync history with per-job log **View**.
 
@@ -136,7 +185,7 @@ While the activation guard is up, the frontend returns 503; this admin screen an
 
 ## CLI (`wp sandbox-sync`)
 
-Run on the appropriate site (`--path=`). `run` reads only the flags it is given, never the options the wp-admin form remembers, so a script gives the same run every time; the options of a run it starts become the ones the form opens with. Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default), with any plugin selection, uploads scope, excluded tables, replicated constants, and the connections it erases.
+Run on the appropriate site (`--path=`). `run` reads only the flags it is given, never the options the wp-admin form remembers, so a script gives the same run every time, and a run it starts does not change the options the form opens with. Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default), with any plugin selection, uploads scope, excluded tables, replicated constants, and the connections it erases.
 
 | Command | Role | Purpose |
 |---------|------|---------|
@@ -144,6 +193,7 @@ Run on the appropriate site (`--path=`). `run` reads only the flags it is given,
 | `connect <url> <key>` | Sandbox | Pair with live |
 | `mark-sandbox` / `mark-sandbox --off` | Sandbox | Direction flag |
 | `run` | Sandbox | Run a sync (foreground slices) |
+| `run --reset` | Sandbox | [Reset the sandbox](#reset-sandbox) from live (foreground slices) |
 | `status` | Either | Connection, flag, job, paired sandboxes, where the last sync left each sandbox connection |
 | `cancel` | Sandbox | Cooperative cancel |
 | `cleanup` | Sandbox | Clear a finished/failed job and work dirs |
@@ -159,6 +209,8 @@ Run on the appropriate site (`--path=`). `run` reads only the flags it is given,
 | `source-constants` | Sandbox | List replicable wp-config names |
 
 **`run` flags:** `--db-only`, `--files-only`, `--skip-uploads`, `--full`, `--audit-uploads`, `--adopt-uploads`, `--exclude-tables=`, `--schema-only-tables=`, `--plugins=`, `--uploads=`, `--constants=`, `--safety=`, `--no-safety`, `--erase-connections=`, `--skip-disk-check` (start even when the selected files do not fit), `--dry-run` (also prints the disk space figures), `--yes`, `--user=<login>` (preserve that admin across DB swap).
+
+**`run --reset`** takes `--yes`, `--dry-run` and `--skip-disk-check` only, besides `--user=<login>`. Any other flag of `run` is refused before live is contacted, and the refusal names the flag. What the reset would change prints before the prompt, and what it did once it stops: the counts, a warning for each reason an entry was left alone, then the result. `source-plugins` describes a sync, not a reset.
 
 `run` and `run --dry-run` print the disk space figures before the prompt. A run that cannot fit stops there with an error, before any step, unless `--skip-disk-check` is given.
 
@@ -192,7 +244,7 @@ On WP Cloud, free space is not compared: each site has a disk quota that PHP can
 
 When `uploads/` is on another filesystem than `wp-content/`, what uploads grow by is compared with the free space of `uploads/`, and the rest with `wp-content/`. Live stops counting after 20 seconds and the sandbox after 15. A count cut short is a minimum: the sync is refused only when even that does not fit, and otherwise the figures say "at least" and that the check is incomplete. Live counts one selection at a time: when it is busy, the sandbox asks once more after five seconds. The emergency stop ends a count. When live's release does not report sizes, or live does not answer, the size is unknown and nothing is refused. The checks made while files are copied still run either way.
 
-To start a sync the comparison refuses, press Start anyway in the notice on the page, or run the command again with `--skip-disk-check`.
+To start a sync the comparison refuses, press Start anyway in the notice on the page, or run the command again with `--skip-disk-check`. A reset is compared as the full sync it is, with its fixed options; its refusal shows under **Reset sandbox from live** with a Reset anyway button, and on the command line `--skip-disk-check` goes with `--reset`.
 
 To try the refusal on a sandbox with plenty of space, define `SANDBOX_SYNC_TEST_FREE_SPACE` (a positive number of bytes) in the sandbox's `wp-config.php`, for example `wp config set SANDBOX_SYNC_TEST_FREE_SPACE 10485760 --raw --type=constant`. It is for testing only: the comparison before a sync reads it instead of the disk, and says "simulated" next to the figure. `false`, `0` or an empty string leave it off. The checks made while files are copied ignore it. Remove it with `wp config delete SANDBOX_SYNC_TEST_FREE_SPACE`.
 
@@ -232,10 +284,13 @@ scripts/pair.sh
 
 `reset-sandbox.sh` / `pair.sh` accept another site name under `dev/sites/` (e.g. `qa`). Resetting `live` is refused.
 
+`reset-sandbox.sh` is not [Reset sandbox](#reset-sandbox). The script reinstalls the WordPress database of a local test site and wipes its plugins, mu-plugins and uploads that are not symlinks, so the site comes out unpaired. Reset sandbox is the plugin's own action, and makes a paired sandbox match live.
+
 ### Tests and release
 
 ```bash
 php tests/run-tests.php          # dependency-free suite
+node tests/test-admin-script.js  # the admin page script, without a browser
 composer install && composer check
 scripts/build-release.sh         # sandbox-sync-<version>.tar.gz
 ```
@@ -325,6 +380,8 @@ Define `NEWSPACK_GOOGLE_OAUTH_PROXY_OVERRIDE` in the sandbox's `wp-config.php`, 
 
 A release channel chosen on the sandbox (Alpha, Canary or a branch build) stays across syncs, and the plugin picker names it. Install a branch build before the first sync: after it, **Block outbound HTTP requests** blocks the download.
 
+A [reset](#reset-sandbox) is the exception: it puts each plugin and theme on the build live uses, so the sandbox ends on live's release channel. A branch build live does not have gives way to live's link, with the `--symlink` link beside it. A folder that is a Git checkout is not replaced by live's link. Where live has a real folder of that name, live's copy replaces it as in any sync.
+
 ---
 
 ## Layout
@@ -332,8 +389,8 @@ A release channel chosen on the sandbox (Alpha, Canary or a branch build) stays 
 ```
 mu-plugin/          Plugin loader + classes (see docs/ARCHITECTURE.md)
 scripts/            install, seed, pair, reset, build-release
-fixtures/           Seed content and headless job helpers
-tests/              PHP unit suite (php tests/run-tests.php)
+fixtures/           Seed content, headless job helpers, and the fixtures the integration workflow runs
+tests/              PHP unit suite (php tests/run-tests.php) and the admin page script test
 docs/               Architecture, compatibility, threat model, recovery
 ```
 
@@ -349,6 +406,10 @@ docs/               Architecture, compatibility, threat model, recovery
 - The disk space comparison before a sync leaves out the database, and can let through a sync that still runs out of space part-way: it compares the least the sync can need (a file changed without changing size is not seen), and files live adds during the run, uploads replaced or removed (removed ones wait in a quarantine until the sync ends) and working archives are not counted. The checks made while files are copied stop such a sync as before.
 - A kept sandbox-only plugin or theme keeps its files, and a plugin its activation. Its settings come from live with the database and its activation routine does not run again, so a plugin that sets up roles, schedules or rewrite rules when activated may need to be deactivated and activated once. The active theme is always live's. `mu-plugins/` keeps nothing.
 - A plugin the sandbox holds as a symlink keeps its files, but takes live's activation state.
+- A reset lays out `plugins/` and `themes/` only. It creates or re-points no `<name>--symlink` link to mirror a branch build on live, and leaves a link only the sandbox has as it is.
+- A reset can only link to a build the sandbox's own host holds. Where the host holds none, as on a local sandbox, it runs as a full sync and changes no link.
+- The free space comparison before a reset does not count a folder of live's that takes the place of a sandbox link. The checks made while files are copied do.
+- A reset has no uploads rescan. After files were written to live's uploads outside WordPress, run a sync with **Rescan all selected uploads folders** ticked (see [Uploads periods](#uploads-periods)).
 - A plugin installed while a sync runs keeps its files. If it was activated before the sync replaced the database, it is inactive afterwards and has to be activated again.
 - The record of what a sync wrote lives in the sandbox database. If that database is replaced outside a sync, the next sync behaves like a first one.
 - A kept Jetpack connection keeps a user's token only when that user has the same ID and login on live. Connect Jetpack with such a user, or reconnect after a sync. Publicize, subscriptions and enhanced distribution stay off.

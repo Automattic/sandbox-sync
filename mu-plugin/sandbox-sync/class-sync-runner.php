@@ -30,6 +30,7 @@ defined( 'ABSPATH' ) || exit;
 class Sync_Runner {
 	use Sync_Runner_Database;
 	use Sync_Runner_Files;
+	use Sync_Runner_Reset;
 
 	const OPT_LAST_REPORT = 'sandbox_sync_last_report';
 	const OPT_HISTORY     = 'sandbox_sync_history';
@@ -456,9 +457,12 @@ class Sync_Runner {
 	 * skip_disk_check in the options is the person's choice to start anyway.
 	 * A comparison made in the last minutes for the same selection is reused.
 	 *
+	 * @param array $options Sync options, as given.
+	 * @param bool  $reset   Whether the start is a reset's. Only the wording of the
+	 *                       refusal differs: what is measured comes from the options.
 	 * @return \WP_Error|null disk_space_short, with the check() result as data.
 	 */
-	public static function disk_refusal( $options ) {
+	public static function disk_refusal( $options, $reset = false ) {
 		if ( ! empty( $options['skip_disk_check'] ) ) {
 			return null;
 		}
@@ -466,7 +470,7 @@ class Sync_Runner {
 		if ( 'short' !== $result['status'] ) {
 			return null;
 		}
-		return new \WP_Error( 'disk_space_short', Disk_Space::refusal( $result, 'start' ), $result );
+		return new \WP_Error( 'disk_space_short', Disk_Space::refusal( $result, 'start', $reset ), $result );
 	}
 
 	/**
@@ -620,14 +624,24 @@ class Sync_Runner {
 	/**
 	 * Creates a new sync job after checking the direction guardrails.
 	 *
-	 * @param array  $options    Partial options, merged over defaults.
+	 * @param array  $options    Partial options, merged over defaults. For a reset,
+	 *                           only 'fingerprint' and 'skip_disk_check' are read
+	 *                           (reset_start()).
 	 * @param bool   $background Schedule the cron worker.
 	 * @param int    $user_id    Admin whose session survives the swap.
 	 * @param string $via        'page' or 'cli': where the sync was started.
-	 *                           Only a start from the page is remembered.
+	 *                           'reset': a reset, wherever it was started. Only
+	 *                           a sync started from the page is remembered.
 	 * @return array|\WP_Error The created job.
 	 */
 	public static function start_job( $options, $background, $user_id, $via = 'page' ) {
+		// A start may first have to finish putting back the directories of
+		// the sync before it, under the lease, in the request of a page. That
+		// can take minutes. A request the server ends for its time limit, or
+		// because the browser went away, runs no clean-up: the lease would
+		// stay taken, and refuse every start and clean-up until it expires.
+		set_time_limit( 0 );
+		ignore_user_abort( true );
 		$refusal = self::sync_refusal();
 		if ( is_wp_error( $refusal ) ) {
 			return $refusal;
@@ -639,7 +653,18 @@ class Sync_Runner {
 		if ( is_wp_error( $running ) ) {
 			return $running;
 		}
-		$refusal = self::disk_refusal( $options );
+		// A reset decides what it would change before anything is measured,
+		// and runs with its own options in place of the request's.
+		$reset   = null;
+		$request = $options;
+		if ( 'reset' === $via ) {
+			$reset = self::reset_start( $request );
+			if ( is_wp_error( $reset ) ) {
+				return $reset;
+			}
+			$options = $reset['options'];
+		}
+		$refusal = self::disk_refusal( $options, null !== $reset );
 		if ( is_wp_error( $refusal ) ) {
 			return $refusal;
 		}
@@ -649,17 +674,36 @@ class Sync_Runner {
 		}
 
 		try {
-			$existing = Job::get();
+			// Read from the table: the copy this process kept from the test
+			// above is older than the lock, and another start may have
+			// created a job in between.
+			$existing = Job::get_fresh();
 			if ( Job::is_active( $existing ) ) {
 				$running = self::running_refusal( $existing );
 				if ( is_wp_error( $running ) ) {
 					return $running;
 				}
 				// Dead job (no heartbeat for a long time): mark failed, clean up, move on.
-				$existing['status'] = Job::S_FAILED;
-				$existing['error']  = 'Job abandoned (no heartbeat).';
-				$existing['error_info'] = Error_Info::from_wp_error( new \WP_Error( 'job_abandoned', $existing['error'] ) );
-				Job::save( $existing );
+				// A sync its record says is final is not stored as failed first:
+				// it is completed below, and a start killed in between would
+				// leave a sync that went through reading as abandoned.
+				if ( ! self::sync_is_final( $existing ) ) {
+					$existing['status']     = Job::S_FAILED;
+					$existing['error']      = 'Job abandoned (no heartbeat).';
+					$existing['error_info'] = Error_Info::from_wp_error( new \WP_Error( 'job_abandoned', $existing['error'] ) );
+					// A worker that stopped while it put the directories back for
+					// a step that failed noted the error of that step
+					// (note_rolling_back()). It says why the sync stopped, which
+					// "abandoned" does not, so the job keeps it.
+					$begun = isset( $existing['rolling_back'] ) && is_array( $existing['rolling_back'] ) ? $existing['rolling_back'] : array();
+					if ( empty( $begun['cancelled'] ) && isset( $begun['error'] ) && is_string( $begun['error'] ) && '' !== $begun['error'] ) {
+						$existing['error'] = $begun['error'];
+						if ( isset( $begun['error_info'] ) && is_array( $begun['error_info'] ) ) {
+							$existing['error_info'] = $begun['error_info'];
+						}
+					}
+					Job::save( $existing );
+				}
 				$rolled_back = self::rollback_database( $existing );
 				if ( is_wp_error( $rolled_back ) || ! self::complete_finished_sync( $existing ) ) {
 					if ( self::must_stay_closed( $existing, $rolled_back ) ) {
@@ -671,13 +715,74 @@ class Sync_Runner {
 						return new \WP_Error( $existing['error_info']['code'], $existing['error'] . ' ' . $existing['error_info']['remediation'] );
 					}
 					self::rollback_file_dirs( $existing );
+					if ( ! Job::renew_slice_lock() ) {
+						return new \WP_Error( 'job_start_busy', 'Another worker took over while the abandoned sync was being rolled back. Retry shortly.' );
+					}
 					Client::end_transfer_session();
+					// Live can take minutes to answer, longer than the start
+					// lock lasts.
+					if ( ! Job::renew_slice_lock() ) {
+						return new \WP_Error( 'job_start_busy', 'Another worker took over while the abandoned sync was being rolled back. Retry shortly.' );
+					}
 					if ( empty( $existing['kept_closed'] ) ) {
 						self::lift_guards( $existing );
 					}
 					self::drop_working_tables( $existing );
 					self::write_report( $existing, $existing['status'] );
 				}
+			}
+			// A job that is over may still own the traffic guard: the clean-up
+			// that stored it as failed was stopped before it lifted the guard.
+			// Its record no longer reads as running, so the takeover above
+			// passed it by, and the guard would keep the site closed to
+			// visitors and refuse the new sync the guard it asks for. It is
+			// lifted here, as a clean-up lifts it, also when this start is
+			// refused below. It stays when the sandbox was left closed, and
+			// when the record does not say that the database is back.
+			if (
+				is_array( $existing ) && ! empty( $existing['id'] )
+				&& in_array( $existing['status'], array( Job::S_FAILED, Job::S_CANCELLED ), true )
+				&& empty( $existing['kept_closed'] ) && null === self::left_swapped()
+				&& ( empty( $existing['db_swap']['state'] ) || 'rolled_back' === $existing['db_swap']['state'] )
+			) {
+				Safety::end_activation_guard( $existing['id'] );
+			}
+			// A sync that failed or was cancelled may still list working
+			// directories: its worker stopped while it put them back, or the
+			// takeover above could not put one back whole. Its record is the
+			// only account of where the rollback copies are, so the rollback
+			// is finished before a job of any kind replaces that record. While
+			// a copy still holds an entry that cannot be put back, nothing
+			// starts: the refusal names the copy.
+			if ( is_array( $existing ) && ! empty( $existing['working_dirs'] ) && in_array( $existing['status'], array( Job::S_FAILED, Job::S_CANCELLED ), true ) ) {
+				$finished = self::finish_file_rollback( $existing );
+				if ( is_wp_error( $finished ) ) {
+					return 'lease_lost' === $finished->get_error_code() ? new \WP_Error( 'job_start_busy', 'Another worker took over while the sync before this one was being rolled back. Retry shortly.' ) : $finished;
+				}
+			}
+			// A reset that stopped may still hold entries of plugins/ and
+			// themes/ moved, and its record is the only account of them. They
+			// are put back before a job of any kind replaces that record. When
+			// one cannot be, nothing starts: the refusal says where it is.
+			if ( is_array( $existing ) && ! empty( $existing['reset_links'] ) ) {
+				$put_back = self::undo_abandoned_reset( $existing );
+				if ( is_wp_error( $put_back ) ) {
+					return $put_back;
+				}
+			}
+			// A reset decides again here, from the answer live already gave.
+			// The first decision is older than the disk comparison, and than
+			// the directories the takeover above puts back for the sync it
+			// ends. Nothing from here to the job's first save changes
+			// plugins/ or themes/, so this decision is the one the job
+			// records. A start that was handed the fingerprint of a check is
+			// refused when the decision no longer matches it.
+			if ( null !== $reset ) {
+				$reset = self::reset_start( $request, $reset['response'] );
+				if ( is_wp_error( $reset ) ) {
+					return $reset;
+				}
+				$options = $reset['options'];
 			}
 			// A failed sync left the sandbox closed. Only a sync that replaces
 			// the database puts it right: it takes over the traffic guard and
@@ -703,7 +808,8 @@ class Sync_Runner {
 			}
 
 			Client::reset_transfer_session();
-			$job                           = Job::create( $clean, $user_id, $background );
+			// A reset is stored as one from the job's first save on.
+			$job                           = Job::create( $clean, $user_id, $background, null !== $reset ? self::reset_job_fields( $reset['preview'] ) : array() );
 			$job['runtime_guard_previous'] = Safety::engage_runtime_guard( $connection['source_url'] );
 			if ( null !== $closed ) {
 				$job['inherited_closed'] = implode( ', ', self::kept_job_ids( $closed ) );
@@ -731,12 +837,16 @@ class Sync_Runner {
 					$background ? 'background' : 'foreground'
 				)
 			);
+			if ( null !== $reset ) {
+				Job::log( $job, Reset_Layout::describe( $reset['preview']['counts'] ) . '.' );
+			}
 			Job::save( $job );
 			// The form opens with these next time. Kept in an option that
 			// survives the swap (Auth::preserved_option_names()). A command-
 			// line run is left out, so a script cannot change what the page
-			// opens with.
-			if ( 'cli' !== $via ) {
+			// opens with. So is a reset: its options are fixed, and are not
+			// the choices to open the form with.
+			if ( 'cli' !== $via && 'reset' !== $via ) {
 				Remembered_Options::remember( $clean, $background );
 			}
 
@@ -751,7 +861,21 @@ class Sync_Runner {
 	}
 
 	/**
-	 * Cancels the active job and drops working tables.
+	 * Asks the active job to stop: stores the request, which a worker reads
+	 * at its next safe checkpoint, and tells live to abort what it is
+	 * sending. The worker that takes the request rolls the job back.
+	 *
+	 * The request is stored in an option of its own. Telling live can take
+	 * seconds, and a worker writes to the record of the job meanwhile: what
+	 * it notes of a rollback under way, or the job as cancelled once it has
+	 * carried the request out. So the record is read again after live was
+	 * told, and only the mark of the request and its line of the log are
+	 * added to it, as note_rolling_back() adds its note. Nothing is written
+	 * to a job that has ended since: saved over, it would read as running
+	 * again.
+	 *
+	 * @return array|\WP_Error The job as it is stored now, or as it was read first when its
+	 *                         record was removed or replaced since. no_job when no sync runs.
 	 */
 	public static function cancel_job() {
 		$job = Job::get();
@@ -760,18 +884,35 @@ class Sync_Runner {
 		}
 		Job::request_cancel( $job['id'] );
 		$job['cancel_requested'] = true;
-		$source_cancelled = Client::request_transfer_cancel();
-		if ( is_wp_error( $source_cancelled ) ) {
-			Job::log( $job, 'Cancellation requested locally; the live abort signal was not acknowledged (' . $source_cancelled->get_error_message() . '). The worker will still stop at its next safe checkpoint.' );
-		} else {
-			Job::log( $job, 'Cancellation requested locally and signalled to the live source; active source traversal will stop cooperatively.' );
+		$source_cancelled        = Client::request_transfer_cancel();
+		$stored                  = Job::get_fresh();
+		if ( ! is_array( $stored ) || ! isset( $stored['id'] ) || $stored['id'] !== $job['id'] ) {
+			return $job;
 		}
-		Job::save( $job );
+		if ( ! Job::is_active( $stored ) ) {
+			return $stored;
+		}
+		$stored['cancel_requested'] = true;
+		if ( is_wp_error( $source_cancelled ) ) {
+			Job::log( $stored, 'Cancellation requested locally; the live abort signal was not acknowledged (' . $source_cancelled->get_error_message() . '). The worker will still stop at its next safe checkpoint.' );
+		} else {
+			Job::log( $stored, 'Cancellation requested locally and signalled to the live source; active source traversal will stop cooperatively.' );
+		}
+		Job::save( $stored );
 		self::schedule_worker();
-		return $job;
+		return $stored;
 	}
 
 	private static function finalize_cancel( &$job ) {
+		// A worker that stalled for longer than its lease lasts was taken for
+		// dead, and nothing in its own process says so: the table is asked
+		// (Job::renew_slice_lock()), here and after each call below that can
+		// take that long. Once the lease is another worker's, the job and its
+		// record are that worker's, and this one writes nothing more.
+		if ( ! Job::renew_slice_lock() ) {
+			$job = Job::get();
+			return;
+		}
 		$job['status']           = Job::S_CANCELLED;
 		$job['cancel_requested'] = false;
 		$job['finished_at']      = time();
@@ -780,8 +921,23 @@ class Sync_Runner {
 		if ( ! is_wp_error( $db_rolled ) && self::complete_finished_sync( $job ) ) {
 			return;
 		}
+		if ( ! Job::renew_slice_lock() ) {
+			$job = Job::get();
+			return;
+		}
+		self::note_rolling_back( $job, true );
 		$rolled = self::rollback_file_dirs( $job );
-		$session_closed          = Client::end_transfer_session();
+		if ( ! Job::renew_slice_lock() ) {
+			// Another worker took the job over, and the record is its to write.
+			$job = Job::get();
+			return;
+		}
+		$session_closed = Client::end_transfer_session();
+		// Live can take minutes to answer.
+		if ( ! Job::renew_slice_lock() ) {
+			$job = Job::get();
+			return;
+		}
 		Job::log( $job, sprintf( 'Job cancelled at a safe checkpoint; %d database table(s) and %d file directorie(s) rolled back.', is_wp_error( $db_rolled ) ? 0 : $db_rolled, $rolled ) );
 		if ( is_wp_error( $db_rolled ) ) {
 			$job['status'] = Job::S_FAILED;
@@ -799,8 +955,137 @@ class Sync_Runner {
 			Job::log( $job, 'SOURCE TRANSFER SESSION RELEASE FAILED (it will expire automatically): ' . $session_closed->get_error_message() );
 		}
 		Job::clear_cancel_request();
+		unset( $job['rolling_back'] );
+		if ( self::save_own_record( $job ) ) {
+			self::write_report( $job, $job['status'] );
+		}
+	}
+
+	/**
+	 * Notes in the stored record of a job that still reads as running that
+	 * its directories are being put back, right before the first of them
+	 * is touched. A sync with no database swap is stored as failed or
+	 * cancelled only once its rollback is over. A worker killed before
+	 * that leaves a record that reads as running on directories that are
+	 * no longer as its steps left them, and the next slice would run the
+	 * step again. With the note, that slice ends the job the way the
+	 * first worker was ending it (process_slice()).
+	 *
+	 * Only that key is written. Status, steps and cursor stay as stored,
+	 * as for note_swap_cleared(): as the table holds them, not as this
+	 * process last read them. The caller has just renewed its lease.
+	 *
+	 * @param array $job       Job, as the worker holds it: failed, or being cancelled.
+	 * @param bool  $cancelled Whether the job is being cancelled.
+	 * @return void
+	 */
+	private static function note_rolling_back( $job, $cancelled ) {
+		if ( empty( $job['working_dirs'] ) && empty( $job['reset_links'] ) ) {
+			return;
+		}
+		$stored = Job::get_fresh();
+		if ( ! Job::is_active( $stored ) || ! isset( $stored['id'], $job['id'] ) || $stored['id'] !== $job['id'] ) {
+			return;
+		}
+		$stored['rolling_back'] = array(
+			'cancelled'  => (bool) $cancelled,
+			'error'      => $cancelled ? '' : (string) $job['error'],
+			'error_info' => $cancelled ? null : $job['error_info'],
+		);
+		Job::save( $stored );
+	}
+
+	/**
+	 * Saves a job at the end of its failure or cancellation, unless the
+	 * stored record is no longer its own: a worker that stalled may come
+	 * back after another runner replaced or removed the record. The record
+	 * is read from the table (Job::get_fresh()): the copy this process
+	 * keeps is the one it last wrote, which always names its own job.
+	 *
+	 * @param array $job Job.
+	 * @return bool Whether it was saved.
+	 */
+	private static function save_own_record( $job ) {
+		$stored = Job::get_fresh();
+		if ( ! is_array( $stored ) || ! isset( $stored['id'], $job['id'] ) || $stored['id'] !== $job['id'] ) {
+			return false;
+		}
 		Job::save( $job );
-		self::write_report( $job, $job['status'] );
+		return true;
+	}
+
+	/**
+	 * Ends a job one of whose steps failed: puts its database and its
+	 * directories back, keeps the sandbox closed when the database cannot
+	 * be put back, and stores the job as failed with its report.
+	 *
+	 * @param array      $job        Job.
+	 * @param int        $index      The step that failed.
+	 * @param string     $message    Its error message.
+	 * @param array|null $error_info Error_Info::from_wp_error() of its error.
+	 * @param-out array|null $job
+	 * @return bool False when the lease is another worker's, found before anything was
+	 *              put back, while the directories were, or once live was told that
+	 *              the transfer is over: the job is then the stored record, or null
+	 *              when none is left, and nothing more was written for it.
+	 */
+	private static function end_failed_job( &$job, $index, $message, $error_info ) {
+		// As for finalize_cancel(): a step can fail in a worker that another
+		// one took for dead meanwhile, and the job is then that worker's. The
+		// table is asked here, and after each call below that can outlast a
+		// lease.
+		if ( ! Job::renew_slice_lock() ) {
+			$job = Job::get();
+			return false;
+		}
+		$job['steps'][ $index ]['status']  = 'failed';
+		$job['steps'][ $index ]['message'] = $message;
+		$job['status']                     = Job::S_FAILED;
+		$job['error']                      = $message;
+		$job['error_info']                 = $error_info;
+		$job['finished_at']                = time();
+		Job::log( $job, 'FAILED: ' . $message );
+		$db_rolled = self::rollback_database( $job );
+		if ( is_wp_error( $db_rolled ) ) {
+			Job::log( $job, 'DATABASE ROLLBACK FAILED: ' . $db_rolled->get_error_message() );
+		} elseif ( self::complete_finished_sync( $job ) ) {
+			return true;
+		}
+		if ( ! Job::renew_slice_lock() ) {
+			$job = Job::get();
+			return false;
+		}
+		self::note_rolling_back( $job, false );
+		$rolled = self::rollback_file_dirs( $job );
+		if ( ! Job::renew_slice_lock() ) {
+			$job = Job::get();
+			return false;
+		}
+		$session_closed = Client::end_transfer_session();
+		// Live can take minutes to answer.
+		if ( ! Job::renew_slice_lock() ) {
+			$job = Job::get();
+			return false;
+		}
+		if ( self::must_stay_closed( $job, $db_rolled ) ) {
+			self::keep_sandbox_closed( $job, $db_rolled );
+		} else {
+			self::lift_guards( $job );
+		}
+		if ( $rolled > 0 ) {
+			Job::log( $job, sprintf( 'Rolled back %d activated file directorie(s).', $rolled ) );
+		}
+		if ( is_wp_error( $session_closed ) ) {
+			Job::log( $job, 'SOURCE TRANSFER SESSION RELEASE FAILED (it will expire automatically): ' . $session_closed->get_error_message() );
+		}
+		if ( ! is_wp_error( $db_rolled ) ) {
+			self::drop_working_tables( $job );
+		}
+		unset( $job['rolling_back'] );
+		if ( self::save_own_record( $job ) ) {
+			self::write_report( $job, 'failed' );
+		}
+		return true;
 	}
 
 	/**
@@ -908,19 +1193,42 @@ class Sync_Runner {
 	}
 
 	/**
-	 * A job asked to stop, or found failed or abandoned, whose swap turns
-	 * out finalized had finished: the finalize step dropped the backups
-	 * and the worker stopped before saving. Nothing may be rolled back
-	 * then, files included: the rest of finalize runs, and the job is
-	 * recorded as done.
+	 * Whether the finalize step made a sync final: it dropped the database
+	 * backups (the swap is 'finalized'), or it stored `files_final` before
+	 * it deleted the first rollback copy. From either point on, the tables
+	 * and the copies a rollback would read may be gone, or half deleted,
+	 * so nothing of the sync is put back.
+	 *
+	 * @param mixed $job Job.
+	 * @return bool
+	 */
+	private static function sync_is_final( $job ) {
+		if ( ! is_array( $job ) ) {
+			return false;
+		}
+		return ! empty( $job['files_final'] ) || ( isset( $job['db_swap']['state'] ) && 'finalized' === $job['db_swap']['state'] );
+	}
+
+	/**
+	 * A job asked to stop, or found failed or abandoned, that turns out to
+	 * be final (sync_is_final()) had finished: the finalize step was
+	 * deleting what a rollback would need, and the worker stopped before
+	 * saving. Nothing may be rolled back then, files included: the rest of
+	 * finalize runs, and the job is recorded as done.
 	 *
 	 * @param array|null $job Job; saved and reported when it had finished.
 	 * @return bool Whether it had finished.
 	 */
 	private static function complete_finished_sync( &$job ) {
-		if ( ! is_array( $job ) || ! isset( $job['db_swap']['state'] ) || 'finalized' !== $job['db_swap']['state'] ) {
+		if ( ! self::sync_is_final( $job ) ) {
 			return false;
 		}
+		// Clean-up can meet a record that was stored as done. That sync was
+		// completed and reported: nothing is left to run or to report again.
+		if ( Job::S_DONE === $job['status'] ) {
+			return true;
+		}
+		$swap_final                     = isset( $job['db_swap']['state'] ) && 'finalized' === $job['db_swap']['state'];
 		$job['status']                  = Job::S_DONE;
 		$job['error']                   = '';
 		$job['error_info']              = null;
@@ -934,7 +1242,13 @@ class Sync_Runner {
 			}
 		}
 		$job['current'] = count( $job['steps'] );
-		Job::log( $job, 'The sync had already finished: its database swap was finalized before the worker stopped. The rest of its finalize step ran now.' );
+		unset( $job['rolling_back'] );
+		Job::log(
+			$job,
+			$swap_final
+				? 'The sync had already finished: its database swap was finalized before the worker stopped. The rest of its finalize step ran now.'
+				: 'The sync had already finished: its finalize step had stored it as final before it was stopped. Nothing of it was rolled back, and the rest of that step ran now.'
+		);
 		Safety::end_activation_guard( $job['id'] );
 		Client::end_transfer_session();
 		self::finish_finalize( $job );
@@ -1005,7 +1319,18 @@ class Sync_Runner {
 	 * sync swapped, with its job row and closed state as they stood then,
 	 * so the loop reads the closed state again after each one.
 	 *
-	 * @return int|\WP_Error Tables put back.
+	 * A reset on record that changed links, so that its row holds a journal,
+	 * has every directory it activated put back before the first rename,
+	 * content first and then links (undo_abandoned_reset()). A reset that had
+	 * no link to change holds no journal: like an ordinary sync on record it
+	 * is not touched, and a directory it still holds activated keeps live's
+	 * content, with what it replaced in its .sandbox-sync-bak-* copy.
+	 *
+	 * @return int|\WP_Error Tables put back. With no table renamed: reset_restore_incomplete
+	 *                       when a link or a folder that reset moved cannot be put back,
+	 *                       rollback_incomplete when the content of a directory cannot
+	 *                       (rollback_unfinished()). Each message names what is left and
+	 *                       where it is kept.
 	 */
 	public static function restore_earlier_tables() {
 		global $wpdb;
@@ -1032,12 +1357,59 @@ class Sync_Runner {
 		$restored  = 0;
 		$guard_job = isset( $closed['guard_job'] ) ? (string) $closed['guard_job'] : '';
 		$entry     = null;
+		$settled   = false;
 		try {
 			while ( null !== $closed ) {
 				$entry   = end( $closed['kept'] );
 				$mapping = $entry['mapping'];
 				if ( empty( $mapping ) || ! self::database_swap_looks_active( $mapping ) ) {
 					return new \WP_Error( 'restore_state', sprintf( 'The tables kept by sync %s are not laid out as its swap left them, so nothing more was renamed (%d table(s) put back before). See "Ambiguous database state" in docs/RECOVERY.md.', $entry['job_id'], $restored ) );
+				}
+				// A reset on record that changed links may still hold its
+				// directories as it laid them out: links applied, content
+				// swapped. The job row in the options table in place is the
+				// only record that says so. The table the first rename brings
+				// back holds that job as it was stored before its swap, when
+				// nothing had moved. So every directory that row lists as
+				// activated is put back from it, content first and then links,
+				// before any table is renamed. When an entry cannot be put
+				// back, no table is renamed. The row is read under the lease,
+				// which no worker of that job holds, so it is used whatever
+				// status it stores.
+				if ( ! $settled ) {
+					$settled   = true;
+					$on_record = Job::get_fresh();
+					if ( is_array( $on_record ) && ! empty( $on_record['reset_links'] ) ) {
+						$put_back = self::undo_abandoned_reset( $on_record );
+						if ( is_wp_error( $put_back ) ) {
+							return $put_back;
+						}
+						// The links are back. A directory whose content is not,
+						// for an entry that could not be removed or moved, still
+						// has its rollback copy, and that row is the only record
+						// of where the copy is and of what is left to do: it too
+						// would go with the first rename.
+						$kept = array();
+						foreach ( isset( $on_record['working_dirs'] ) && is_array( $on_record['working_dirs'] ) ? $on_record['working_dirs'] : array() as $dir => $state ) {
+							if ( self::rollback_unfinished( $state ) ) {
+								$kept[ $dir ] = $state;
+							}
+						}
+						if ( ! empty( $kept ) ) {
+							$names = array();
+							foreach ( array_keys( $kept ) as $dir ) {
+								$names[] = $dir . '/';
+							}
+							return new \WP_Error(
+								'rollback_incomplete',
+								sprintf(
+									1 === count( $names ) ? 'A reset that stopped could not put %s back as it was, so no table was renamed. %s' : 'A reset that stopped could not put %s back as they were, so no table was renamed. %s',
+									self::name_series( $names ),
+									self::rollback_remainder_text( $kept, 'run wp sandbox-sync restore-earlier-tables again: it moves the rest back itself.' )
+								)
+							);
+						}
+					}
 				}
 				$renames = array();
 				foreach ( $mapping as $names ) {
@@ -1160,6 +1532,11 @@ class Sync_Runner {
 	 * Removes any finished/failed job record and leftover working tables.
 	 */
 	public static function cleanup() {
+		// Putting directories back can take minutes, here in the request of
+		// a page: as for start_job(), it is not ended part way with the lease
+		// still taken.
+		set_time_limit( 0 );
+		ignore_user_abort( true );
 		$job = Job::get();
 		if ( Job::is_active( $job ) && ( time() - (int) $job['heartbeat'] ) < self::STALE_JOB_SECONDS ) {
 			return new \WP_Error( 'job_running', 'A sync is running; cancel it instead.' );
@@ -1167,6 +1544,14 @@ class Sync_Runner {
 		$job_id = is_array( $job ) && isset( $job['id'] ) ? $job['id'] : '';
 		if ( ! Job::acquire_slice_lock( $job_id ) ) {
 			return new \WP_Error( 'cleanup_busy', 'Cleanup could not acquire the job lease; another worker is still active.' );
+		}
+		// The record is read again now that the lease is held, from the
+		// table, and that copy is the one acted on: a start may have run
+		// whole since the read above, and created a job.
+		$job = Job::get_fresh();
+		if ( Job::is_active( $job ) && ( time() - (int) $job['heartbeat'] ) < self::STALE_JOB_SECONDS ) {
+			Job::release_slice_lock();
+			return new \WP_Error( 'job_running', 'A sync is running; cancel it instead.' );
 		}
 		$db_rolled = self::rollback_database( $job );
 		if ( is_wp_error( $db_rolled ) ) {
@@ -1177,7 +1562,63 @@ class Sync_Runner {
 			return $db_rolled;
 		}
 		if ( ! self::complete_finished_sync( $job ) ) {
+			// A job whose worker stopped is stored as failed before its
+			// directories are put back, as a start that takes it over does.
+			// This clean-up can be killed in its turn, and the record of a
+			// reset may outlive it (below): a record that still read as
+			// running would be taken up by the next slice, on directories
+			// that are no longer as its steps left them, and would refuse the
+			// next clean-up and the next start.
+			if ( Job::is_active( $job ) ) {
+				$job['status']      = Job::S_FAILED;
+				$job['error']       = 'Job abandoned (no heartbeat).';
+				$job['error_info']  = Error_Info::from_wp_error( new \WP_Error( 'job_abandoned', $job['error'] ) );
+				$job['finished_at'] = time();
+				Job::save( $job );
+			}
 			self::rollback_file_dirs( $job );
+			if ( ! Job::renew_slice_lock() ) {
+				return new \WP_Error( 'cleanup_busy', 'Another worker took the job lease while the directories were being put back. Retry shortly.' );
+			}
+		}
+		// The record of a reset is not removed while an entry it moved is
+		// not back: it is the only account of where that entry is.
+		if ( is_array( $job ) && ! empty( $job['reset_links'] ) ) {
+			$put_back = self::undo_abandoned_reset( $job );
+			if ( is_wp_error( $put_back ) ) {
+				$opened = 'lease_lost' === $put_back->get_error_code() ? true : self::open_after_refused_cleanup( $job );
+				Job::release_slice_lock();
+				return is_wp_error( $opened ) ? $opened : $put_back;
+			}
+			// Nor while the content of a directory is not back: the rollback
+			// goes on past an entry it cannot remove or move, so the links
+			// can all be back while the rollback copy still holds an entry.
+			// The record is the only account of that copy too.
+			$kept = array();
+			foreach ( isset( $job['working_dirs'] ) && is_array( $job['working_dirs'] ) ? $job['working_dirs'] : array() as $dir => $state ) {
+				if ( self::rollback_unfinished( $state ) ) {
+					$kept[ $dir ] = $state;
+				}
+			}
+			if ( ! empty( $kept ) ) {
+				$opened = self::open_after_refused_cleanup( $job );
+				Job::release_slice_lock();
+				if ( is_wp_error( $opened ) ) {
+					return $opened;
+				}
+				$names = array();
+				foreach ( array_keys( $kept ) as $dir ) {
+					$names[] = $dir . '/';
+				}
+				return new \WP_Error(
+					'rollback_incomplete',
+					sprintf(
+						1 === count( $names ) ? 'A reset that stopped could not put %s back as it was, so its record was not removed. %s' : 'A reset that stopped could not put %s back as they were, so its record was not removed. %s',
+						self::name_series( $names ),
+						self::rollback_remainder_text( $kept, 'clean up again (wp sandbox-sync cleanup): it moves the rest back itself.' )
+					)
+				);
+			}
 		}
 		// A sandbox a failed sync left closed stays closed: cleanup removes
 		// this job's leftovers, not the closed state.
@@ -1185,11 +1626,54 @@ class Sync_Runner {
 			Safety::end_activation_guard( $job['id'] );
 		}
 		Client::end_transfer_session();
+		// Live can take minutes to answer, and the lease of a clean-up over a
+		// job whose heartbeat is old is one a start takes at once. Once it is
+		// another worker's, the record on file may be a new job's: no table
+		// is dropped and no record removed. The table is asked again before
+		// the record goes, since dropping tables takes a moment too.
+		if ( ! Job::renew_slice_lock() ) {
+			return new \WP_Error( 'cleanup_busy', 'Another worker took the job lease while this clean-up waited on live. Nothing more was removed. Retry shortly.' );
+		}
 		$dropped = self::drop_working_tables( $job );
+		if ( ! Job::renew_slice_lock() ) {
+			return new \WP_Error( 'cleanup_busy', 'Another worker took the job lease while this clean-up dropped the working tables. The job record was not removed. Retry shortly.' );
+		}
 		Job::delete();
 		Job::clear_cancel_request();
 		Job::release_slice_lock();
 		return $dropped;
+	}
+
+	/**
+	 * What a clean-up that keeps the record of a reset still does before it
+	 * answers with its refusal. That record reads as failed from then on, so
+	 * no start takes it over, and a take-over is where a start ends the
+	 * transfer session and lifts the guards of a job that stopped
+	 * (start_job()). Left as they were, the guard of the reset would keep the
+	 * site closed to visitors until the next start or until it lapsed.
+	 *
+	 * The guard stays while a failed sync left the sandbox closed, as for any
+	 * clean-up. The record and the rollback copies are kept.
+	 *
+	 * @param array $job The record, of a job that is no longer running. Saved when it said the guard was on.
+	 * @return true|\WP_Error cleanup_busy, with the guard and the record untouched, when the lease
+	 *                        became another worker's while live was asked to end the session.
+	 */
+	private static function open_after_refused_cleanup( array &$job ) {
+		Client::end_transfer_session();
+		// Live can take minutes to answer, longer than the lease lasts.
+		if ( ! Job::renew_slice_lock() ) {
+			return new \WP_Error( 'cleanup_busy', 'Another worker took the job lease while this clean-up waited on live. Retry shortly.' );
+		}
+		if ( empty( $job['id'] ) || ! empty( $job['kept_closed'] ) || null !== self::left_swapped() ) {
+			return true;
+		}
+		Safety::end_activation_guard( $job['id'] );
+		if ( ! empty( $job['activation_guard_active'] ) ) {
+			$job['activation_guard_active'] = false;
+			Job::save( $job );
+		}
+		return true;
 	}
 
 	public static function schedule_worker() {
@@ -1231,8 +1715,13 @@ class Sync_Runner {
 
 		try {
 			while ( Job::is_active( $job ) && $job['current'] < count( $job['steps'] ) ) {
+				// A job that notes its directories are being put back for a step
+				// that failed is ended as failed, below, also when a cancellation
+				// was requested since: the page shows such a job as running, and
+				// a job ended as cancelled would lose the error of that step.
+				$failing = ! empty( $job['rolling_back'] ) && is_array( $job['rolling_back'] ) && empty( $job['rolling_back']['cancelled'] );
 				// Another request may have cancelled the job mid-slice.
-				if ( Job::is_cancel_requested( $job['id'] ) ) {
+				if ( ! $failing && Job::is_cancel_requested( $job['id'] ) ) {
 					self::finalize_cancel( $job );
 					break;
 				}
@@ -1242,7 +1731,43 @@ class Sync_Runner {
 					break;
 				}
 
-				$index                            = $job['current'];
+				$index = $job['current'];
+				// A worker stopped while it put the directories of this job
+				// back (note_rolling_back()). They are no longer as the steps
+				// left them, so no step runs again: the job is ended the way
+				// that worker was ending it.
+				if ( ! empty( $job['rolling_back'] ) && is_array( $job['rolling_back'] ) ) {
+					$begun = $job['rolling_back'];
+					if ( ! empty( $begun['cancelled'] ) ) {
+						self::finalize_cancel( $job );
+					} elseif ( ! self::end_failed_job( $job, $index, isset( $begun['error'] ) ? (string) $begun['error'] : '', isset( $begun['error_info'] ) && is_array( $begun['error_info'] ) ? $begun['error_info'] : null ) ) {
+						$lease_lost = true;
+					} elseif ( is_array( $job ) && Job::is_cancel_requested( $job['id'] ) ) {
+						// The request came for a job that was already failing,
+						// and that job has ended.
+						Job::clear_cancel_request();
+					}
+					break;
+				}
+				// The state of a directory says an undo removed what the swap
+				// brought into it (`swap_cleared`): that directory is part way
+				// back to what it held before the sync, whatever left the record
+				// reading as running with no note of a rollback. No step runs on
+				// it either. The job is ended as failed, which finishes putting
+				// its directories back.
+				$cut_off = array();
+				foreach ( isset( $job['working_dirs'] ) && is_array( $job['working_dirs'] ) ? $job['working_dirs'] : array() as $dir => $state ) {
+					if ( is_array( $state ) && ! empty( $state['swap_cleared'] ) ) {
+						$cut_off[] = $dir . '/';
+					}
+				}
+				if ( ! empty( $cut_off ) ) {
+					$ended = new \WP_Error( 'rollback_cut_off', sprintf( 'A worker stopped while it was putting back what this sync had replaced in %s. The sync was not resumed from there: its directories are being put back as they were before it.', implode( ', ', $cut_off ) ) );
+					if ( ! self::end_failed_job( $job, $index, $ended->get_error_message(), Error_Info::from_wp_error( $ended ) ) ) {
+						$lease_lost = true;
+					}
+					break;
+				}
 				$job['steps'][ $index ]['status'] = 'running';
 				// A yielded step keeps its original start time across re-entries.
 				if ( empty( $job['steps'][ $index ]['yielded'] ) || empty( $job['steps'][ $index ]['started_at'] ) ) {
@@ -1282,37 +1807,9 @@ class Sync_Runner {
 						break;
 					}
 					$result = Disk_Space::recognise_full( $result, $full_warning );
-					$job['steps'][ $index ]['status']  = 'failed';
-					$job['steps'][ $index ]['message'] = $result->get_error_message();
-					$job['status']                     = Job::S_FAILED;
-					$job['error']                      = $result->get_error_message();
-					$job['error_info']                 = Error_Info::from_wp_error( $result );
-					$job['finished_at']                = time();
-					Job::log( $job, 'FAILED: ' . $result->get_error_message() );
-					$db_rolled = self::rollback_database( $job );
-					if ( is_wp_error( $db_rolled ) ) {
-						Job::log( $job, 'DATABASE ROLLBACK FAILED: ' . $db_rolled->get_error_message() );
-					} elseif ( self::complete_finished_sync( $job ) ) {
-						break;
+					if ( ! self::end_failed_job( $job, $index, $result->get_error_message(), Error_Info::from_wp_error( $result ) ) ) {
+						$lease_lost = true;
 					}
-					$rolled         = self::rollback_file_dirs( $job );
-					$session_closed = Client::end_transfer_session();
-					if ( self::must_stay_closed( $job, $db_rolled ) ) {
-						self::keep_sandbox_closed( $job, $db_rolled );
-					} else {
-						self::lift_guards( $job );
-					}
-					if ( $rolled > 0 ) {
-						Job::log( $job, sprintf( 'Rolled back %d activated file directorie(s).', $rolled ) );
-					}
-					if ( is_wp_error( $session_closed ) ) {
-						Job::log( $job, 'SOURCE TRANSFER SESSION RELEASE FAILED (it will expire automatically): ' . $session_closed->get_error_message() );
-					}
-					if ( ! is_wp_error( $db_rolled ) ) {
-						self::drop_working_tables( $job );
-					}
-					Job::save( $job );
-					self::write_report( $job, 'failed' );
 					break;
 				}
 
@@ -1785,6 +2282,9 @@ class Sync_Runner {
 	 * job log, the report and the history; they decide nothing. When live's
 	 * plugin list cannot be read the job simply carries none.
 	 *
+	 * A reset records no count of links kept: it changes links, and reports
+	 * what it does to them in its own summary (reset_summary()).
+	 *
 	 * Runs once the manifest is validated and the plan inserted, on a single
 	 * short read of live's plugin list, and must not checkpoint or save: a
 	 * replayed manifest step would then insert the plan twice.
@@ -1812,8 +2312,14 @@ class Sync_Runner {
 			);
 			return;
 		}
+		// A reset keeps no link for being one: what it does to the links is in
+		// its own summary, which takes the place of that count in the sentence.
+		$reset = self::reset_summary( $job );
+		if ( null !== $reset ) {
+			unset( $summary['kept_symlinks'] );
+		}
 		$job['plugin_changes'] = $summary;
-		Job::log( $job, 'Plugins: ' . Plugin_Compare::describe( $summary, $job['status'] ) . '.' );
+		Job::log( $job, 'Plugins: ' . Plugin_Compare::describe( $summary, $job['status'], null === $reset ? null : array( 'reset' => $reset ) ) . '.' );
 	}
 
 	/**
@@ -1977,6 +2483,23 @@ class Sync_Runner {
 		// Before the rollback trees are deleted, which can take long enough for
 		// a hosted platform to kill the worker: the sync is final from here on.
 		self::commit_synced_records( $job );
+		// The stored record says so before the first of them is deleted. A
+		// sync with no database swap has nothing else that does, and a worker
+		// killed in the deletion leaves copies that no longer hold every
+		// entry: whatever takes the job up next completes it instead of
+		// putting the directories back from them (sync_is_final()). Only that
+		// key is written: the record keeps the status it was stored with.
+		$job['files_final'] = true;
+		$stored             = Job::get();
+		if ( is_array( $stored ) && isset( $stored['id'], $job['id'] ) && $stored['id'] === $job['id'] && empty( $stored['files_final'] ) ) {
+			$stored['files_final'] = true;
+			Job::save( $stored );
+		}
+		// What a reset replaced in plugins/ and themes/ is deleted now: from
+		// here its links stay as they are.
+		if ( ! empty( $job['reset_links'] ) ) {
+			self::finalize_reset_links( $job );
+		}
 		$removed = self::finalize_file_dirs( $job );
 		return array( $db_removed, $removed );
 	}
@@ -1997,7 +2520,18 @@ class Sync_Runner {
 		}
 	}
 
-	private static function write_report( $job, $status = 'done' ) {
+	/**
+	 * Stores the report of a job that ended: as the last report when the
+	 * sync went through, and as an entry of the history either way.
+	 *
+	 * @param array  $job         Job.
+	 * @param string $status      Status to report the job with. The finalize step
+	 *                            writes its report while the job still runs.
+	 * @param string $content_dir wp-content directory whose plugins/ and themes/
+	 *                            a reset that went through has its release
+	 *                            channel read from.
+	 */
+	private static function write_report( $job, $status = 'done', $content_dir = WP_CONTENT_DIR ) {
 		$skipped = 0;
 		foreach ( $job['steps'] as $step ) {
 			if ( 'table' === $step['type'] && 'skipped' === $step['status'] ) {
@@ -2032,6 +2566,19 @@ class Sync_Runner {
 		// job log has the detail; the history must not read as if they were.
 		if ( ! empty( $job['rollback_incomplete'] ) && is_array( $job['rollback_incomplete'] ) ) {
 			$report['rollback_incomplete'] = array_values( array_unique( $job['rollback_incomplete'] ) );
+		}
+		// Present only for a reset: what it changed in plugins/ and themes/,
+		// the entries it left alone, and whether a failed one put the layout back.
+		$reset = self::reset_summary( $job, $status );
+		if ( null !== $reset ) {
+			$report['reset'] = $reset;
+			// The manifest step read the release channel before the reset
+			// changed the links that name it. A reset that went through
+			// reports the channel they name now. One that failed keeps the
+			// earlier one: its rollback put those links back.
+			if ( 'done' === $status && isset( $report['plugin_changes'] ) ) {
+				$report['plugin_changes']['channel'] = self::reset_channel_now( $content_dir );
+			}
 		}
 		if ( 'done' === $status ) {
 			update_option( self::OPT_LAST_REPORT, $report, false );

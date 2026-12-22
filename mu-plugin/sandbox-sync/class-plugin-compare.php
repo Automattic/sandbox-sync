@@ -363,12 +363,21 @@ class Plugin_Compare {
 	 * could not finish for plugins/: some plugins may then be at live's
 	 * version, and the phrase says so instead of contradicting the job log.
 	 *
+	 * For a reset, the count of links kept gives way to the counts of the
+	 * reset (Reset_Layout::describe()): "2 changed version; Reset: 12
+	 * re-pointed, 3 left alone". A reset that failed or was cancelled and
+	 * whose layout is back changed none of those entries, and its counts
+	 * read "Reset planned: ...". For any other sync the phrase is the same
+	 * with or without a report.
+	 *
 	 * @param array  $summary job_summary() result (missing keys read as zero).
 	 * @param string $status  Job status; anything but done/failed/cancelled
 	 *                        is a sync that has not swapped anything yet.
 	 * @param mixed  $report  The sync report, when there is one: its
 	 *                        'rollback_incomplete' lists the directories whose
-	 *                        rollback could not finish.
+	 *                        rollback could not finish, and its 'reset' is
+	 *                        the summary of a reset
+	 *                        (Sync_Runner::reset_summary()).
 	 * @return string
 	 */
 	public static function describe( array $summary, $status = '', $report = null ) {
@@ -386,6 +395,16 @@ class Plugin_Compare {
 		}
 
 		$text = sprintf( '%d %s, %d %s', $version_changes, $change, $kept_symlinks, 1 === $kept_symlinks ? 'kept as a symlink' : 'kept as symlinks' );
+		// A reset changes links, so its own counts take the place of the links
+		// kept. Until it has decided a directory it has no count to give.
+		$reset = is_array( $report ) && isset( $report['reset'] ) && is_array( $report['reset'] ) ? $report['reset'] : null;
+		if ( null !== $reset ) {
+			$text = sprintf( '%d %s', $version_changes, $change );
+			if ( isset( $reset['counts'] ) && is_array( $reset['counts'] ) ) {
+				$stopped = Job::S_FAILED === $status || Job::S_CANCELLED === $status;
+				$text   .= '; ' . Reset_Layout::describe( $reset['counts'], $stopped && isset( $reset['restored'] ) && true === $reset['restored'] );
+			}
+		}
 		if ( '' !== $channel ) {
 			$text .= '; sandbox release channel: ' . $channel;
 		}

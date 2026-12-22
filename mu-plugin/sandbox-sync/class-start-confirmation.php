@@ -18,8 +18,9 @@ class Start_Confirmation {
 	/**
 	 * The sentences, by key. The admin script receives this table as
 	 * SandboxSyncAdmin.confirm and builds its notice from question, notice,
-	 * database and safety_none. The rest is for mode_lines() and
-	 * safety_line(), which the command line prints.
+	 * database and safety_none, and that of a reset from reset_question and
+	 * reset_notice. The rest is for mode_lines() and safety_line(), which the
+	 * command line prints.
 	 *
 	 * Command-line lines are list items: lower-case first, no closing period.
 	 * A %s takes a list: what is replaced, table names, or safety rule keys.
@@ -33,6 +34,11 @@ class Start_Confirmation {
 			'question'          => 'Sync this sandbox from live?',
 			'notice'            => 'This replaces %s with the copy from live. Sandbox changes there will be lost.',
 			'database'          => 'the database',
+			// wp-admin, for a reset: as short. A reset has no selection, so
+			// neither sentence takes a list. How many entries it would change
+			// is shown on the page, under the button, before this.
+			'reset_question'    => 'Reset this sandbox from live?',
+			'reset_notice'      => 'This replaces the database and files with live\'s, and lays out plugins and themes like live. Sandbox changes will be lost.',
 			// Command line: the detail, as list items.
 			'intro'             => 'This will sync this sandbox from live:',
 			// "On either site": a table is skipped only when its checksum is
@@ -53,19 +59,28 @@ class Start_Confirmation {
 			'safety_off'        => 'safety rules off: %s',
 			'safety_none'       => 'no safety rules: production credentials will stay live!',
 			'outro'             => 'Sandbox changes in what is replaced will be lost. Continue?',
+			// Command line, for a reset: its opening line in place of intro, and
+			// the list item for what a reset does on top of a sync. The counts
+			// per rule are printed above the prompt; the entries are named in
+			// the job log, at the plan step of each directory.
+			'reset_intro'       => 'This will reset this sandbox from live:',
+			'reset_layout'      => 'plugins and themes: links and folders become what live has (the counts are above; the job log names the entries)',
 		);
 	}
 
 	/**
 	 * The command line's lines, which depend on the mode and on what is
-	 * selected, in display order: database, files, constants.
+	 * selected, in display order: database, files, constants. A reset has one
+	 * more, after the files line: what it does to plugins and themes.
 	 *
 	 * @param array      $options Sync options: db, dirs, incremental, excluded_tables, plugins, uploads_scope,
 	 *                            uploads_fast, uploads_full_audit, uploads_adopt, config_constants.
 	 * @param array|null $local   This sandbox's tables, as local_tables() returns them. Null reads them now.
+	 * @param bool       $reset   Whether the run is a reset. Its options are those of
+	 *                            Sync_Runner::options_for_reset().
 	 * @return string[]
 	 */
-	public static function mode_lines( $options, $local = null ) {
+	public static function mode_lines( $options, $local = null, $reset = false ) {
 		$strings     = self::strings();
 		$incremental = ! empty( $options['incremental'] );
 		$dirs        = isset( $options['dirs'] ) ? array_values( (array) $options['dirs'] ) : array();
@@ -84,6 +99,9 @@ class Start_Confirmation {
 
 		if ( ! empty( $dirs ) ) {
 			$lines[] = sprintf( $strings[ $incremental ? 'files_incremental' : 'files_full' ], implode( ', ', $dirs ) );
+		}
+		if ( $reset && array() !== array_intersect( Reset_Layout::DIRS, $dirs ) ) {
+			$lines[] = $strings['reset_layout'];
 		}
 		if ( in_array( 'plugins', $dirs, true ) && isset( $options['plugins'] ) && is_array( $options['plugins'] ) ) {
 			$lines[] = sprintf( $strings['plugins_limited'], empty( $options['plugins'] ) ? 'nothing' : implode( ', ', $options['plugins'] ) );

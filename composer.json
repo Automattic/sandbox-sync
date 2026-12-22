@@ -23,7 +23,7 @@
   "scripts": {
     "test": "@php tests/run-tests.php",
     "lint": "phpcs --standard=phpcs.xml.dist",
-    "analyse": "phpstan analyse --configuration=phpstan.neon.dist --memory-limit=1G --no-progress --debug",
+    "analyse": "phpstan analyse --configuration=phpstan.neon.dist --memory-limit=2G --no-progress --debug",
     "check": [
       "@test",
       "@lint",

@@ -1363,3 +1363,81 @@ ss_assert_same(
 );
 ss_assert_same( '', Sync_Runner::kept_summary( array( 'dirs' => array( 'plugins' ) ) ), 'a report written before kept entries existed has no summary' );
 ss_assert_same( '', Sync_Runner::kept_summary( null ), 'a missing report has no summary' );
+
+ss_test_section( 'Kept entries: under a reset' );
+
+// A reset edits the plan of the ordinary sync before anything is staged
+// (Reset_Layout::edit_plan()). What it keeps, records and carries is then
+// decided by the same functions as for any sync.
+ss_test_reset_options();
+$reset_kept_root    = sys_get_temp_dir() . '/ss-kept-reset-' . bin2hex( random_bytes( 4 ) );
+$reset_kept_plugins = $reset_kept_root . '/plugins';
+foreach ( array( 'akismet', 'dev-tool', 'local-build' ) as $reset_kept_dir ) {
+	mkdir( $reset_kept_plugins . '/' . $reset_kept_dir, 0755, true );
+	file_put_contents( $reset_kept_plugins . '/' . $reset_kept_dir . '/' . $reset_kept_dir . '.php', '<?php' );
+}
+// A package the sandbox links and live ships as a real folder.
+symlink( '../../../wordpress/plugins/now-a-folder/latest', $reset_kept_plugins . '/now-a-folder' );
+$reset_kept_manifest = $reset_kept_root . '/manifest-plugins.ndjson';
+file_put_contents(
+	$reset_kept_manifest,
+	'{"p":"akismet/akismet.php","s":5,"m":1}' . "\n"
+	. '{"p":"now-a-folder/now-a-folder.php","s":5,"m":1}' . "\n"
+);
+update_option( Sync_Runner::OPT_SYNCED_PLUGINS, array( 'akismet' ) );
+
+// An ordinary sync: the folder live runs as a link is a local build, and stays.
+$reset_kept_plain_job  = ss_kept_test_job( null );
+$reset_kept_plain_plan = $plan_set_aside->invokeArgs( null, array( &$reset_kept_plain_job, 'plugins', $reset_kept_plugins, array( 'local-build' ) ) );
+$plan_kept->invokeArgs( null, array( &$reset_kept_plain_job, 'plugins', $reset_kept_manifest, $reset_kept_plain_plan ) );
+ss_assert_same( array( 'dev-tool', 'local-build' ), $reset_kept_plain_job['kept_plugins'], 'an ordinary sync keeps the folder live runs as a link, with the sandbox-only plugin' );
+ss_assert_same( array( 'akismet' ), $reset_kept_plain_job['synced_plugins_next'], 'and records nothing for the name the sandbox holds as a link' );
+ss_assert_same( array( 'dev-tool', 'local-build' ), $for_activation->invoke( null, $reset_kept_plain_job ), 'the activation of both is carried across the database swap' );
+
+// A reset: the folder becomes a link like live's, and the link gives way to
+// live's folder.
+$reset_kept_ops = array(
+	array(
+		'name' => 'local-build',
+		'rule' => 'folder_to_link',
+		'for'  => 'local-build',
+		'was'  => array(
+			'kind' => 'dir',
+			'text' => '',
+		),
+		'to'   => array(
+			'kind' => 'link',
+			'text' => '../../../wordpress/plugins/local-build/latest',
+		),
+	),
+	array(
+		'name' => 'now-a-folder',
+		'rule' => 'link_to_folder',
+		'for'  => 'now-a-folder',
+		'was'  => array(
+			'kind' => 'link',
+			'text' => '../../../wordpress/plugins/now-a-folder/latest',
+		),
+		'to'   => array(
+			'kind' => 'dir',
+			'text' => '',
+		),
+	),
+);
+$reset_kept_job  = ss_kept_test_job( null );
+$reset_kept_plan = \SandboxSync\Reset_Layout::edit_plan(
+	$plan_set_aside->invokeArgs( null, array( &$reset_kept_job, 'plugins', $reset_kept_plugins, array( 'local-build' ) ) ),
+	$reset_kept_ops
+);
+$plan_kept->invokeArgs( null, array( &$reset_kept_job, 'plugins', $reset_kept_manifest, $reset_kept_plan ) );
+ss_assert_same( array( 'dev-tool' ), $reset_kept_job['kept_plugins'], 'under a reset the sandbox-only plugin is kept as ever, and the folder that becomes a link is not' );
+ss_assert_same( array( 'dev-tool' ), $reset_kept_job['in_place_plugins'], 'nor is that folder among the entries activation leaves where they are' );
+ss_assert_same( array( 'akismet', 'now-a-folder' ), $reset_kept_job['synced_plugins_next'], 'the record gains the folder live delivers in place of the link, and never holds the folder that became a link' );
+ss_assert_same( array( 'dev-tool' ), $for_activation->invoke( null, $reset_kept_job ), 'the activation of the replaced folder is not carried: live\'s own list decides for the link' );
+ss_assert( in_array( 'local-build', $reset_kept_job['planned_plugins'], true ), 'the folder still counts as an entry that existed when the plan was made' );
+ss_assert( false === strpos( implode( "\n", array_column( $reset_kept_job['log'], 1 ) ), 'local-build' ), 'the log does not say the folder is kept, nor that live\'s copy replaces it' );
+ss_assert_same( array( 'akismet' ), get_option( Sync_Runner::OPT_SYNCED_PLUGINS ), 'planning a reset never rewrites the stored record' );
+
+ss_test_rmrf( $reset_kept_root );
+ss_test_reset_options();
+ss_assert( ! file_exists( $reset_kept_root ), 'the reset fixture of the kept entries is removed' );

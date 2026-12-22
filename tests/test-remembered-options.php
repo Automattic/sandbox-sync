@@ -2,7 +2,7 @@
 /**
  * Remembered options: the sync form opens with the options of the last sync
  * started on its page. A sync started with `wp sandbox-sync run` is not
- * remembered.
+ * remembered, and neither is a reset.
  */
 
 use SandboxSync\Auth;
@@ -299,6 +299,67 @@ ss_assert_same(
 	),
 	'the defaults need no line'
 );
+
+ss_test_section( 'Remembered options: a reset' );
+
+// A reset runs with fixed options. It reads nothing of what the page
+// remembers and is not remembered itself: the form opens as it did before.
+ss_test_reset_options();
+Auth::save_connection( 'https://live.example', 'test-token' );
+Auth::set_sandbox_flag( true );
+$remembered_options                = $runner_defaults;
+$remembered_options['dirs']        = array( 'plugins' );
+$remembered_options['safety']      = array( 'scrub_secrets' );
+$remembered_options['connections'] = array( 'stripe' );
+ss_assert( is_array( ss_remembered_start( $remembered_options, false, 'page' ) ), 'a sync starts from the page' );
+$remembered_before = Remembered_Options::stored();
+ss_assert( is_array( $remembered_before ) && array( 'plugins' ) === $remembered_before['dirs'], 'and is remembered' );
+
+// Live reports its links, and has none: the reset has no entry to decide.
+$remembered_layout             = array(
+	'dirs'  => array(),
+	'files' => array(),
+	'links' => array(),
+);
+$GLOBALS['ss_test_remote_get'] = function () use ( $remembered_layout ) {
+	return array(
+		'response' => array( 'code' => 200 ),
+		'body'     => wp_json_encode(
+			array(
+				'plugins'      => array(),
+				'tops'         => array(
+					'plugins' => $remembered_layout,
+					'themes'  => $remembered_layout,
+				),
+				'reset_layout' => array(
+					'release' => SANDBOX_SYNC_VERSION,
+					'plugins' => array(),
+					'themes'  => array(),
+				),
+			)
+		),
+	);
+};
+$remembered_reset              = ss_remembered_start(
+	array(
+		'dirs'        => array( 'themes' ),
+		'safety'      => array(),
+		'connections' => array(),
+	),
+	false,
+	'reset'
+);
+ss_assert( is_array( $remembered_reset ) && ! empty( $remembered_reset['reset'] ), 'a reset starts' );
+ss_assert_same( $remembered_before, Remembered_Options::stored(), 'and leaves the remembered options as they were' );
+ss_assert_same( array( 'plugins' ), Remembered_Options::form_state()['dirs'], 'the form still opens with the directories of the last sync started on the page' );
+ss_assert_same( Safety::default_keys(), is_array( $remembered_reset ) ? $remembered_reset['options']['safety'] : null, 'the reset applied the default safety rules, not the remembered ones' );
+ss_assert_same( Connections::keys(), is_array( $remembered_reset ) ? $remembered_reset['options']['connections'] : null, 'and kept every connection, not the remembered selection' );
+
+delete_option( Remembered_Options::OPT );
+ss_assert( is_array( ss_remembered_start( array(), false, 'reset' ) ), 'a reset starts with nothing remembered yet' );
+ss_assert_same( null, Remembered_Options::stored(), 'and stores nothing' );
+unset( $GLOBALS['ss_test_remote_get'] );
+Auth::disconnect();
 
 ss_test_section( 'Remembered options: survive the database swap' );
 

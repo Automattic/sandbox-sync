@@ -1017,6 +1017,15 @@ trait Sync_Runner_Files {
 				return $checkpoint;
 			}
 			$kept_plan = self::plan_set_aside( $job, $dir, $target, $live_tops[ $dir ]['links'] );
+			// A reset decides here what it changes among the links of the
+			// directory, and takes those entries out of the plan. Nothing is
+			// staged yet, so a refusal leaves nothing to undo.
+			if ( ! empty( $job['reset'] ) && in_array( $dir, Reset_Layout::DIRS, true ) ) {
+				$kept_plan = self::plan_reset_layout( $job, $dir, $target, $kept_plan );
+				if ( is_wp_error( $kept_plan ) ) {
+					return $kept_plan;
+				}
+			}
 		}
 		$staged_tops = null === $kept_plan ? null : $kept_plan['staged_tops'];
 		// Only links in what this sync stages are protected. A set-aside copy
@@ -1093,6 +1102,15 @@ trait Sync_Runner_Files {
 		// Live's manifest settles which set-aside entries are kept. The closure
 		// below copies $job, so the kept set has to be in it by now.
 		$kept = null === $kept_plan ? array() : self::plan_kept_entries( $job, $dir, $manifest_file, $kept_plan );
+		// A reset checks its operations against the same manifest, records
+		// them in the job and parks the links they need. It discards the
+		// stage itself when it fails.
+		if ( ! empty( $job['reset'] ) && isset( $job['reset_pending'][ $dir ] ) ) {
+			$settled = self::settle_reset_layout( $job, $dir, $manifest_file );
+			if ( is_wp_error( $settled ) ) {
+				return $settled;
+			}
+		}
 		$predicate   = function ( $file ) use ( $dir, $job, $protected_symlinks ) {
 			return self::file_in_scope( $file, $dir, $job, $protected_symlinks );
 		};
@@ -1529,6 +1547,17 @@ trait Sync_Runner_Files {
 
 	private static function step_dir_activate( &$job, $dir ) {
 		if ( empty( $job['working_dirs'][ $dir ] ) ) {
+			// A reset may have links to change in a directory whose files
+			// already matched: they are changed here, with no content to swap.
+			if ( ! empty( $job['reset_links'][ $dir ] ) ) {
+				$linked = self::apply_reset_links( $job, $dir );
+				if ( is_wp_error( $linked ) ) {
+					return $linked;
+				}
+				if ( true === $linked ) {
+					return array( 'message' => "The files of {$dir}/ already matched. Its links were changed to match live's; what they replaced is kept until the job finalizes." );
+				}
+			}
 			return array(
 				'message' => "Skipped {$dir}/ activation because its source and sandbox trees already matched.",
 				'skipped' => true,
@@ -1568,22 +1597,39 @@ trait Sync_Runner_Files {
 		// longer whole and the rollback copy holds entries that exist nowhere
 		// else, so neither may be validated or cleared: put the entries back.
 		if ( ! empty( $state['swap_started'] ) ) {
-			$recovered = self::recover_interrupted_swap( $state );
+			$recovered = self::recover_interrupted_swap( $state, self::note_swap_cleared( $job, $dir ) );
 			if ( is_wp_error( $recovered ) ) {
-				$job['rollback_incomplete'][] = $dir;
+				self::list_rollback_incomplete( $job, $dir );
 			}
-			unset( $job['working_dirs'][ $dir ]['swap_started'] );
+			// A directory that is not back whole keeps what the job notes of
+			// its swap and of the undo: that is the only account of its
+			// rollback copy. The rollback of the job, and every start after
+			// it, tries again from it.
+			if ( is_wp_error( $recovered ) && self::rollback_unfinished( $job['working_dirs'][ $dir ] ) ) {
+				Job::save( $job );
+				return new \WP_Error( 'swap_interrupted', "The sync was interrupted while {$dir}/ was being swapped, and the previous entries could not all be put back. " . self::rollback_remainder_text( array( $dir => $job['working_dirs'][ $dir ] ) ) );
+			}
+			unset( $job['working_dirs'][ $dir ]['swap_started'], $job['working_dirs'][ $dir ]['swap_cleared'], $job['working_dirs'][ $dir ]['swap_leftover'] );
 			Job::save( $job );
 			return new \WP_Error(
 				'swap_interrupted',
 				is_wp_error( $recovered )
-					? "The sync was interrupted while {$dir}/ was being swapped, and putting the previous entries back failed ({$recovered->get_error_message()}). Those not yet restored are kept in {$backup}."
-					: "The sync was interrupted while {$dir}/ was being swapped. The previous entries were put back. Run the sync again."
+					? "The sync was interrupted while {$dir}/ was being swapped, and putting the previous entries back failed ({$recovered->get_error_message()})."
+					: "The sync was interrupted while {$dir}/ was being swapped. The previous entries were put back."
 			);
 		}
 		$validated = self::validate_staged_dir( $job, $dir, $stage, $target );
 		if ( is_wp_error( $validated ) ) {
 			return $validated;
+		}
+		// A reset changes the links of the directory before its content is
+		// swapped: the swap steps around links, and the name of a link that
+		// gave way is free for the folder live delivers.
+		if ( ! empty( $job['reset_links'][ $dir ] ) ) {
+			$linked = self::apply_reset_links( $job, $dir );
+			if ( is_wp_error( $linked ) ) {
+				return $linked;
+			}
 		}
 		if ( file_exists( $backup ) && ! self::delete_recursive( $backup ) ) {
 			return new \WP_Error( 'backup_cleanup', "Cannot clear previous job backup {$backup}." );
@@ -1597,6 +1643,8 @@ trait Sync_Runner_Files {
 		$job['working_dirs'][ $dir ]['promoted'] = $promoted;
 		// Noted before the first move and cleared once the swap has finished
 		// or undone itself: a job that still carries it was cut off mid-swap.
+		// A swap that starts has nothing of an undo behind it.
+		unset( $job['working_dirs'][ $dir ]['swap_cleared'], $job['working_dirs'][ $dir ]['swap_leftover'] );
 		$job['working_dirs'][ $dir ]['swap_started'] = true;
 		$checkpoint                                  = self::checkpoint( $job );
 		if ( is_wp_error( $checkpoint ) ) {
@@ -1611,10 +1659,18 @@ trait Sync_Runner_Files {
 		// children instead; protected symlinks stay put.
 		$content_dirs = array( 'plugins', 'mu-plugins', 'themes' );
 		if ( in_array( $dir, $content_dirs, true ) ) {
-			$swapped = self::activate_dir_by_contents( $target, $stage, $backup, $left['leave'], $promoted );
+			$swapped = self::activate_dir_by_contents( $target, $stage, $backup, $left['leave'], $promoted, self::note_swap_cleared( $job, $dir ) );
 			if ( is_wp_error( $swapped ) ) {
+				// The swap could not undo itself whole. The directory keeps
+				// what the job notes of the swap and of that undo, as above.
+				$failed = $swapped->get_error_data();
+				if ( is_array( $failed ) && isset( $failed['swap_error'] ) && self::rollback_unfinished( $job['working_dirs'][ $dir ] ) ) {
+					self::list_rollback_incomplete( $job, $dir );
+					Job::save( $job );
+					return new \WP_Error( $swapped->get_error_code(), $failed['swap_error'] . ' The previous entries could not all be put back. ' . self::rollback_remainder_text( array( $dir => $job['working_dirs'][ $dir ] ) ) );
+				}
 				// The swap undid itself; a rollback must not undo it again.
-				unset( $job['working_dirs'][ $dir ]['swap_started'] );
+				unset( $job['working_dirs'][ $dir ]['swap_started'], $job['working_dirs'][ $dir ]['swap_cleared'], $job['working_dirs'][ $dir ]['swap_leftover'] );
 				Job::save( $job );
 				return $swapped;
 			}
@@ -1667,19 +1723,27 @@ trait Sync_Runner_Files {
 	 * and one that still is was not, so the entry of that name in the
 	 * directory is the sandbox's own and stays.
 	 *
-	 * @param array $state The directory's work state, with `swap_started` set.
+	 * This can run again after it was cut off itself. A state that carries
+	 * `swap_cleared` says an earlier run had removed what the swap brought
+	 * in: nothing more is removed but the entries that run could not remove
+	 * (`swap_leftover`), and what is left of the rollback copy is moved back.
+	 *
+	 * @param array         $state          The directory's work state, with `swap_started` set.
+	 * @param callable|null $before_restore Called once what the swap brought in is removed, before
+	 *                                      anything is moved back (note_swap_cleared()).
+	 * @param callable|null $pulse          Given to undo_content_swap() (rollback_pulse()).
 	 * @return true|\WP_Error
 	 */
-	private static function recover_interrupted_swap( $state ) {
+	private static function recover_interrupted_swap( $state, $before_restore = null, $pulse = null ) {
 		$target = $state['target'];
 		$stage  = $state['stage'];
 		$backup = $state['backup'];
 		if ( isset( $state['promoted'] ) && is_array( $state['promoted'] ) && in_array( basename( $target ), array( 'plugins', 'mu-plugins', 'themes' ), true ) ) {
-			if ( ! is_dir( $backup ) ) {
-				return true; // Cut off before anything moved.
-			}
+			// Without a rollback copy the swap was cut off before anything
+			// moved, or everything is back: the undo then has nothing to do,
+			// unless an entry the swap brought in could not be removed.
 			$brought_in = array_values( array_diff( $state['promoted'], self::real_entries( $stage ) ) );
-			return self::undo_content_swap( $target, $backup, isset( $state['left'] ) ? (array) $state['left'] : array(), $brought_in );
+			return self::undo_content_swap( $target, $backup, isset( $state['left'] ) ? (array) $state['left'] : array(), $brought_in, ! empty( $state['swap_cleared'] ), $before_restore, $pulse, isset( $state['swap_leftover'] ) ? $state['swap_leftover'] : array() );
 		}
 		// Whole-directory renames: the rollback copy exists only once the
 		// active directory was moved away, and the stage is gone only once it
@@ -1749,14 +1813,18 @@ trait Sync_Runner_Files {
 	 * (and matching stage entries are discarded), and so is every entry named
 	 * in $leave: it is never moved, so it cannot be lost to a failed swap.
 	 *
-	 * @param string        $target   Active directory.
-	 * @param string        $stage    Staged directory.
-	 * @param string        $backup   Rollback directory, created here.
-	 * @param string[]      $leave    Top-level entries of $target to leave where they are.
-	 * @param string[]|null $promoted Real entries of $stage, when the caller has already listed them.
-	 * @return true|\WP_Error
+	 * @param string        $target         Active directory.
+	 * @param string        $stage          Staged directory.
+	 * @param string        $backup         Rollback directory, created here.
+	 * @param string[]      $leave          Top-level entries of $target to leave where they are.
+	 * @param string[]|null $promoted       Real entries of $stage, when the caller has already listed them.
+	 * @param callable|null $before_restore Given to undo_content_swap() when the swap fails and puts
+	 *                                      the previous entries back.
+	 * @return true|\WP_Error When the swap failed and could not put every previous entry back
+	 *                        either, the error says both and its data holds the error of the
+	 *                        swap alone ('swap_error').
 	 */
-	private static function activate_dir_by_contents( $target, $stage, $backup, $leave = array(), $promoted = null ) {
+	private static function activate_dir_by_contents( $target, $stage, $backup, $leave = array(), $promoted = null, $before_restore = null ) {
 		if ( ! is_dir( $target ) && ! mkdir( $target, 0755, true ) ) {
 			return new \WP_Error( 'file_activate', "Cannot create target directory {$target}." );
 		}
@@ -1787,9 +1855,10 @@ trait Sync_Runner_Files {
 		}
 		if ( is_wp_error( $failed ) ) {
 			// Roll forward failed: put the previous children back.
-			$undone = self::undo_content_swap( $target, $backup, $leave, $brought_in );
-			if ( is_wp_error( $undone ) && is_dir( $backup ) ) {
-				return new \WP_Error( 'file_activate', $failed->get_error_message() . " Putting the previous entries back failed too ({$undone->get_error_message()}); those not yet restored are kept in {$backup}." );
+			$undone = self::undo_content_swap( $target, $backup, $leave, $brought_in, false, $before_restore );
+			if ( is_wp_error( $undone ) ) {
+				$kept_at = is_dir( $backup ) ? " Those not yet restored are kept in {$backup}." : '';
+				return new \WP_Error( 'file_activate', $failed->get_error_message() . " Putting the previous entries back failed too ({$undone->get_error_message()}).{$kept_at}", array( 'swap_error' => $failed->get_error_message() ) );
 			}
 			return $failed;
 		}
@@ -1807,25 +1876,496 @@ trait Sync_Runner_Files {
 	 * rollback copy is deleted only once everything in it is back: after a
 	 * restore that could not finish, it is the one place those entries exist.
 	 *
-	 * @param string        $target   Active directory.
-	 * @param string        $backup   Rollback copy.
-	 * @param string[]      $leave    Entries the swap left in place.
-	 * @param string[]|null $promoted Real entries the swap took from the stage. Null when that was not
-	 *                                noted, by a swap an earlier release made: every real entry outside
-	 *                                $leave is then removed.
-	 * @return true|\WP_Error
+	 * The undo can be run again, wherever an earlier run stopped. Without a
+	 * rollback copy there is nothing to put back: the directory is as that
+	 * run left it, or its sync was made final, and nothing is removed from
+	 * it. Entries are removed only before the first of them is moved back:
+	 * one that is back may have the name of one the swap brought in, and a
+	 * run that removed entries again would delete it.
+	 *
+	 * The removal goes on past an entry it cannot delete, and the names of
+	 * those entries are stored with the note that the removal is over
+	 * ($before_restore): 'both' for a name the rollback copy holds too, which
+	 * the sandbox's own entry is waiting to take back, 'only' for a name only
+	 * live has. With each name goes the inode of the entry that could not be
+	 * removed (entry_inode()). A run told that the removal is done removes
+	 * nothing but those, and only while the entry under the name is still
+	 * that one. For a 'both' name it reads the rollback copy first: once the
+	 * copy no longer holds the name, the sandbox's entry is back and is left
+	 * alone. Otherwise, for either kind, the entry the directory holds under
+	 * the name is deleted when its inode is the one noted: it is live's,
+	 * whatever changed inside it since. An entry with another inode was put
+	 * there since, by a person or a plugin install, also under a name whose
+	 * entry a run deleted before it was killed, with the note still listing
+	 * it. That entry is not the rollback's to delete, and neither is one
+	 * under a name noted without an inode: it stays where it is. Then what is
+	 * left of the rollback copy is moved back, past any entry that cannot be
+	 * moved.
+	 *
+	 * The undo is complete once the rollback copy holds nothing and the
+	 * directory holds no entry under an 'only' name. An entry that was left
+	 * for its inode keeps it incomplete like one that could not be deleted:
+	 * the copy cannot give its entry back under a 'both' name that is taken,
+	 * and an 'only' name stays listed while the directory holds it. What a
+	 * person reads names it the same way (rollback_remainder_text()), and
+	 * the rollback is over once it is out of the way.
+	 *
+	 * @param string        $target         Active directory.
+	 * @param string        $backup         Rollback copy.
+	 * @param string[]      $leave          Entries the swap left in place.
+	 * @param string[]|null $promoted       Real entries the swap took from the stage. Null when that was
+	 *                                      not noted, by a swap an earlier release made: every real entry
+	 *                                      outside $leave is then removed.
+	 * @param bool          $cleared        Whether an earlier run of this undo removed what the swap
+	 *                                      brought in.
+	 * @param callable|null $before_restore Called once that is removed, before anything is moved back,
+	 *                                      with the entries that could not be removed: the caller
+	 *                                      stores that the removal is over, and those names
+	 *                                      (note_swap_cleared()). A run that finds fewer of them left,
+	 *                                      and is not complete, calls it again with those.
+	 * @param callable|null $pulse          Asked before each entry is removed and before the first
+	 *                                      is moved back whether this worker still holds the lease
+	 *                                      (rollback_pulse()).
+	 * @param array         $leftover       With $cleared: the entries the earlier run could not remove,
+	 *                                      as it stored them (`swap_leftover`).
+	 * @return true|\WP_Error lease_lost, with nothing more removed, noted or moved, once
+	 *                        the lease is another worker's. Otherwise an error that names
+	 *                        every entry that was not removed or not moved back.
 	 */
-	private static function undo_content_swap( $target, $backup, $leave, $promoted ) {
-		$remove   = is_array( $promoted ) ? array_merge( $promoted, self::real_entries( $backup ) ) : self::real_entries( $target );
-		$removed  = self::delete_dir_children( $target, true, array_diff( $remove, (array) $leave ) );
-		$restored = self::move_dir_children( $backup, $target, array( 'preserve_symlinks_in_to' => true ) );
-		if ( is_wp_error( $restored ) ) {
-			return $restored;
+	private static function undo_content_swap( $target, $backup, $leave, $promoted, $cleared = false, $before_restore = null, $pulse = null, $leftover = array() ) {
+		$leftover = $cleared ? self::swap_leftover( $leftover ) : array();
+		if ( ! is_dir( $backup ) && empty( $leftover ) ) {
+			return true;
 		}
-		if ( is_dir( $backup ) ) {
+		$noted = $leftover;
+		$stuck = array();
+		$other = array();
+		if ( ! $cleared ) {
+			$remove  = is_array( $promoted ) ? array_merge( $promoted, self::real_entries( $backup ) ) : self::real_entries( $target );
+			$removed = self::delete_dir_children( $target, true, array_diff( $remove, (array) $leave ), $pulse, $stuck );
+			// The lease is another worker's, or the directory cannot be
+			// listed. Nothing is noted and nothing is moved back, so the run
+			// after this one removes again.
+			if ( is_wp_error( $removed ) && ( 'lease_lost' === $removed->get_error_code() || empty( $stuck ) ) ) {
+				return $removed;
+			}
+			foreach ( $stuck as $name ) {
+				$leftover[ $name ] = array(
+					'kind' => self::entry_exists( $backup . '/' . $name ) ? 'both' : 'only',
+					'ino'  => self::entry_inode( $target . '/' . $name ),
+				);
+			}
+			$noted = $leftover;
+			if ( is_callable( $before_restore ) ) {
+				call_user_func( $before_restore, $leftover );
+			}
+		} else {
+			foreach ( $leftover as $name => $entry ) {
+				$name = (string) $name;
+				$path = $target . '/' . $name;
+				// The sandbox's own entry is back under that name.
+				if ( 'both' === $entry['kind'] && ! self::entry_exists( $backup . '/' . $name ) ) {
+					continue;
+				}
+				// Gone, or a link: a rollback never removes one.
+				if ( is_link( $path ) || ! file_exists( $path ) ) {
+					continue;
+				}
+				// Not the entry that could not be removed, or not known to
+				// be: it was put under that name since, and stays.
+				if ( 0 === $entry['ino'] || self::entry_inode( $path ) !== $entry['ino'] ) {
+					$other[] = $name;
+					continue;
+				}
+				if ( is_callable( $pulse ) && ! call_user_func( $pulse ) ) {
+					return self::lease_lost_in_rollback();
+				}
+				if ( ! self::delete_recursive( $path, $pulse ) ) {
+					if ( is_callable( $pulse ) && ! call_user_func( $pulse ) ) {
+						return self::lease_lost_in_rollback();
+					}
+					$stuck[] = $name;
+				}
+			}
+		}
+		if ( is_callable( $pulse ) && ! call_user_func( $pulse ) ) {
+			return self::lease_lost_in_rollback();
+		}
+		// A link that holds the name of an entry of the copy is in its way
+		// like any other entry. The copy holds no stand-in that may be given
+		// up for a link, as a stage does: what it holds exists nowhere else.
+		$restored = self::move_dir_children( $backup, $target, array( 'keep_going' => true ) );
+		if ( ! is_wp_error( $restored ) && is_dir( $backup ) ) {
 			self::delete_recursive( $backup );
 		}
-		return is_wp_error( $removed ) ? $removed : true;
+		// What is still to do of the names that could not be removed: a
+		// 'both' name while the copy holds it, an 'only' name while the
+		// directory does.
+		$brought = false;
+		foreach ( $leftover as $name => $entry ) {
+			$name = (string) $name;
+			if ( 'both' === $entry['kind'] ? self::entry_exists( $backup . '/' . $name ) : ( ! is_link( $target . '/' . $name ) && file_exists( $target . '/' . $name ) ) ) {
+				$brought = $brought || 'only' === $entry['kind'];
+				continue;
+			}
+			unset( $leftover[ $name ] );
+		}
+		if ( ! is_wp_error( $restored ) && ! $brought ) {
+			return true;
+		}
+		if ( $cleared && $leftover !== $noted && is_callable( $before_restore ) ) {
+			call_user_func( $before_restore, $leftover );
+		}
+		$said = array();
+		if ( ! empty( $stuck ) ) {
+			$said[] = sprintf( 'Cannot remove %s from %s.', implode( ', ', $stuck ), $target );
+		}
+		if ( ! empty( $other ) ) {
+			$said[] = sprintf( 'Left %s in %s: not known to be the %s the sync brought in.', implode( ', ', $other ), $target, count( $other ) > 1 ? 'entries' : 'entry' );
+		}
+		if ( is_wp_error( $restored ) ) {
+			$said[] = $restored->get_error_message();
+		}
+		return new \WP_Error( 'file_activate', implode( ' ', $said ) );
+	}
+
+	/**
+	 * The entries an undo of a content swap could not remove, as the state
+	 * of the directory holds them (`swap_leftover`): for each name, the kind
+	 * and the inode of the entry. A state that holds the kind alone under a
+	 * name, `'both'` or `'only'`, does not say which entry it was: it is read
+	 * with the inode 0, under which nothing is deleted.
+	 *
+	 * @param mixed $leftover What the state holds.
+	 * @return array<int|string, array{kind: string, ino: int}> Top-level name => 'kind' => 'both'
+	 *               or 'only', 'ino' => the inode of the entry that could not be removed, or 0
+	 *               when it is not known (undo_content_swap()).
+	 */
+	private static function swap_leftover( $leftover ) {
+		$clean = array();
+		foreach ( is_array( $leftover ) ? $leftover : array() as $name => $entry ) {
+			$name = (string) $name;
+			$kind = is_array( $entry ) && isset( $entry['kind'] ) ? $entry['kind'] : $entry;
+			if ( '' !== $name && '.' !== $name && '..' !== $name && false === strpos( $name, '/' ) && in_array( $kind, array( 'both', 'only' ), true ) ) {
+				$clean[ $name ] = array(
+					'kind' => $kind,
+					'ino'  => is_array( $entry ) && isset( $entry['ino'] ) && is_int( $entry['ino'] ) ? $entry['ino'] : 0,
+				);
+			}
+		}
+		return $clean;
+	}
+
+	/**
+	 * What tells an entry from another one that takes its name later: its
+	 * inode, read without following a link. It stays the same while a
+	 * folder is emptied in part or its permissions are corrected, which its
+	 * times do not.
+	 *
+	 * It is not proof. A filesystem may give the inode of an entry that was
+	 * deleted to the next one created, as ext4 does: an entry created right
+	 * after the noted one was deleted then reads as the same. The recovery
+	 * guide says to rename or move a named entry away, not to delete it
+	 * first, when something else is to take its name.
+	 *
+	 * @param string $path Path.
+	 * @return int The inode, or 0 when it cannot be read.
+	 */
+	private static function entry_inode( $path ) {
+		clearstatcache( true, $path );
+		$stat = @lstat( $path );
+		return is_array( $stat ) && isset( $stat['ino'] ) && is_int( $stat['ino'] ) ? $stat['ino'] : 0;
+	}
+
+	/**
+	 * Whether a path holds anything: a file, a folder, or a link, also one
+	 * that points nowhere.
+	 *
+	 * @param string $path Path.
+	 * @return bool
+	 */
+	private static function entry_exists( $path ) {
+		return is_link( $path ) || file_exists( $path );
+	}
+
+	/**
+	 * What is left to do before a directory whose content swap is being
+	 * undone is as it was, read from disk.
+	 *
+	 * @param mixed $state The directory's work state.
+	 * @return array{copy:string,held:string[],taken:string[],only:string[]} 'copy' => the rollback
+	 *               copy when it is still there, or ''; 'held' => the entries it holds; 'taken' =>
+	 *               those of them whose name something holds in the directory; 'only' => the
+	 *               entries the sync brought in that could not be removed and are still in the
+	 *               directory, with no entry of the sandbox waiting for their name.
+	 */
+	private static function rollback_remainder( $state ) {
+		$left = array(
+			'copy'  => '',
+			'held'  => array(),
+			'taken' => array(),
+			'only'  => array(),
+		);
+		if ( ! is_array( $state ) || empty( $state['target'] ) || empty( $state['backup'] ) || ! empty( $state['in_place'] ) ) {
+			return $left;
+		}
+		$target = (string) $state['target'];
+		$backup = (string) $state['backup'];
+		if ( is_dir( $backup ) && ! is_link( $backup ) ) {
+			$left['copy'] = $backup;
+			$entries      = scandir( $backup );
+			foreach ( false === $entries ? array() : $entries as $name ) {
+				$name = (string) $name;
+				if ( '.' === $name || '..' === $name ) {
+					continue;
+				}
+				$left['held'][] = $name;
+				if ( self::entry_exists( $target . '/' . $name ) ) {
+					$left['taken'][] = $name;
+				}
+			}
+		}
+		if ( ! empty( $state['swap_cleared'] ) && isset( $state['swap_leftover'] ) ) {
+			foreach ( self::swap_leftover( $state['swap_leftover'] ) as $name => $entry ) {
+				$name = (string) $name;
+				if ( 'only' === $entry['kind'] && ! is_link( $target . '/' . $name ) && file_exists( $target . '/' . $name ) ) {
+					$left['only'][] = $name;
+				}
+			}
+		}
+		return $left;
+	}
+
+	/**
+	 * Whether the rollback of a directory is not over: its rollback copy is
+	 * still there, or the directory still holds an entry the sync brought in
+	 * and could not remove. Such a directory keeps its state in the job, and
+	 * nothing new starts (finish_file_rollback()).
+	 *
+	 * @param mixed $state The directory's work state.
+	 * @return bool
+	 */
+	private static function rollback_unfinished( $state ) {
+		if ( ! is_array( $state ) || ! empty( $state['in_place'] ) ) {
+			return false;
+		}
+		if ( ! empty( $state['backup'] ) && is_dir( $state['backup'] ) ) {
+			return true;
+		}
+		$left = self::rollback_remainder( $state );
+		return ! empty( $left['only'] );
+	}
+
+	/**
+	 * What a person reads about directories whose rollback is not over: for
+	 * each, the rollback copy that is still to be emptied, the names that are
+	 * in the way of its entries, and the entries the sync brought in and
+	 * could not remove; then what to do. The names of a list are capped
+	 * (reset_name_list()).
+	 *
+	 * No sentence of it tells the reader to remove or delete anything but a
+	 * named entry or a rollback copy.
+	 *
+	 * mu-plugins/ is told apart for an entry that is in the way of one in
+	 * the copy. A file of mu-plugins/ can require a folder beside it on every
+	 * request, as the loader of this plugin does: with that folder renamed
+	 * or removed and nothing in its place, no page and no command answers,
+	 * and the start that would move the copy's entry back cannot be made.
+	 * So the text says to put the copy's entry in its place by hand. When
+	 * mu-plugins/ also holds an entry the sync brought in and could not
+	 * remove, the text says to rename or remove that one after it.
+	 *
+	 * @param array<string, array> $dirs  Synced directory => its work state.
+	 * @param string               $again What to do once the entries named are out of the way, and
+	 *                                    what then moves the rest back: the end of that sentence.
+	 *                                    A start does by default; the restore of the earlier
+	 *                                    tables and the clean-up of a reset name their own
+	 *                                    command.
+	 * @return string
+	 */
+	private static function rollback_remainder_text( array $dirs, $again = 'start again: the sync moves the rest back itself.' ) {
+		$said    = array();
+		$named   = array();
+		$copies  = array();
+		$loaded  = false;
+		$brought = false;
+		foreach ( $dirs as $dir => $state ) {
+			$left   = self::rollback_remainder( $state );
+			$target = isset( $state['target'] ) ? (string) $state['target'] : $dir . '/';
+			$parts  = array();
+			if ( '' !== $left['copy'] ) {
+				$copies[] = $target;
+				$held     = count( $left['held'] );
+				$parts[]  = $held > 0
+					? sprintf( 'the rollback copy %s still holds %d entr%s to move back into %s.', $left['copy'], $held, 1 === $held ? 'y' : 'ies', $target )
+					: sprintf( 'the rollback copy %s is still there.', $left['copy'] );
+				if ( ! empty( $left['taken'] ) ) {
+					$parts[] = sprintf( 'In the way there, under the same name: %s.', self::reset_name_list( $left['taken'] ) );
+				}
+				$free = array_values( array_diff( $left['held'], $left['taken'] ) );
+				if ( ! empty( $free ) ) {
+					$parts[] = sprintf( 'Not moved, though the name is free there: %s. Check that %s and the rollback copy can be written to.', self::reset_name_list( $free ), $target );
+				}
+			}
+			if ( ! empty( $left['only'] ) ) {
+				$parts[] = sprintf( 'Still in %s, brought in by the sync and not removed: %s.', $target, self::reset_name_list( $left['only'] ) );
+			}
+			// An entry that is in the way in mu-plugins/ is not one to rename
+			// or remove. One the sync brought in beside it is, once the first
+			// has the copy's entry in its place.
+			if ( 'mu-plugins' === $dir && ! empty( $left['taken'] ) ) {
+				$loaded  = true;
+				$brought = ! empty( $left['only'] );
+			} elseif ( ! empty( $left['taken'] ) || ! empty( $left['only'] ) ) {
+				$named[ $dir ] = $dir . '/';
+			}
+			$said[] = $dir . '/: ' . ( empty( $parts ) ? 'nothing is left to put back.' : implode( ' ', $parts ) );
+		}
+		if ( $loaded ) {
+			if ( ! empty( $named ) ) {
+				$said[] = sprintf( 'In %s, rename or remove only the entries named.', self::name_series( $named ) );
+			}
+			$said[] = 'In mu-plugins/, do not leave the name of an entry that is in the way free: a file there can load a folder beside it on every request, as sandbox-sync.php loads sandbox-sync/, and the site stops answering while that folder is missing. Move each entry that is in the way out of mu-plugins/ and the rollback copy\'s entry of that name into its place, one right after the other. ' . ( $brought ? 'After that, rename or remove only the entries named as brought in by the sync and not removed. ' : '' ) . 'Then ' . $again;
+		} else {
+			$said[] = empty( $named )
+				? 'Once that is corrected, ' . $again
+				: sprintf( 'In %s, rename or remove only the entries named, then %s', self::name_series( $named ), $again );
+		}
+		if ( 1 === count( $copies ) && 1 === count( $dirs ) ) {
+			$said[] = sprintf( 'Or move what the rollback copy still holds into %s by hand, then delete the rollback copy.', $copies[0] );
+		} elseif ( ! empty( $copies ) ) {
+			$said[] = 'Or move what each rollback copy still holds into its directory by hand, then delete that rollback copy.';
+		}
+		return implode( ' ', $said ) . ' See "Failed activation" in docs/RECOVERY.md.';
+	}
+
+	/**
+	 * Names in a sentence: "a", "a and b", "a, b and c".
+	 *
+	 * @param string[] $names Names.
+	 * @return string
+	 */
+	private static function name_series( array $names ) {
+		$names = array_values( $names );
+		$last  = (string) array_pop( $names );
+		return empty( $names ) ? $last : implode( ', ', $names ) . ' and ' . $last;
+	}
+
+	/**
+	 * Adds a directory to those the job reports as not rolled back whole,
+	 * once.
+	 *
+	 * @param array  $job Job.
+	 * @param string $dir Synced directory.
+	 * @return void
+	 */
+	private static function list_rollback_incomplete( &$job, $dir ) {
+		if ( ! isset( $job['rollback_incomplete'] ) || ! is_array( $job['rollback_incomplete'] ) || ! in_array( $dir, $job['rollback_incomplete'], true ) ) {
+			$job['rollback_incomplete'][] = $dir;
+		}
+	}
+
+	/**
+	 * What an undo of the content swap of a directory calls between removing
+	 * what the swap brought in and moving the rollback copy back: it notes
+	 * `swap_cleared` in the state of the directory, in the job and in its
+	 * stored record, and in the same write the entries the removal could not
+	 * delete (`swap_leftover`, left out when there is none). A worker that
+	 * stops after this point leaves a record that says the removal is done,
+	 * and the undo that runs next removes nothing but those entries
+	 * (undo_content_swap()). The job in memory carries the notes for the
+	 * state a rollback keeps of a directory it could not put back whole
+	 * (rollback_content_dirs()).
+	 *
+	 * Only those two keys are written into the stored record. The rest of it stays
+	 * as it was stored: its status, its steps and what it notes of a
+	 * cancellation or of a rollback under way. The record is read from the
+	 * table for that (Job::get_fresh()), not from the copy this process
+	 * keeps. A record that still reads as running is not run forward once a
+	 * directory carries the note: process_slice() ends that job, and so
+	 * finishes the undo.
+	 *
+	 * @param array  $job Job.
+	 * @param string $dir Synced directory.
+	 * @return callable Takes the entries that could not be removed (undo_content_swap()).
+	 */
+	private static function note_swap_cleared( &$job, $dir ) {
+		return function ( $leftover = array() ) use ( &$job, $dir ) {
+			$note = function ( $state ) use ( $leftover ) {
+				$state['swap_cleared'] = true;
+				unset( $state['swap_leftover'] );
+				if ( ! empty( $leftover ) ) {
+					$state['swap_leftover'] = $leftover;
+				}
+				return $state;
+			};
+			$job['working_dirs'][ $dir ] = $note( isset( $job['working_dirs'][ $dir ] ) && is_array( $job['working_dirs'][ $dir ] ) ? $job['working_dirs'][ $dir ] : array() );
+			$stored                      = Job::get_fresh();
+			if ( ! is_array( $stored ) || ! isset( $stored['id'], $job['id'], $stored['working_dirs'][ $dir ] ) || $stored['id'] !== $job['id'] ) {
+				return;
+			}
+			$stored['working_dirs'][ $dir ] = $note( $stored['working_dirs'][ $dir ] );
+			Job::save( $stored );
+		};
+	}
+
+	/**
+	 * What a rollback of the synced directories asks before each directory,
+	 * before each entry it removes and before it moves the first one back:
+	 * whether this worker still holds the lease. Removing what a sync
+	 * brought in can take longer than a lease lasts without a heartbeat, so
+	 * each call from the top level of a directory renews the lease, and
+	 * the heartbeat of the stored record once it is 15 seconds old. That
+	 * one key is patched into the record as the table holds it
+	 * (Job::get_fresh()), and the rest of it stays as stored. A call from
+	 * inside a folder being deleted renews only when the last renewal is 15
+	 * seconds old.
+	 *
+	 * False once the lease is another worker's: a worker that stalled for
+	 * longer than the lease lasts was taken for dead, and another runner
+	 * may have put the directories back since. The caller then removes and
+	 * moves nothing more. A caller that held no lease when the rollback
+	 * began is never told to stop.
+	 *
+	 * @param mixed $job Job.
+	 * @return callable Takes whether to renew now (default) or only when due.
+	 */
+	private static function rollback_pulse( $job ) {
+		$leased  = Job::holds_slice_lock();
+		$job_id  = is_array( $job ) && isset( $job['id'] ) ? (string) $job['id'] : '';
+		$renewed = 0;
+		return function ( $now = true ) use ( $leased, $job_id, &$renewed ) {
+			if ( ! $leased ) {
+				return true;
+			}
+			if ( ! Job::holds_slice_lock() ) {
+				return false;
+			}
+			$time = time();
+			if ( ! $now && $time - $renewed < 15 ) {
+				return true;
+			}
+			$renewed = $time;
+			if ( ! Job::renew_slice_lock() ) {
+				return false;
+			}
+			$stored = Job::get_fresh();
+			if ( is_array( $stored ) && isset( $stored['id'], $stored['heartbeat'] ) && (string) $stored['id'] === $job_id && $time - (int) $stored['heartbeat'] >= 15 ) {
+				$stored['heartbeat'] = $time;
+				Job::save( $stored );
+			}
+			return true;
+		};
+	}
+
+	/**
+	 * The error of a rollback that stopped because the lease of its worker
+	 * is another worker's.
+	 *
+	 * @return \WP_Error
+	 */
+	private static function lease_lost_in_rollback() {
+		return new \WP_Error( 'lease_lost', 'Another worker took this job over while its directories were being put back; this one stopped before it removed or moved anything more.' );
 	}
 
 	/**
@@ -1836,6 +2376,11 @@ trait Sync_Runner_Files {
 	 *     @type string[] $skip_names              Leave these entries of $from alone.
 	 *     @type bool     $preserve_symlinks_in_to Skip names that are already symlinks in $to; remove the $from entry.
 	 *     @type string[] $preserve_names_in_to    Same for these names when $to has an entry of that name.
+	 *     @type bool     $keep_going              Go on past an entry that cannot be moved, and return one
+	 *                                             error that names each of them: for the move back from a
+	 *                                             rollback copy, where an entry left behind for the sake of
+	 *                                             another is a plugin missing for no reason. A swap stops
+	 *                                             at the first, and is undone.
 	 * }
 	 * @return true|\WP_Error
 	 */
@@ -1850,6 +2395,8 @@ trait Sync_Runner_Files {
 		if ( false === $entries ) {
 			return new \WP_Error( 'file_activate', "Cannot scan {$from}." );
 		}
+		$keep_going = ! empty( $opts['keep_going'] );
+		$stuck      = array();
 		foreach ( $entries as $entry ) {
 			if ( '.' === $entry || '..' === $entry ) {
 				continue;
@@ -1875,12 +2422,23 @@ trait Sync_Runner_Files {
 				continue;
 			}
 			if ( file_exists( $dst ) || is_link( $dst ) ) {
+				if ( $keep_going ) {
+					$stuck[] = "{$entry} (an entry of that name is already there)";
+					continue;
+				}
 				return new \WP_Error( 'file_activate', "Cannot move {$entry}: destination already exists in {$to}." );
 			}
 			if ( ! @rename( $src, $dst ) ) {
 				$detail = self::rename_failure_detail( $src, $dst );
+				if ( $keep_going ) {
+					$stuck[] = $entry . ( '' === $detail ? ' (the move was refused)' : $detail );
+					continue;
+				}
 				return new \WP_Error( 'file_activate', "Cannot move {$entry} from {$from} to {$to}.{$detail}" );
 			}
+		}
+		if ( ! empty( $stuck ) ) {
+			return new \WP_Error( 'file_activate', sprintf( 'Cannot move %d entr%s from %s to %s: %s.', count( $stuck ), 1 === count( $stuck ) ? 'y' : 'ies', $from, $to, implode( ', ', $stuck ) ) );
 		}
 		return true;
 	}
@@ -1891,9 +2449,17 @@ trait Sync_Runner_Files {
 	 * @param string        $dir           Directory to empty.
 	 * @param bool          $skip_symlinks Leave symlinks alone.
 	 * @param string[]|null $only_names    Delete these entries and no others, or null for every entry.
-	 * @return true|\WP_Error
+	 * @param callable|null $pulse         Asked before each entry, and inside each folder as it is
+	 *                                     deleted, whether this worker still holds the lease
+	 *                                     (rollback_pulse()).
+	 * @param string[]|null $stuck         Set to the entries that could not be deleted. The removal
+	 *                                     goes on past each of them.
+	 * @param-out string[] $stuck
+	 * @return true|\WP_Error lease_lost once it does not: nothing more is deleted. Otherwise
+	 *                        an error that names every entry that could not be deleted.
 	 */
-	private static function delete_dir_children( $dir, $skip_symlinks = true, $only_names = null ) {
+	private static function delete_dir_children( $dir, $skip_symlinks = true, $only_names = null, $pulse = null, &$stuck = null ) {
+		$stuck = array();
 		if ( ! is_dir( $dir ) ) {
 			return true;
 		}
@@ -1912,9 +2478,18 @@ trait Sync_Runner_Files {
 			if ( is_array( $only_names ) && ! in_array( $entry, $only_names, true ) ) {
 				continue;
 			}
-			if ( ! self::delete_recursive( $path ) ) {
-				return new \WP_Error( 'file_activate', "Cannot remove {$path}." );
+			if ( is_callable( $pulse ) && ! call_user_func( $pulse ) ) {
+				return self::lease_lost_in_rollback();
 			}
+			if ( ! self::delete_recursive( $path, $pulse ) ) {
+				if ( is_callable( $pulse ) && ! call_user_func( $pulse ) ) {
+					return self::lease_lost_in_rollback();
+				}
+				$stuck[] = $entry;
+			}
+		}
+		if ( ! empty( $stuck ) ) {
+			return new \WP_Error( 'file_activate', sprintf( 'Cannot remove %s from %s.', implode( ', ', $stuck ), $dir ) );
 		}
 		return true;
 	}
@@ -2867,12 +3442,140 @@ trait Sync_Runner_Files {
 		Job::save( $job );
 	}
 
+	/**
+	 * Puts the synced directories back as they were before the job: their
+	 * content first, then what a reset changed among the links of plugins/
+	 * and themes/. In that order a folder the sync brought in is gone before
+	 * the link it replaced returns to its name. An ordinary sync has no such
+	 * link, and only its content is put back.
+	 *
+	 * A worker whose lease became another worker's while it put the content
+	 * back stops there (rollback_content_dirs()), and no link is touched.
+	 * The table is asked once more before the links, also when no directory
+	 * had content to put back. Job::renew_slice_lock() is false afterwards,
+	 * and the caller writes nothing more for the job. A caller that held no
+	 * lease when it called is not asked.
+	 *
+	 * Nothing is put back for a sync that is final (sync_is_final()): its
+	 * rollback copies and side directories may be half deleted. Every caller
+	 * completes such a sync before it gets here (complete_finished_sync()),
+	 * or leaves it for the slice that does.
+	 *
+	 * @param mixed $job Job. Nothing is done for a value that is not one.
+	 * @return int Directories put back.
+	 */
 	private static function rollback_file_dirs( &$job ) {
+		if ( self::sync_is_final( $job ) ) {
+			return 0;
+		}
+		$leased = Job::holds_slice_lock();
+		$rolled = self::rollback_content_dirs( $job );
+		if ( $leased && ! Job::renew_slice_lock() ) {
+			return $rolled;
+		}
+		return $rolled + self::rollback_reset_links( $job );
+	}
+
+	/**
+	 * Finishes the file rollback of a sync that is over, failed or
+	 * cancelled, whose record still lists working directories: its worker
+	 * stopped while it put them back, or could not put one back whole.
+	 * start_job() calls this before it replaces the record, which is the
+	 * only account of where the rollback copies are. The rollback does
+	 * nothing for a directory that is back, and finishes one that was cut
+	 * off. The record is saved with what was done.
+	 *
+	 * A sync that is final (sync_is_final()) had finished, and nothing of it
+	 * is put back. The directories its record still lists are what its
+	 * finalize step had not deleted yet when the worker that was completing
+	 * it stopped: that step is finished instead, and the record is stored as
+	 * done, so that no copy is left behind for the record that replaces it.
+	 *
+	 * @param array $job The record.
+	 * @param-out array|null $job
+	 * @return true|\WP_Error rollback_incomplete while the rollback of a directory is not
+	 *                        over (rollback_unfinished()): its rollback copy still holds an
+	 *                        entry, or the directory an entry the sync brought in and could
+	 *                        not remove. The message names each directory, its copy and the
+	 *                        entries, and says what to do (rollback_remainder_text()).
+	 *                        lease_lost when another worker took the lease.
+	 */
+	private static function finish_file_rollback( array &$job ) {
+		if ( self::complete_finished_sync( $job ) ) {
+			return true;
+		}
+		$leased = Job::holds_slice_lock();
+		self::rollback_file_dirs( $job );
+		if ( $leased && ! Job::renew_slice_lock() ) {
+			return self::lease_lost_in_rollback();
+		}
+		$stored = Job::get_fresh();
+		if ( is_array( $stored ) && isset( $stored['id'], $job['id'] ) && $stored['id'] === $job['id'] && $stored !== $job ) {
+			Job::save( $job );
+		}
+		$kept = array();
+		foreach ( isset( $job['working_dirs'] ) && is_array( $job['working_dirs'] ) ? $job['working_dirs'] : array() as $dir => $state ) {
+			if ( self::rollback_unfinished( $state ) ) {
+				$kept[ $dir ] = $state;
+			}
+		}
+		if ( empty( $kept ) ) {
+			return true;
+		}
+		$names = array();
+		foreach ( array_keys( $kept ) as $dir ) {
+			$names[] = $dir . '/';
+		}
+		return new \WP_Error(
+			'rollback_incomplete',
+			sprintf(
+				1 === count( $names ) ? 'The sync before this one could not put %s back as it was, and nothing new is started until it is. %s' : 'The sync before this one could not put %s back as they were, and nothing new is started until they are. %s',
+				self::name_series( $names ),
+				self::rollback_remainder_text( $kept )
+			)
+		);
+	}
+
+	/**
+	 * Puts the content of the synced directories back, last one first, and
+	 * removes the stages and the work files of the job.
+	 *
+	 * The job may be the record of a worker that stopped anywhere in here,
+	 * or after it and before the job was saved: a record can name a
+	 * directory that is already back. So each directory is read from disk.
+	 * One whose rollback copy is gone is back, or its sync was made final:
+	 * nothing is removed from it, and it is not counted. One whose undo was
+	 * cut off is finished from where it stopped (undo_content_swap()).
+	 * Restoring the uploads quarantine and deleting a stage do the same
+	 * thing however often they run.
+	 *
+	 * A directory that could not be put back whole keeps its state in the
+	 * job while its rollback is not over (rollback_unfinished()): its
+	 * rollback copy is named nowhere else, and neither are the entries the
+	 * sync brought in that could not be removed. A later run removes and
+	 * moves back what it then can. The log says so once, and again only when
+	 * what is left has changed: a start that is refused runs this again.
+	 * Once such a directory is back whole, the log says that too, and the
+	 * job no longer reports it. Every other working directory is cleared.
+	 *
+	 * The worker's lease is renewed as it goes (rollback_pulse()). Once the
+	 * lease is another worker's, this returns at once: nothing more is
+	 * removed or moved, and the job is left as it is.
+	 *
+	 * @param array $job Job.
+	 * @return int Directories put back.
+	 */
+	private static function rollback_content_dirs( &$job ) {
 		if ( empty( $job['working_dirs'] ) ) {
 			return 0;
 		}
 		$rolled = 0;
+		$kept   = array();
+		$pulse  = self::rollback_pulse( $job );
 		foreach ( array_reverse( $job['working_dirs'], true ) as $dir => $state ) {
+			if ( ! call_user_func( $pulse ) ) {
+				return $rolled;
+			}
 			if ( ! empty( $state['in_place'] ) ) {
 				$restored = self::restore_uploads_quarantine( $state['backup'], $state['target'] );
 				if ( ! empty( $state['activated'] ) || $restored > 0 ) {
@@ -2880,39 +3583,70 @@ trait Sync_Runner_Files {
 				}
 				continue;
 			}
+			$undone = null;
 			if ( empty( $state['activated'] ) && ! empty( $state['swap_started'] ) ) {
 				// Cut off mid-swap and never resumed (cancelled or abandoned).
-				$recovered = self::recover_interrupted_swap( $state );
-				if ( is_wp_error( $recovered ) ) {
-					$kept_at = is_dir( $state['backup'] ) ? " Entries not yet restored are kept in {$state['backup']}." : '';
-					Job::log( $job, "ROLLBACK OF {$dir}/ INCOMPLETE: {$recovered->get_error_message()}{$kept_at}" );
-					$job['rollback_incomplete'][] = $dir;
+				$undone = self::recover_interrupted_swap( $state, self::note_swap_cleared( $job, $dir ), $pulse );
+			} elseif ( ! empty( $state['activated'] ) && ! empty( $state['content_swap'] ) ) {
+				// Host forbids renaming the target directory; restore by
+				// swapping children back. Never delete_recursive($target).
+				// Entries the swap left in place were never moved to the
+				// backup, and an entry that appeared after the swap is in
+				// neither place: the undo steps around both.
+				if ( ! self::rollback_unfinished( $state ) ) {
+					continue;
 				}
-				if ( file_exists( $state['stage'] ) ) {
+				$undone = self::undo_content_swap(
+					$state['target'],
+					$state['backup'],
+					isset( $state['left'] ) ? (array) $state['left'] : array(),
+					isset( $state['promoted'] ) && is_array( $state['promoted'] ) ? $state['promoted'] : null,
+					! empty( $state['swap_cleared'] ),
+					self::note_swap_cleared( $job, $dir ),
+					$pulse,
+					isset( $state['swap_leftover'] ) ? $state['swap_leftover'] : array()
+				);
+			}
+			if ( null !== $undone ) {
+				if ( is_wp_error( $undone ) && 'lease_lost' === $undone->get_error_code() ) {
+					return $rolled;
+				}
+				// With what the undo noted of the entries it could not remove.
+				$noted = $job['working_dirs'][ $dir ];
+				if ( is_wp_error( $undone ) ) {
+					$kept_at = is_dir( $state['backup'] ) ? " Entries not yet restored are kept in {$state['backup']}." : '';
+					$said    = "ROLLBACK OF {$dir}/ INCOMPLETE: {$undone->get_error_message()}{$kept_at}";
+					if ( ! isset( $noted['incomplete_said'] ) || md5( $said ) !== $noted['incomplete_said'] ) {
+						Job::log( $job, $said );
+					}
+					self::list_rollback_incomplete( $job, $dir );
+					if ( self::rollback_unfinished( $noted ) ) {
+						$kept[ $dir ]                    = $noted;
+						$kept[ $dir ]['incomplete_said'] = md5( $said );
+					}
+				} elseif ( isset( $job['rollback_incomplete'] ) && is_array( $job['rollback_incomplete'] ) && in_array( $dir, $job['rollback_incomplete'], true ) && empty( $job['reset_links'][ $dir ]['listed'] ) ) {
+					// Reported as not put back by an earlier run, and back now.
+					// A directory whose links a reset could not return either
+					// stays reported for those (rollback_reset_links()).
+					$job['rollback_incomplete'] = array_values( array_diff( $job['rollback_incomplete'], array( $dir ) ) );
+					if ( empty( $job['rollback_incomplete'] ) ) {
+						unset( $job['rollback_incomplete'] );
+					}
+					Job::log( $job, "Rollback of {$dir}/ completed: its entries are back as they were before the sync." );
+				}
+				// The stage of a swap that was cut off says which entries that
+				// swap had brought in. It is kept until they are removed.
+				if ( empty( $state['activated'] ) && file_exists( $state['stage'] ) && ( ! isset( $kept[ $dir ] ) || ! empty( $kept[ $dir ]['swap_cleared'] ) ) ) {
 					self::delete_recursive( $state['stage'] );
 				}
 				++$rolled;
 				continue;
 			}
 			if ( ! empty( $state['activated'] ) ) {
-				if ( ! empty( $state['content_swap'] ) ) {
-					// Host forbids renaming the target directory; restore by
-					// swapping children back. Never delete_recursive($target).
-					// Entries the swap left in place were never moved to the
-					// backup, and an entry that appeared after the swap is in
-					// neither place: the undo steps around both.
-					$undone = self::undo_content_swap(
-						$state['target'],
-						$state['backup'],
-						isset( $state['left'] ) ? (array) $state['left'] : array(),
-						isset( $state['promoted'] ) && is_array( $state['promoted'] ) ? $state['promoted'] : null
-					);
-					if ( is_wp_error( $undone ) ) {
-						$kept_at = is_dir( $state['backup'] ) ? " Entries not yet restored are kept in {$state['backup']}." : '';
-						Job::log( $job, "ROLLBACK OF {$dir}/ INCOMPLETE: {$undone->get_error_message()}{$kept_at}" );
-						$job['rollback_incomplete'][] = $dir;
-					}
-					++$rolled;
+				// A directory renamed into place is back once its rollback
+				// copy was renamed over it: what holds its name then is the
+				// directory the sandbox had.
+				if ( ! empty( $state['had_target'] ) && ! is_dir( $state['backup'] ) ) {
 					continue;
 				}
 				if ( file_exists( $state['target'] ) ) {
@@ -2930,10 +3664,22 @@ trait Sync_Runner_Files {
 		if ( is_dir( $root ) ) {
 			self::delete_recursive( $root );
 		}
-		$job['working_dirs'] = array();
+		$job['working_dirs'] = array_reverse( $kept, true );
 		return $rolled;
 	}
 
+	/**
+	 * Deletes the stages and the rollback copies of a sync that is final.
+	 *
+	 * The rollback copy of a directory whose state says an undo had removed
+	 * what the swap brought in (`swap_cleared`) is kept: an undo that began
+	 * may have left entries that exist nowhere else in it. No step that
+	 * runs forward leaves that note in a directory it activated, so the
+	 * copy is named in the job log for a person to look at.
+	 *
+	 * @param array $job Job; its working directories are cleared, and it is saved.
+	 * @return int Stages and copies removed.
+	 */
 	private static function finalize_file_dirs( &$job ) {
 		$removed = 0;
 		foreach ( (array) $job['working_dirs'] as $state ) {
@@ -2944,6 +3690,10 @@ trait Sync_Runner_Files {
 				continue;
 			}
 			foreach ( array( 'stage', 'backup' ) as $key ) {
+				if ( 'backup' === $key && ! empty( $state['swap_cleared'] ) && ! empty( $state['backup'] ) && is_dir( $state['backup'] ) ) {
+					Job::log( $job, sprintf( 'The rollback copy %s was not deleted: a rollback of this sync had begun, and the copy may hold entries that are nowhere else. Look at it, move back what is missing, then delete it.', $state['backup'] ) );
+					continue;
+				}
 				if ( ! empty( $state[ $key ] ) && file_exists( $state[ $key ] ) && self::delete_recursive( $state[ $key ] ) ) {
 					++$removed;
 				}
@@ -2958,7 +3708,7 @@ trait Sync_Runner_Files {
 		return $removed;
 	}
 
-	private static function delete_recursive( $path ) {
+	private static function delete_recursive( $path, $pulse = null ) {
 		if ( is_link( $path ) || is_file( $path ) ) {
 			return unlink( $path );
 		}
@@ -2971,7 +3721,11 @@ trait Sync_Runner_Files {
 				if ( '.' === $entry || '..' === $entry ) {
 					continue;
 				}
-				if ( ! self::delete_recursive( $path . '/' . $entry ) ) {
+				// A rollback stops deleting once its lease is another worker's.
+				if ( is_callable( $pulse ) && ! call_user_func( $pulse, false ) ) {
+					return false;
+				}
+				if ( ! self::delete_recursive( $path . '/' . $entry, $pulse ) ) {
 					return false;
 				}
 			}

@@ -34,6 +34,8 @@ jobs:
         run: bash -n scripts/*.sh
       - name: Admin JavaScript syntax
         run: node --check mu-plugin/sandbox-sync/assets/admin.js
+      - name: Admin JavaScript behaviour
+        run: node tests/test-admin-script.js
 
   quality:
     name: Standards and static analysis
