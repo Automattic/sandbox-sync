@@ -1046,7 +1046,7 @@ class Connections {
 	 * @param string[] $names At least one name.
 	 * @return string
 	 */
-	private static function list_of( $names ) {
+	public static function list_of( $names ) {
 		$last = array_pop( $names );
 		return empty( $names ) ? (string) $last : implode( ', ', $names ) . ' and ' . $last;
 	}

@@ -8,6 +8,8 @@
  *   wp sandbox-sync run [--user=<login>] [--skip-uploads] [--db-only]
  *                       [--files-only] [--full] [--exclude-tables=<a,b>]
  *                       [--schema-only-tables=<a,b>]
+ *   wp sandbox-sync run --reset [--yes] [--dry-run] [--skip-disk-check]
+ *                                                (reset the sandbox from live)
  *   wp sandbox-sync status | cancel | disconnect | revoke | cleanup
  *   wp sandbox-sync restore-earlier-tables      (after a sync left it closed)
  *   wp sandbox-sync source-stop                     (on live; emergency stop)
@@ -74,6 +76,11 @@ class CLI {
 	 *
 	 * Only the flags given here decide the run. It does not change the
 	 * options the sync form in wp-admin opens with.
+	 *
+	 * With --reset the run is a reset of the sandbox: a sync of everything,
+	 * with fixed options, that also lays out plugins/ and themes/ like
+	 * live's. What it would change is printed before the prompt, and what it
+	 * did once it stopped.
 	 *
 	 * ## OPTIONS
 	 *
@@ -154,6 +161,24 @@ class CLI {
 	 * : Comma-separated wp-config.php constants to replicate from the live
 	 *   site (see `wp sandbox-sync source-constants`). Default: none.
 	 *
+	 * [--reset]
+	 * : Reset the sandbox from live: sync the database and all four
+	 *   directories, and lay out plugins/ and themes/ like live's, symlinks
+	 *   included. A link is re-pointed to the build live uses, a folder
+	 *   gives way to a link where live has one, and a link to live's folder.
+	 *   Plugins and themes only this sandbox has are kept or removed as by
+	 *   any sync. An entry a reset does not change safely, such as a Git
+	 *   checkout or a link to a build this host does not hold, is left alone
+	 *   and named with the reason.
+	 *   The options are fixed: every table, every plugin, all uploads,
+	 *   unchanged tables and files skipped, the default safety rules, this
+	 *   sandbox's own connections kept, no constant replicated. A connection
+	 *   no earlier sync recorded is erased, as by any sync, and named before
+	 *   the prompt. Only --yes, --dry-run and --skip-disk-check may be given
+	 *   with it: any other flag of this command is refused. Both sites must
+	 *   run the same Sandbox Sync version. A failed or cancelled reset puts
+	 *   the links and folders of plugins/ and themes/ back.
+	 *
 	 * [--skip-disk-check]
 	 * : Start even when the selected files do not fit in the free space on
 	 *   this sandbox. Without it, a run that cannot fit is refused before
@@ -161,12 +186,25 @@ class CLI {
 	 *
 	 * [--dry-run]
 	 * : Fetch and report the source manifest, and compare the selected files
-	 *   with free space, without creating or mutating a job.
+	 *   with free space, without creating or mutating a job. With --reset,
+	 *   what the reset would change in plugins/ and themes/ is reported too.
 	 *
 	 * [--yes]
 	 * : Skip the destructive confirmation prompt.
 	 */
 	public function run( $args, $assoc_args ) {
+		// A reset runs with fixed options. A flag that would select or tune
+		// what it syncs is refused first, before live is contacted. WP-CLI
+		// drops a flag typed without the value it needs (--plugins) from
+		// $assoc_args, so the flags as typed are handed over as well.
+		$reset = ! empty( $assoc_args['reset'] );
+		if ( $reset ) {
+			$flags = Sync_Runner::reset_flag_refusal( $assoc_args, \WP_CLI::get_runner()->assoc_args );
+			if ( is_wp_error( $flags ) ) {
+				\WP_CLI::error( Sync_Runner::reset_error_text( $flags ) );
+			}
+		}
+
 		$options = Sync_Runner::default_options();
 
 		if ( ! empty( $assoc_args['db-only'] ) ) {
@@ -225,6 +263,11 @@ class CLI {
 			}
 			$options['connections'] = array_values( array_diff( Connections::keys(), $erase ) );
 		}
+		// The options the job of a reset gets from start_job(): every check
+		// and every line below reads these, and none of the defaults above.
+		if ( $reset ) {
+			$options = Sync_Runner::options_for_reset();
+		}
 
 		// The one case in which a sync still removes plugins and themes that
 		// only this sandbox has: no earlier sync is recorded. Said here, ahead
@@ -245,7 +288,24 @@ class CLI {
 		if ( null !== Sync_Runner::left_swapped() && empty( $assoc_args['dry-run'] ) ) {
 			\WP_CLI::warning( 'A failed sync left this sandbox closed. This sync imports every table in full, erases every connection as on a first sync, keeps the sandbox closed to visitors until it completes, and drops the tables the failed sync kept.' );
 		}
-		$first_sync_dirs = is_wp_error( $refusal ) ? array() : Sync_Runner::first_sync_dirs( $options );
+		// What a reset would change in plugins/ and themes/, and the entries
+		// it would leave alone, are said here for the same reason, from one
+		// answer of live's: the removals of a first sync are among what the
+		// reset decided, in the words of any sync. A dry run on a site that
+		// may not sync is told what a reset would change as well, as long as
+		// there is a live site to ask.
+		$preview = null;
+		if ( $reset && Auth::get_connection() ) {
+			$preview = Sync_Runner::reset_preview();
+			if ( is_wp_error( $preview ) ) {
+				\WP_CLI::error( Sync_Runner::reset_error_text( $preview ) );
+			}
+			self::print_reset_lines( $preview['lines'] );
+			foreach ( is_wp_error( $refusal ) ? array() : $preview['first_sync'] as $line ) {
+				\WP_CLI::warning( $line );
+			}
+		}
+		$first_sync_dirs = ( $reset || is_wp_error( $refusal ) ) ? array() : Sync_Runner::first_sync_dirs( $options );
 		if ( ! empty( $first_sync_dirs ) ) {
 			foreach ( Sync_Runner::first_sync_removal_lines( Client::get_json( 'plugins' ), $first_sync_dirs ) as $line ) {
 				\WP_CLI::warning( $line );
@@ -272,9 +332,9 @@ class CLI {
 		}
 		if ( is_array( $disk ) && 'short' === $disk['status'] ) {
 			if ( empty( $assoc_args['dry-run'] ) ) {
-				\WP_CLI::error( Disk_Space::refusal( $disk, 'cli' ) );
+				\WP_CLI::error( Disk_Space::refusal( $disk, 'cli', $reset ) );
 			}
-			\WP_CLI::warning( Disk_Space::refusal( $disk, 'dry-run' ) );
+			\WP_CLI::warning( Disk_Space::refusal( $disk, 'dry-run', $reset ) );
 		}
 
 		if ( ! empty( $assoc_args['dry-run'] ) ) {
@@ -317,8 +377,8 @@ class CLI {
 
 		if ( empty( $assoc_args['yes'] ) ) {
 			$confirm = Start_Confirmation::strings();
-			\WP_CLI::log( $confirm['intro'] );
-			foreach ( Start_Confirmation::mode_lines( $options ) as $line ) {
+			\WP_CLI::log( $confirm[ $reset ? 'reset_intro' : 'intro' ] );
+			foreach ( Start_Confirmation::mode_lines( $options, null, $reset ) as $line ) {
 				\WP_CLI::log( '  - ' . $line );
 			}
 			\WP_CLI::log( '  - the live source site is never paused or frozen' );
@@ -332,12 +392,31 @@ class CLI {
 		// CLI drives the job inline; no cron worker needed.
 		// start_job() compares again, with the counts above and free space
 		// read now, so space used up during the prompt is still caught.
-		$job = Sync_Runner::start_job( $options, false, get_current_user_id(), 'cli' );
-		if ( is_wp_error( $job ) && 'disk_space_short' === $job->get_error_code() ) {
-			\WP_CLI::error( Disk_Space::refusal( $job->get_error_data(), 'cli' ) );
+		if ( $reset ) {
+			// start_job() reads these two values and nothing else: the job gets
+			// the options of a reset from there. The fingerprint is that of
+			// the lines printed above. When an entry of plugins/ or themes/
+			// changed since, on either site, the start is refused.
+			$job = Sync_Runner::start_job(
+				array(
+					'skip_disk_check' => ! empty( $options['skip_disk_check'] ),
+					'fingerprint'     => is_array( $preview ) ? $preview['fingerprint'] : '',
+				),
+				false,
+				get_current_user_id(),
+				'reset'
+			);
+		} else {
+			$job = Sync_Runner::start_job( $options, false, get_current_user_id(), 'cli' );
 		}
+		if ( is_wp_error( $job ) && 'disk_space_short' === $job->get_error_code() ) {
+			\WP_CLI::error( Disk_Space::refusal( $job->get_error_data(), 'cli', $reset ) );
+		}
+		// An ordinary sync is refused with a code of a reset too, when a reset
+		// that stopped could not put back what it moved: its next step is
+		// printed either way. Every other error is its message alone.
 		if ( is_wp_error( $job ) ) {
-			\WP_CLI::error( $job->get_error_message() );
+			\WP_CLI::error( Sync_Runner::reset_error_text( $job ) );
 		}
 
 		$printed        = 0;
@@ -363,6 +442,15 @@ class CLI {
 			$last_progress = $progress;
 		}
 
+		// What the reset did, read from the job and not from the lines printed
+		// above: the job keeps only the last lines of its log. First the
+		// counts, then a warning per reason an entry was left alone, then,
+		// for a reset that stopped, whether the layout of plugins/ and
+		// themes/ is back.
+		if ( $reset && is_array( $job ) ) {
+			self::print_reset_lines( Sync_Runner::reset_outcome_lines( $job ) );
+		}
+
 		if ( ! is_array( $job ) || Job::S_DONE !== $job['status'] ) {
 			$message = is_array( $job ) && $job['error'] ? $job['error'] : 'Sync did not complete.';
 			if ( is_array( $job ) && ! empty( $job['error_info'] ) ) {
@@ -371,6 +459,23 @@ class CLI {
 			\WP_CLI::error( $message );
 		}
 		\WP_CLI::success( 'Sync complete.' );
+	}
+
+	/**
+	 * Prints sentences of a reset: as a warning each one that tells of
+	 * something left as it was or not put back, as a plain line the others.
+	 *
+	 * @param string[] $lines Sentences of Sync_Runner::reset_preview() or reset_outcome_lines().
+	 * @return void
+	 */
+	private static function print_reset_lines( array $lines ) {
+		foreach ( $lines as $line ) {
+			if ( Sync_Runner::reset_line_warns( $line ) ) {
+				\WP_CLI::warning( $line );
+			} else {
+				\WP_CLI::log( $line );
+			}
+		}
 	}
 
 	/**
@@ -598,8 +703,13 @@ class CLI {
 					Job::format_duration( (int) ( $report['duration_s'] ?? 0 ) )
 				)
 			);
-			if ( isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ) {
-				\WP_CLI::log( '              plugins: ' . Plugin_Compare::describe( $report['plugin_changes'], Job::S_DONE ) . '.' );
+			$plugins_summary = Sync_Runner::report_plugins_text( $report, Job::S_DONE );
+			if ( '' !== $plugins_summary ) {
+				\WP_CLI::log( '              plugins: ' . $plugins_summary . '.' );
+			}
+			// A reset names under its counts the entries it left alone, and why.
+			foreach ( Sync_Runner::reset_report_lines( $report ) as $reset_line ) {
+				\WP_CLI::log( '              ' . $reset_line );
 			}
 		}
 		$connections = Connections::describe( Connections::record() );
@@ -646,8 +756,13 @@ class CLI {
 					$log_note
 				)
 			);
-			if ( isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ) {
-				\WP_CLI::log( '    plugins: ' . Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ), $report ) . '.' );
+			$plugins_summary = Sync_Runner::report_plugins_text( $report );
+			if ( '' !== $plugins_summary ) {
+				\WP_CLI::log( '    plugins: ' . $plugins_summary . '.' );
+			}
+			// A reset names under its counts the entries it left alone, and why.
+			foreach ( Sync_Runner::reset_report_lines( $report ) as $reset_line ) {
+				\WP_CLI::log( '    ' . $reset_line );
 			}
 			// Only a finished sync left its outcomes in place: a failed one was rolled back.
 			$connections = Job::S_DONE === ( $report['status'] ?? '' ) ? Connections::describe( $report['connections'] ?? null ) : '';
@@ -734,7 +849,8 @@ class CLI {
 	public function cleanup() {
 		$result = Sync_Runner::cleanup();
 		if ( is_wp_error( $result ) ) {
-			\WP_CLI::error( $result->get_error_message() );
+			// A reset that cannot put an entry back is said with its next step.
+			\WP_CLI::error( Sync_Runner::reset_error_text( $result ) );
 		}
 		\WP_CLI::success( "Dropped {$result} working tables." );
 		if ( null !== Sync_Runner::left_swapped() ) {
@@ -753,6 +869,12 @@ class CLI {
 	 * guard, and puts the email and request blocks back as they were before
 	 * that sync. Running a sync with the database instead keeps live's data
 	 * and drops the earlier tables.
+	 *
+	 * When the failed sync was a reset that changed links, every directory
+	 * it had activated and still holds is put back first: content, then the
+	 * links and folders of plugins/ and themes/. No table is renamed while
+	 * an entry cannot be put back. A reset that had no link to change is
+	 * restored like any other sync: its directories keep live's content.
 	 *
 	 * ## OPTIONS
 	 *
@@ -783,7 +905,8 @@ class CLI {
 		\WP_CLI::confirm( 'Put these tables back, and drop the copies of live\'s tables that replaced them?', $assoc_args );
 		$result = Sync_Runner::restore_earlier_tables();
 		if ( is_wp_error( $result ) ) {
-			\WP_CLI::error( $result->get_error_message() );
+			// A reset that cannot put an entry back is said with its next step.
+			\WP_CLI::error( Sync_Runner::reset_error_text( $result ) );
 		}
 		\WP_CLI::success( sprintf( 'Put back %d table(s). The sandbox is open again on the data it had before the failed sync.', $result ) );
 	}

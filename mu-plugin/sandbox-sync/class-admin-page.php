@@ -7,8 +7,8 @@
  *    expiry) and per-sandbox revocation.
  *  - Sandbox box: connection management, the "this site is a sandbox"
  *    guardrail flag, sync options (what to sync, incremental, background),
- *    and a live job panel (progress, per-step log, cancel) that reattaches
- *    to a running job when the page is reopened.
+ *    the Reset sandbox button, and a live job panel (progress, per-step log,
+ *    cancel) that reattaches to a running job when the page is reopened.
  *
  * Assets are inlined because the mu-plugin's class directory lives outside
  * wp-content (only the loader is symlinked into mu-plugins/), so there is no
@@ -225,8 +225,10 @@ class Admin_Page {
 						)
 					);
 				}
+				// A start refused with a code of a reset is sent with its next
+				// step: entries a reset could not put back stop any sync.
 				if ( is_wp_error( $job ) ) {
-					wp_send_json_error( array( 'message' => $job->get_error_message() ) );
+					wp_send_json_error( array( 'message' => Sync_Runner::reset_error_text( $job ) ) );
 				}
 				// What the line above the options says now that this sync's
 				// options are the remembered ones.
@@ -236,6 +238,32 @@ class Admin_Page {
 						'remembered' => array( 'line' => Remembered_Options::summary( Remembered_Options::page_config() ) ),
 					)
 				);
+				break;
+
+			case 'reset_check':
+				// The first press of Reset sandbox from live: what a reset
+				// started now would change, and whether it fits. Nothing is
+				// posted with it: a reset has no options to send.
+				set_time_limit( Disk_Space::LIVE_BUDGET + Disk_Space::LOCAL_BUDGET + 60 );
+				$checked = self::reset_check();
+				if ( is_wp_error( $checked ) ) {
+					wp_send_json_error( self::reset_error_data( $checked ) );
+				}
+				wp_send_json_success( $checked );
+				break;
+
+			case 'reset_start':
+				// The second press, after the confirmation. Two posted values
+				// are read and no other: the fingerprint of the check the
+				// person was shown, and the Reset anyway choice.
+				$posted = self::reset_posted( $_POST );
+				$job    = self::reset_start( $posted['fingerprint'], $posted['skip_disk_check'], get_current_user_id() );
+				if ( is_wp_error( $job ) ) {
+					wp_send_json_error( self::reset_error_data( $job ) );
+				}
+				// The line above the sync options is left as it is: a reset is
+				// not remembered.
+				wp_send_json_success( array( 'job' => Job::public_state( $job ) ) );
 				break;
 
 			case 'job_tick':
@@ -264,8 +292,9 @@ class Admin_Page {
 
 			case 'cleanup':
 				$result = Sync_Runner::cleanup();
+				// A clean-up is refused with a code of a reset as well.
 				if ( is_wp_error( $result ) ) {
-					wp_send_json_error( array( 'message' => $result->get_error_message() ) );
+					wp_send_json_error( array( 'message' => Sync_Runner::reset_error_text( $result ) ) );
 				}
 				wp_send_json_success( array( 'message' => "Cleaned up ({$result} working tables dropped)." ) );
 				break;
@@ -294,6 +323,139 @@ class Admin_Page {
 			default:
 				wp_send_json_error( array( 'message' => 'Unknown operation.' ), 400 );
 		}
+	}
+
+	/**
+	 * What the page shows under Reset sandbox from live after its first
+	 * press: what a reset started now would change in plugins/ and themes/,
+	 * what a first sync still removes, and whether the reset fits on the
+	 * disk. Nothing is moved, stored or remembered, and nothing of the sync
+	 * form is read: the options are those of every reset
+	 * (Sync_Runner::options_for_reset()).
+	 *
+	 * The fingerprint goes back with the start request. The start decides
+	 * again and is refused when its own differs, so a reset never does
+	 * something else than what was shown here.
+	 *
+	 * Live is asked once where its links point. The lines and the removals
+	 * are read from that one answer.
+	 *
+	 * @return array|\WP_Error [ 'lines' => string[], the sentences of
+	 *                         Sync_Runner::reset_preview(); 'first_sync' => string[], what a
+	 *                         first sync removes, one sentence per directory;
+	 *                         'first_sync_removals' => the same as names per directory
+	 *                         (Sync_Runner::preview_first_sync_removals()), for the line the
+	 *                         confirmation of any first sync has; 'fingerprint' => string;
+	 *                         'disk' => [ 'line' => string, the comparison in one sentence,
+	 *                         'refusal' => string, '' unless the reset cannot fit ] ]. The error
+	 *                         is the one that would refuse the start of any sync on this site
+	 *                         (Sync_Runner::sync_refusal()), job_running, or
+	 *                         Sync_Runner::reset_preview()'s.
+	 */
+	public static function reset_check() {
+		$refusal = Sync_Runner::sync_refusal();
+		if ( is_wp_error( $refusal ) ) {
+			return $refusal;
+		}
+		// A running sync has its stages on the disk and keeps live busy: what a
+		// reset would change, and what it needs, cannot be said until it ends.
+		if ( Job::is_active( Job::get() ) ) {
+			return new \WP_Error( 'job_running', 'A sync is already running. Cancel it first or wait for it to finish.' );
+		}
+		$response = Client::get_source_plugins();
+		$preview  = Sync_Runner::reset_preview( $response );
+		if ( is_wp_error( $preview ) ) {
+			return $preview;
+		}
+		$checked = Disk_Space::check( Sync_Runner::options_for_reset() );
+		return array(
+			'lines'               => $preview['lines'],
+			'first_sync'          => $preview['first_sync'],
+			'first_sync_removals' => Sync_Runner::preview_first_sync_removals( $response ),
+			'fingerprint'         => $preview['fingerprint'],
+			'disk'                => array(
+				'line'    => Disk_Space::page_line( $checked, true ),
+				'refusal' => 'short' === $checked['status'] ? Disk_Space::refusal( $checked, 'admin', true ) : '',
+			),
+		);
+	}
+
+	/**
+	 * What the start of a reset reads from its request: the fingerprint of
+	 * the check the person was shown, and the Reset anyway choice. Whatever
+	 * else is posted, sync options included, is not read.
+	 *
+	 * The fingerprint is passed on as it was posted. reset_start() takes it
+	 * only as 64 lower-case hexadecimal digits, which the slashes WordPress
+	 * adds to a request leave as they are.
+	 *
+	 * @param mixed $posted The posted request ($_POST).
+	 * @return array [ 'fingerprint' => string, '' when none was posted as a string;
+	 *               'skip_disk_check' => bool, true for any value but an empty one and '0' ]:
+	 *               the first two arguments of reset_start().
+	 */
+	public static function reset_posted( $posted ) {
+		$posted = is_array( $posted ) ? $posted : array();
+		return array(
+			'fingerprint'     => isset( $posted['fingerprint'] ) && is_string( $posted['fingerprint'] ) ? $posted['fingerprint'] : '',
+			'skip_disk_check' => ! empty( $posted['skip_disk_check'] ) && '0' !== $posted['skip_disk_check'],
+		);
+	}
+
+	/**
+	 * Starts a reset from the page, in the background. The job gets the
+	 * options of every reset from Sync_Runner::start_job(): the page sends
+	 * none.
+	 *
+	 * A start from the page is held to a check. The confirmation the person
+	 * answered was built from one, so a request that brings no fingerprint of
+	 * a check is refused before live is asked anything.
+	 *
+	 * @param mixed $fingerprint     The fingerprint reset_check() answered with.
+	 * @param bool  $skip_disk_check The Reset anyway choice: start although the disk
+	 *                               comparison says the reset cannot fit.
+	 * @param int   $user_id         Admin whose session survives the swap.
+	 * @return array|\WP_Error The created job. Errors: reset_check_missing, or
+	 *                         Sync_Runner::start_job()'s.
+	 */
+	public static function reset_start( $fingerprint, $skip_disk_check, $user_id ) {
+		if ( ! is_string( $fingerprint ) || 1 !== preg_match( '/^[0-9a-f]{64}\z/', $fingerprint ) ) {
+			return new \WP_Error( 'reset_check_missing', 'A reset is started from a check of what it would change. Press Reset sandbox from live to check, then again to start.' );
+		}
+		return Sync_Runner::start_job(
+			array(
+				'skip_disk_check' => (bool) $skip_disk_check,
+				'fingerprint'     => $fingerprint,
+			),
+			true,
+			$user_id,
+			'reset'
+		);
+	}
+
+	/**
+	 * What the page is sent when a check or a start of a reset is refused.
+	 * A disk refusal carries the comparison, in the words of a reset, for the
+	 * Reset anyway choice. An error of a reset is followed by its next step,
+	 * as on the command line (Sync_Runner::reset_error_text()).
+	 *
+	 * @param \WP_Error $error What reset_check() or reset_start() returned.
+	 * @return array [ 'message' => string ] and, for a disk refusal, 'disk' => [ 'line' =>
+	 *               string, 'refusal' => string ].
+	 */
+	public static function reset_error_data( $error ) {
+		$checked = $error->get_error_data();
+		if ( 'disk_space_short' === $error->get_error_code() && is_array( $checked ) ) {
+			$refusal = Disk_Space::refusal( $checked, 'admin', true );
+			return array(
+				'message' => $refusal,
+				'disk'    => array(
+					'line'    => Disk_Space::page_line( $checked, true ),
+					'refusal' => $refusal,
+				),
+			);
+		}
+		return array( 'message' => Sync_Runner::reset_error_text( $error ) );
 	}
 
 	/** True when $job_id appears in the retained sync history. */
@@ -469,7 +631,7 @@ class Admin_Page {
 							<span id="sbs-remembered-text">
 							<?php echo esc_html( Remembered_Options::summary( $sync_options ) ); ?>
 							</span>
-							<a href="#" id="sbs-reset-options">Reset to defaults</a>
+							<a href="#" id="sbs-reset-options">Use the default options</a>
 						</p>
 						<?php if ( $sync_options['warnings'] ) : ?>
 							<p class="description" id="sbs-remembered-warning"><?php echo esc_html( implode( ' ', $sync_options['warnings'] ) ); ?></p>
@@ -580,6 +742,14 @@ class Admin_Page {
 						</p>
 						<p class="description" id="sbs-disk-hint"><?php echo esc_html( Disk_Space::page_hint() ); ?></p>
 
+						<?php // A reset reads nothing of the form above: its options are fixed on the server. ?>
+						<h3>Reset sandbox</h3>
+						<p class="description">Syncs the database and every directory from live with fixed options, whatever is ticked above, and lays out plugins and themes like live's, symlinks included; the first press only checks what it would change.</p>
+						<p>
+							<button class="button" id="sbs-reset" <?php disabled( ! $is_sandbox ); ?>>Reset sandbox from live</button>
+						</p>
+						<div id="sbs-reset-result" role="status"></div>
+
 						<div id="sbs-job" style="display:none;">
 							<h3>Sync job <code id="sbs-job-id"></code></h3>
 							<div id="sbs-job-statusline"></div>
@@ -631,7 +801,12 @@ class Admin_Page {
 										<td title="<?php echo esc_attr( $duration_s . 's' ); ?>"><?php echo esc_html( Job::format_duration( $duration_s ) ); ?></td>
 										<td>
 											<?php
-											echo isset( $report['plugin_changes'] ) && is_array( $report['plugin_changes'] ) ? esc_html( Plugin_Compare::describe( $report['plugin_changes'], (string) ( $report['status'] ?? '' ), $report ) ) : '<span class="description">—</span>';
+											$plugins_summary = Sync_Runner::report_plugins_text( $report );
+											echo '' !== $plugins_summary ? esc_html( $plugins_summary ) : '<span class="description">—</span>';
+											// A reset names under its counts the entries it left alone, and why.
+											foreach ( Sync_Runner::reset_report_lines( $report ) as $reset_line ) {
+												echo '<br><small>' . esc_html( $reset_line ) . '</small>';
+											}
 											// Only a finished sync left its outcomes in place: a failed one was rolled back.
 											$connections_summary = Job::S_DONE === ( $report['status'] ?? '' ) ? Connections::describe( $report['connections'] ?? null ) : '';
 											echo '' !== $connections_summary ? '<br><small>connections: ' . esc_html( $connections_summary ) . '</small>' : '';

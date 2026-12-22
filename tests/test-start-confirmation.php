@@ -3,6 +3,7 @@
 
 use SandboxSync\Safety;
 use SandboxSync\Start_Confirmation;
+use SandboxSync\Sync_Runner;
 
 ss_test_section( 'Start confirmation: lines follow the chosen mode' );
 
@@ -319,3 +320,87 @@ foreach ( array( 'files_incremental', 'files_full', 'safety_off' ) as $confirm_k
 foreach ( $confirm_strings as $confirm_key => $confirm_text ) {
 	ss_assert( str_word_count( (string) $confirm_text ) <= 22, "the {$confirm_key} sentence stays within 22 words" );
 }
+
+ss_test_section( 'Start confirmation: a reset from the command line' );
+
+// The command line has its own opening line for a reset, and one list item
+// for what a reset does on top of a sync. wp-admin shows neither.
+ss_assert_same( 'This will reset this sandbox from live:', $confirm_strings['reset_intro'] ?? null, 'the prompt of a reset opens by saying it is a reset' );
+ss_assert_same( 'plugins and themes: links and folders become what live has (the counts are above; the job log names the entries)', $confirm_strings['reset_layout'] ?? null, 'and has one list item for the layout of plugins and themes' );
+// The lines above the prompt give counts per rule and name the entries left
+// alone. The entries a reset changes are named in the job log.
+ss_assert( false === strpos( (string) ( $confirm_strings['reset_layout'] ?? '' ), 'listed' ), 'the item points at no list of entries above the prompt: only counts are printed there' );
+ss_assert( ( $confirm_strings['reset_intro'] ?? '' ) !== ( $confirm_strings['intro'] ?? '' ), 'the opening line of a reset is not that of a sync' );
+foreach ( array( 'reset_intro', 'reset_layout' ) as $confirm_key ) {
+	$confirm_text = (string) ( $confirm_strings[ $confirm_key ] ?? '' );
+	ss_assert( '' !== $confirm_text && str_word_count( $confirm_text ) <= 22, "the {$confirm_key} sentence is there and stays within 22 words" );
+	ss_assert( 1 !== preg_match( '/\b[A-Z]{2,}\b/', $confirm_text ), "the {$confirm_key} sentence has no all-caps word" );
+	ss_assert_same( 0, substr_count( $confirm_text, '%' ), "the {$confirm_key} sentence takes no list" );
+}
+ss_assert_same( ':', substr( (string) ( $confirm_strings['reset_intro'] ?? '' ), -1 ), 'the opening line ends with a colon, like that of a sync: the list follows' );
+ss_assert( 1 === preg_match( '/^[a-z].*[^.]\z/', (string) ( $confirm_strings['reset_layout'] ?? '' ) ), 'the list item starts in lower case and has no closing period, like the others' );
+
+// mode_lines() adds the item for a reset, after the files line.
+ss_assert_same(
+	array(
+		$confirm_strings['db_incremental'] ?? null,
+		str_replace( '%s', $confirm_all_dirs, $confirm_strings['files_incremental'] ?? '' ),
+		$confirm_strings['reset_layout'] ?? null,
+	),
+	Start_Confirmation::mode_lines( $confirm_options, $confirm_local, true ),
+	'the prompt of a reset lists the database, the files, then the layout of plugins and themes'
+);
+ss_assert_same(
+	array(
+		$confirm_strings['db_full'] ?? null,
+		str_replace( '%s', $confirm_all_dirs, $confirm_strings['files_full'] ?? '' ),
+		$confirm_strings['reset_layout'] ?? null,
+	),
+	Start_Confirmation::mode_lines( array_merge( $confirm_options, array( 'incremental' => false ) ), $confirm_local, true ),
+	'on a closed sandbox, where a reset skips nothing, the first two lines are those of a full run'
+);
+ss_assert_same(
+	array(
+		$confirm_strings['db_incremental'] ?? null,
+		str_replace( '%s', $confirm_all_dirs, $confirm_strings['files_incremental'] ?? '' ),
+		$confirm_strings['reset_layout'] ?? null,
+	),
+	Start_Confirmation::mode_lines( Sync_Runner::options_for_reset(), $confirm_local, true ),
+	'the options a reset runs with give those three lines and no other'
+);
+ss_assert_same( null, Start_Confirmation::safety_line( Sync_Runner::options_for_reset() ), 'and no safety line: a reset applies the default rules' );
+ss_assert_same( Start_Confirmation::mode_lines( $confirm_options, $confirm_local ), Start_Confirmation::mode_lines( $confirm_options, $confirm_local, false ), 'a sync that is no reset gets the lines it had' );
+ss_assert( ! in_array( $confirm_strings['reset_layout'] ?? null, Start_Confirmation::mode_lines( $confirm_options, $confirm_local ), true ), 'without the item of a reset' );
+ss_assert_same(
+	array(
+		$confirm_strings['db_incremental'] ?? null,
+		str_replace( '%s', 'mu-plugins, uploads', $confirm_strings['files_incremental'] ?? '' ),
+	),
+	Start_Confirmation::mode_lines( array_merge( $confirm_options, array( 'dirs' => array( 'mu-plugins', 'uploads' ) ) ), $confirm_local, true ),
+	'the item is about plugins and themes: a run with neither does not get it'
+);
+
+ss_test_section( 'Start confirmation: a reset from the page' );
+
+// wp-admin confirms a reset with a question and one notice of its own, as
+// short as those of a sync. A reset has no selection, so neither takes a list.
+ss_assert_same( 'Reset this sandbox from live?', $confirm_strings['reset_question'] ?? null, 'the confirmation of a reset asks whether to reset the sandbox' );
+ss_assert_same( 'This replaces the database and files with live\'s, and lays out plugins and themes like live. Sandbox changes will be lost.', $confirm_strings['reset_notice'] ?? null, 'and says in one notice what is replaced, what happens to plugins and themes, and that sandbox changes are lost' );
+foreach ( array( 'reset_question', 'reset_notice' ) as $confirm_key ) {
+	$confirm_text = (string) ( $confirm_strings[ $confirm_key ] ?? '' );
+	ss_assert( '' !== $confirm_text && str_word_count( $confirm_text ) <= 22, "the {$confirm_key} sentence is there and stays within 22 words" );
+	ss_assert( 1 !== preg_match( '/\b[A-Z]{2,}\b/', $confirm_text ), "the {$confirm_key} sentence has no all-caps word" );
+	ss_assert_same( 0, substr_count( $confirm_text, '%' ), "the {$confirm_key} sentence takes no list: a reset has no selection to name" );
+}
+ss_assert_same( '?', substr( (string) ( $confirm_strings['reset_question'] ?? '' ), -1 ), 'the question of a reset ends with a question mark, like that of a sync' );
+ss_assert( ( $confirm_strings['reset_question'] ?? '' ) !== ( $confirm_strings['question'] ?? '' ), 'the question of a reset is not that of a sync' );
+ss_assert( ( $confirm_strings['reset_notice'] ?? '' ) !== ( $confirm_strings['notice'] ?? '' ), 'nor is its notice' );
+ss_assert( false !== strpos( (string) ( $confirm_strings['reset_notice'] ?? '' ), 'Sandbox changes will be lost.' ), 'the notice of a reset ends on what is lost, as that of a sync does' );
+ss_assert_same(
+	array( 'Sync this sandbox from live?', 'This replaces %s with the copy from live. Sandbox changes there will be lost.' ),
+	array( $confirm_strings['question'] ?? null, $confirm_strings['notice'] ?? null ),
+	'the question and the notice of a sync read as they did'
+);
+// The command line has its own opening line and list for a reset.
+$confirm_reset_lines = Start_Confirmation::mode_lines( Sync_Runner::options_for_reset(), $confirm_local, true );
+ss_assert( ! in_array( $confirm_strings['reset_question'] ?? null, $confirm_reset_lines, true ) && ! in_array( $confirm_strings['reset_notice'] ?? null, $confirm_reset_lines, true ), 'the prompt of the command line lists neither sentence of the page' );

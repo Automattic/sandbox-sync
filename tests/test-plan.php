@@ -173,3 +173,38 @@ ss_assert_same(
 	$scope['schema_only_tables'],
 	'expired-session recovery preserves the exact schema-only subset'
 );
+
+ss_test_section( 'Plan: a reset' );
+
+// A reset is a full sync: what it changes in plugins/ and themes/ happens
+// inside the steps every sync has, so its plan holds no step of its own.
+$reset_options = Sync_Runner::options_for_reset();
+ss_assert_same(
+	ss_plan_summary( Sync_Runner::plan_steps_from_manifest( $manifest, Sync_Runner::default_options() ) ),
+	ss_plan_summary( Sync_Runner::plan_steps_from_manifest( $manifest, $reset_options ) ),
+	'a reset plans the steps of a full sync, in the same order, and no other'
+);
+ss_assert_same(
+	array(
+		'dir_plan:plugins',
+		'dir_plan:mu-plugins',
+		'dir_plan:themes',
+		'dir_plan:uploads',
+		'refresh_manifest:',
+		'uploads_finalize:',
+		'table:wp_posts',
+		'table:wp_options',
+		'table:wp_actionscheduler_logs',
+		'validate_db:',
+		'search_replace:',
+		'activate:',
+		'dir_activate:plugins',
+		'dir_activate:mu-plugins',
+		'dir_activate:themes',
+		'dir_activate:uploads',
+		'safety:',
+		'finalize:',
+	),
+	ss_plan_summary( Sync_Runner::plan_steps_from_manifest( $manifest, $reset_options ) ),
+	'every directory is planned before the database is imported and activated after it, as for any sync'
+);

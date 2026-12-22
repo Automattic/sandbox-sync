@@ -84,5 +84,14 @@
 .sbs-status-line { display: block; color: #3c434a; }
 .sbs-status-note { display: block; color: #787c82; font-size: 12px; margin-top: 2px; }
 
+/* Reset sandbox: what the check answered, under the button. */
+#sbs-reset-result:not(:empty) { margin: 8px 0 16px; padding: 8px 12px; border-left: 4px solid #72aee6; background: #f6f7f7; }
+#sbs-reset-result .sbs-reset-line { display: block; color: #3c434a; }
+#sbs-reset-result .sbs-reset-line + .sbs-reset-line { margin-top: 4px; }
+#sbs-reset-result .sbs-reset-note { display: block; font-weight: 600; }
+#sbs-reset-result .sbs-reset-line + .sbs-reset-note { margin-top: 8px; }
+#sbs-reset-result .sbs-reset-note.is-error { color: #b32d2e; }
+#sbs-reset-result .sbs-reset-note .button { margin-left: 8px; }
+
 /* What the remembered options leave unprotected, above the form. */
 #sbs-remembered-warning { color: #b32d2e; }

@@ -2,13 +2,14 @@
 
 ## Local checks
 
-The dependency-free checks require PHP only:
+The dependency-free checks require PHP and, for the admin page script, Node.js:
 
 ```sh
 find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -n1 php -l
 php tests/run-tests.php
 bash -n scripts/*.sh
 node --check mu-plugin/sandbox-sync/assets/admin.js
+node tests/test-admin-script.js
 ```
 
 Install the locked development tools with Composer, then run the full gate:

@@ -6,10 +6,10 @@ const config = window.SandboxSyncAdmin || {};
 const nonce = config.nonce || '';
 const initialJob = config.initialJob || null;
 // The options of the last sync started on this sandbox, and the defaults for
-// the reset link (Remembered_Options::page_config()).
+// the Use the default options link (Remembered_Options::page_config()).
 const syncOptions = config.syncOptions || null;
-// The pickers open with the last sync's selection until the options are
-// reset: from then on they open with the defaults.
+// The pickers open with the last sync's selection until that link is used:
+// from then on they open with the defaults.
 let useRemembered = !! ( syncOptions && syncOptions.remembered );
 // Live's plugin, uploads and constants lists: 'pending' until live answers,
 // then 'loaded' or 'failed'. The remembered selection in them is applied only
@@ -98,7 +98,9 @@ if ( flagEl ) {
 	flagEl.addEventListener( 'change', () =>
 		post( { op: 'set_sandbox_flag', enabled: flagEl.checked ? '1' : '0' } ).then( ( res ) => {
 			notice( res.data.message, res.success );
-			document.getElementById( 'sbs-start' ).disabled = ! flagEl.checked;
+			setStartButtons( ! flagEl.checked );
+			// A check of what a reset would change was made for the site as it was.
+			dropResetCheck();
 			document.getElementById( 'sbs-flag-warning' ).style.display = flagEl.checked ? 'none' : '';
 			scheduleDiskCheck();
 		} ).catch( fail )
@@ -366,12 +368,15 @@ function loadSourceMeta() {
 // keeps is not announced: the job log names it.
 let firstSyncRemovals = config.firstSync || { plugins: [], themes: [] };
 
-function firstSyncNotice( dirs, pluginSelection ) {
+// removals: the entries to name, per directory, when they are not the ones
+// previewed with the source meta. A reset names those its own check found.
+function firstSyncNotice( dirs, pluginSelection, removals ) {
+	const listed = removals || firstSyncRemovals;
 	return [ 'plugins', 'themes' ].map( ( dir ) => {
 		// A per-plugin selection leaves every sandbox-only plugin out of the
 		// run, so it removes none, first sync or not.
 		if ( ! dirs.includes( dir ) || ( 'plugins' === dir && pluginSelection ) ) { return ''; }
-		const removed = firstSyncRemovals[ dir ];
+		const removed = listed[ dir ];
 		// Null: live's directory could not be listed, so whether there are
 		// such entries, and which, is not known.
 		if ( null === removed ) { return '\nIt also removes any ' + dir + ' that are not on live.\n'; }
@@ -536,8 +541,8 @@ function rememberedListsMissing() {
 	].filter( Boolean );
 }
 
-// The line above the options, with Reset to defaults: only when the next
-// sync's options are not the defaults.
+// The line above the options, with the Use the default options link: only
+// when the next sync's options are not the defaults.
 function showRememberedLine( text ) {
 	const line = document.getElementById( 'sbs-remembered' );
 	if ( ! line ) { return; }
@@ -588,6 +593,17 @@ function renderJob( job ) {
 	// A job this page saw running that is no longer: it ended just now. A
 	// finished job found on page load is old news and announces nothing.
 	const justEnded = jobIsActive && ! active;
+	// A check of what a reset would change is out of date once a sync starts,
+	// and once one ends: either changed what the check was made from.
+	if ( justEnded || ( active && ! jobIsActive ) ) {
+		dropResetCheck();
+		// So is a refusal for lack of space, or a wait for the comparison, that
+		// the notice bar still holds: it is about starting the sync form as it
+		// was before this job. A sync started from the form cleared it at its
+		// start; a reset did not. Cleared here, it does not take what the job
+		// says at its end out of the bar when the form is compared again.
+		clearDiskNotice();
+	}
 	// A sync that just ended changed the sandbox side of the plugin rows,
 	// and where each connection stands.
 	if ( justEnded ) {
@@ -661,7 +677,7 @@ function renderJob( job ) {
 		logDiv.scrollTop = logDiv.scrollHeight;
 	}
 
-	document.getElementById( 'sbs-start' ).disabled  = active || ( flagEl && ! flagEl.checked );
+	setStartButtons( active || !! ( flagEl && ! flagEl.checked ) );
 	document.getElementById( 'sbs-cancel' ).style.display = active ? '' : 'none';
 
 	if ( ! active && pollTimer ) {
@@ -671,13 +687,21 @@ function renderJob( job ) {
 	// Announced on the change of state, not on the poll timer: the timer is
 	// already cleared by the time the poll that finds the job ended returns.
 	if ( justEnded ) {
+		// What a reset says once it stopped: what it changed in plugins and
+		// themes, the entries it left alone and, when it failed or was
+		// cancelled, whether their layout is back. An ordinary sync has no
+		// such sentences.
+		const resetSaid = job.reset_notices || [];
 		// With the connections the sync was asked to keep and did not, and why.
-		if ( 'done' === job.status ) { notice( [ 'Sync complete.' ].concat( job.connection_notices || [] ).join( ' ' ), true ); }
+		if ( 'done' === job.status ) { notice( [ 'Sync complete.' ].concat( resetSaid, job.connection_notices || [] ).join( ' ' ), true ); }
 		// The sync used space and changed what the next one would copy.
 		diskCheck = null;
 		scheduleDiskCheck();
 		if ( 'failed' === job.status ) {
-			notice( 'Sync failed: ' + job.error + ( job.error_info ? ' — ' + job.error_info.remediation : '' ), false );
+			notice( [ 'Sync failed: ' + job.error + ( job.error_info ? ' — ' + job.error_info.remediation : '' ) ].concat( resetSaid ).join( ' ' ), false );
+		}
+		if ( 'cancelled' === job.status && resetSaid.length ) {
+			notice( [ 'Sync cancelled.' ].concat( resetSaid ).join( ' ' ), 'info' );
 		}
 	}
 }
@@ -859,7 +883,7 @@ function startSync( anyway ) {
 		const lists = missing.length > 1 ? missing.slice( 0, -1 ).join( ', ' ) + ' and ' + missing[ missing.length - 1 ] : missing[ 0 ];
 		return notice(
 			'failed' === sourceMeta
-				? 'The ' + lists + ' lists could not be loaded from live, so the last sync\'s selection in them cannot be applied. Reload the page to try again, or use Reset to defaults to sync with the defaults.'
+				? 'The ' + lists + ' lists could not be loaded from live, so the last sync\'s selection in them cannot be applied. Reload the page to try again, or choose Use the default options to sync with the defaults.'
 				: 'The ' + lists + ' lists are still loading from live. Start the sync once they are shown, so that it uses the last sync\'s selection.',
 			false
 		);
@@ -926,6 +950,196 @@ function startSync( anyway ) {
 onClick( 'sbs-start', () => startSync( false ) );
 
 if ( document.getElementById( 'sbs-start' ) ) { scheduleDiskCheck(); }
+
+// -- Reset sandbox ---------------------------------------------------
+//
+// One button, pressed twice. The first press asks the server what a reset
+// started now would change in plugins and themes, and whether it fits on the
+// disk; the answer is shown under the button. The second press, while that
+// answer is fresh, opens the confirmation on the click itself, since a popup
+// opened after a wait may be suppressed, and starts the reset with the
+// fingerprint of the answer. The server decides again at the start, and
+// refuses when its own fingerprint differs.
+//
+// Nothing of the sync form is read or written here. A reset runs with fixed
+// values built on the server, always in the background, and is not
+// remembered.
+
+// The answer to the last check, or null: { state: checking|done|starting, at,
+// fingerprint, lines, firstSync, removals, freeLine, refusal }. It is dropped
+// when a sync starts or ends, when the sandbox flag changes, and once it is
+// as old as a free space comparison may get.
+let resetCheck = null;
+let resetTimer = null;
+
+// Start and Reset sandbox are off together: while a sync runs, and on a site
+// that is not flagged as a sandbox.
+function setStartButtons( disabled ) {
+	[ 'sbs-start', 'sbs-reset' ].forEach( ( id ) => {
+		const button = document.getElementById( id );
+		if ( button ) { button.disabled = disabled; }
+	} );
+}
+
+// Shows sentences under the button, then a closing one, which may carry a
+// button. Everything is set as text.
+function showReset( lines, closing, isError, button ) {
+	const area = document.getElementById( 'sbs-reset-result' );
+	if ( ! area ) { return; }
+	area.textContent = '';
+	lines.forEach( ( line ) => {
+		const el = document.createElement( 'span' );
+		el.className = 'sbs-reset-line';
+		el.textContent = line;
+		area.appendChild( el );
+	} );
+	if ( closing ) {
+		const el = document.createElement( 'span' );
+		el.className = 'sbs-reset-note' + ( isError ? ' is-error' : '' );
+		el.textContent = closing;
+		if ( button ) { el.appendChild( button ); }
+		area.appendChild( el );
+	}
+}
+
+// Forgets the check. said: the sentence to leave under the button, if any.
+function dropResetCheck( said, isError ) {
+	clearTimeout( resetTimer );
+	resetTimer = null;
+	resetCheck = null;
+	showReset( [], said || '', !! isError );
+}
+
+// How long an answer stands: as long as a free space comparison does.
+function resetLifetime() {
+	return ( config.diskTtl || 180 ) * 1000 - 15000;
+}
+
+function resetFresh() {
+	return !! resetCheck && 'done' === resetCheck.state && Date.now() - resetCheck.at < resetLifetime();
+}
+
+// The two sentences of the confirmation come from PHP, and are missing when
+// PHP still serves an older copy of the plugin than this script, right after
+// an update. Nothing is checked or started then.
+function resetSentences() {
+	const text = config.confirm;
+	if ( ! text || ! text.reset_question || ! text.reset_notice ) {
+		dropResetCheck( 'The plugin was just updated and this page is not consistent yet. Wait a moment, reload, and press the button again.', true );
+		return null;
+	}
+	return text;
+}
+
+// What the check answered: what would change, what a first sync removes,
+// the free space line, then what to do next. A reset that cannot fit shows
+// the refusal in place of that line, with the choice to reset anyway.
+function renderResetCheck() {
+	const check = resetCheck;
+	if ( ! check ) { return; }
+	const lines = check.lines.concat( check.firstSync );
+	if ( check.refusal ) {
+		const button = document.createElement( 'button' );
+		button.type = 'button';
+		button.className = 'button';
+		button.textContent = 'Reset anyway';
+		// The confirmation opens on this click, as on that of the main button.
+		button.addEventListener( 'click', () => startReset( true ) );
+		return showReset( lines, check.refusal, true, button );
+	}
+	showReset( check.freeLine ? lines.concat( [ check.freeLine ] ) : lines, 'Press Reset sandbox from live again to start.' );
+}
+
+function runResetCheck() {
+	const current = { state: 'checking' };
+	clearTimeout( resetTimer );
+	resetCheck = current;
+	showReset( [], 'Checking what a reset would change, and free space on the sandbox…' );
+	const failed = ( message ) => {
+		// Not when a sync started, or the sandbox flag changed, since.
+		if ( resetCheck === current ) { dropResetCheck( message, true ); }
+	};
+	post( { op: 'reset_check' } ).then( ( res ) => {
+		if ( resetCheck !== current ) { return; }
+		if ( ! res.success ) { return failed( res.data && res.data.message ? res.data.message : 'The check failed.' ); }
+		const free = res.data.disk || {};
+		current.state = 'done';
+		current.at = Date.now();
+		current.fingerprint = res.data.fingerprint || '';
+		current.lines = res.data.lines || [];
+		current.firstSync = res.data.first_sync || [];
+		current.removals = res.data.first_sync_removals || { plugins: [], themes: [] };
+		current.freeLine = free.line || '';
+		current.refusal = free.refusal || '';
+		renderResetCheck();
+		// The answer is not left on the page once a press would no longer start from it.
+		resetTimer = setTimeout( () => {
+			if ( resetCheck === current && 'done' === current.state ) {
+				dropResetCheck( 'This check is out of date. Press Reset sandbox from live to check again.' );
+			}
+		}, resetLifetime() );
+	} ).catch( ( err ) => {
+		console.error( 'sandbox-sync:', err );
+		failed( String( err && err.message ? err.message : err ) );
+	} );
+}
+
+// anyway: the person chose to reset although the comparison says the reset
+// cannot fit.
+function startReset( anyway ) {
+	const text = resetSentences();
+	const check = resetCheck;
+	// Not while the answer or an earlier start is on its way.
+	if ( ! text || ! check || 'done' !== check.state ) { return; }
+	if ( ! resetFresh() ) { return runResetCheck(); }
+
+	// A short notice, like that of a sync: the question, what is replaced,
+	// and what a first sync removes, as the check found it.
+	const summary = text.reset_question + '\n\n'
+		+ text.reset_notice + '\n'
+		+ firstSyncNotice( [ 'plugins', 'themes' ], null, check.removals );
+	if ( ! window.confirm( summary.trim() ) ) { return; }
+
+	const request = { op: 'reset_start', fingerprint: check.fingerprint };
+	if ( anyway ) { request.skip_disk_check = '1'; }
+	check.state = 'starting';
+	showReset( check.lines.concat( check.firstSync ), 'Starting the reset…' );
+	post( request ).then( ( res ) => {
+		if ( resetCheck !== check ) { return; }
+		if ( ! res.success ) {
+			// The server compared again, with free space read now.
+			if ( res.data && res.data.disk ) {
+				check.state = 'done';
+				check.freeLine = res.data.disk.line || '';
+				check.refusal = res.data.disk.refusal || res.data.message;
+				return renderResetCheck();
+			}
+			// What was checked may no longer stand: the next press checks again.
+			return dropResetCheck( res.data && res.data.message ? res.data.message : 'The reset was not started.', true );
+		}
+		// The line above the sync form stays as it is: a reset is not remembered.
+		dropResetCheck();
+		renderedLogSignature = '';
+		document.getElementById( 'sbs-log' ).textContent = '';
+		renderJob( res.data.job );
+		startPolling();
+	} ).catch( ( err ) => {
+		console.error( 'sandbox-sync:', err );
+		if ( resetCheck === check ) { dropResetCheck( String( err && err.message ? err.message : err ), true ); }
+	} );
+}
+
+onClick( 'sbs-reset', () => {
+	if ( ! resetSentences() ) { return; }
+	// Checking or starting: the answer is on its way.
+	if ( resetCheck && 'done' !== resetCheck.state ) { return; }
+	// A refusal is not replayed: space may have been freed since, so the
+	// server is asked again.
+	if ( resetFresh() && ! resetCheck.refusal ) { return startReset( false ); }
+	runResetCheck();
+} );
+
+// -- Cancel, history log, page load ----------------------------------
 
 onClick( 'sbs-cancel', () => {
 	if ( ! window.confirm( 'Request cancellation? The worker will stop at a safe checkpoint and roll back activated database/files.' ) ) { return; }

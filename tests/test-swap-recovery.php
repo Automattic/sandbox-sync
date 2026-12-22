@@ -647,6 +647,104 @@ function ss_swap_unrecorded() {
 	return array( $db, Job::get() );
 }
 
+/**
+ * A reset on a sandbox that was left closed with plugins/ still as the reset
+ * laid it out. Its worker swapped the database, activated plugins/ (the links
+ * applied, the content swapped) and stopped. The start that took the job over
+ * could not put the database back, so it put no directory back either.
+ * Uses the fixtures of test-reset-layout.php: a sandbox whose plugins/ differs
+ * from live's by an entry for every rule.
+ *
+ * @param string $root Directory to build the sandbox in.
+ * @return array{0: SS_Test_Swap_Wpdb, 1: array, 2: mixed} The database; what
+ *               ss_layout_engine_plan() returned, with 'job' => the job as stored in the
+ *               options table in place and 'earlier' => the job as stored in the options
+ *               table the swap moved aside; and what the start that took the job over
+ *               returned.
+ */
+function ss_swap_closed_reset( $root ) {
+	$db = ss_swap_site();
+	ss_swap_connect();
+	$answer = ss_layout_live_answer(
+		array(
+			array( '2024', ss_layout_text( '2024', 'latest' ) ),
+			array( 'folder-here', ss_layout_text( 'folder-here', 'alpha' ) ),
+			array( 'newcomer', ss_layout_text( 'newcomer', 'alpha' ) ),
+			array( 're-pointed', ss_layout_text( 're-pointed', 'alpha' ) ),
+			array( 'with-backup', ss_layout_text( 'with-backup', 'latest' ) ),
+		),
+		array( 'akismet', 'to-folder' )
+	);
+	$ops    = array(
+		ss_layout_op( '2024', 'relink', array( 'link', ss_layout_text( '2024', 'alpha' ) ), array( 'link', ss_layout_text( '2024', 'latest' ) ) ),
+		ss_layout_op( 'folder-here', 'folder_to_link', array( 'dir', '' ), array( 'link', ss_layout_text( 'folder-here', 'alpha' ) ) ),
+		ss_layout_op( 'newcomer', 'create_link', array( 'none', '' ), array( 'link', ss_layout_text( 'newcomer', 'alpha' ) ) ),
+		ss_layout_op( 're-pointed', 'relink', array( 'link', ss_layout_text( 're-pointed', 'latest' ) ), array( 'link', ss_layout_text( 're-pointed', 'alpha' ) ) ),
+		ss_layout_op( 'to-folder', 'link_to_folder', array( 'link', ss_layout_text( 'to-folder', 'latest' ) ), array( 'dir', '' ) ),
+		ss_layout_op( 'with-backup', 'folder_to_link', array( 'dir', '' ), array( 'link', ss_layout_text( 'with-backup', 'latest' ) ) ),
+		ss_layout_op( 'with-backup--symlink', 'remove_backup', array( 'link', ss_layout_text( 'with-backup', 'alpha' ) ), array( 'none', '' ), 'with-backup' ),
+	);
+	$asked  = 0;
+	ss_layout_engine_live( $answer, $root . '/live', $asked );
+	// The plan helper ends without a stand-in for the options table: the
+	// database-backed one is put back for the rest of the job.
+	$store                           = $GLOBALS['ss_test_option_store'];
+	$run                             = ss_layout_engine_plan( $root, $answer, array( 'ops' => $ops ) );
+	$GLOBALS['ss_test_option_store'] = $store;
+	$job                             = $run['job'];
+
+	// The database of the job, imported and ready to swap (ss_swap_job()).
+	$job['manifest']               = array(
+		'site'   => array( 'prefix' => 'wp_' ),
+		'tables' => array(
+			array(
+				'name'     => 'wp_options',
+				'checksum' => 'live-options',
+			),
+			array(
+				'name'     => 'wp_posts',
+				'checksum' => 'live-posts',
+			),
+		),
+	);
+	$job['imported']               = array( 'wp_options', 'wp_posts' );
+	$job['prepared_tables']        = array( 'wp_options', 'wp_posts' );
+	$job['steps']                  = array(
+		Job::make_step( 'activate', 'Activate database' ),
+		Job::make_step( 'dir_activate', 'Activate files: plugins/', array( 'dir' => 'plugins' ) ),
+		Job::make_step( 'finalize', 'Finalize' ),
+	);
+	$job['current']                = 0;
+	$job['runtime_guard_previous'] = Safety::engage_runtime_guard( 'https://live.example' );
+	Job::save( $job );
+	Job::release_slice_lock();
+	ss_swap_seed_shadows( $db, $job['id'] );
+
+	// One step per slice: the swap, then plugins/. The worker stops there.
+	Sync_Runner::process_slice( 0 );
+	$GLOBALS['ss_test_clock_offset'] += 5;
+	ss_swap_new_request();
+	Sync_Runner::process_slice( 0 );
+
+	// The next start takes the job over, and the database refuses the rename back.
+	$GLOBALS['ss_test_clock_offset'] += Sync_Runner::STALE_JOB_SECONDS + 5;
+	ss_swap_new_request();
+	$db->refuse_renames_after = $db->renames;
+	$taken_over               = Sync_Runner::start_job(
+		array(
+			'db'              => true,
+			'skip_disk_check' => true,
+		),
+		false,
+		0
+	);
+	$db->refuse_renames_after = null;
+	ss_swap_new_request();
+	$run['job']     = Job::get();
+	$run['earlier'] = ss_swap_row( $db, Sync_Runner::working_table_name( 'backup', $job['id'], 'wp_options' ), Job::OPT );
+	return array( $db, $run, $taken_over );
+}
+
 $swap_step     = new ReflectionMethod( Sync_Runner::class, 'step_swap' );
 $swap_rollback = new ReflectionMethod( Sync_Runner::class, 'rollback_database' );
 if ( PHP_VERSION_ID < 80100 ) {
@@ -753,6 +851,32 @@ ss_assert_same( 'sandbox', ss_swap_row( $swap_db, 'wp_options', 'blogname' ), 't
 ss_swap_new_request();
 $swap_new = Sync_Runner::start_job( array( 'db' => true ), false, 0 );
 ss_assert( is_array( $swap_new ), 'a new sync starts at once, without waiting out the swapping worker\'s lease row' );
+
+ss_test_section( 'Swap recovery: a worker whose lease was taken does not put the database back' );
+foreach ( array( 'a failure' => 'end_failed_job', 'a cancellation' => 'finalize_cancel' ) as $swap_what => $swap_ending ) {
+	$swap_db  = ss_swap_site();
+	$swap_job = ss_swap_job( $swap_db, array( 'activate', 'bad' ) );
+	ss_swap_connect();
+	Sync_Runner::process_slice( 0 );
+	// The worker of the next step holds the lease, as far as its own process
+	// knows. It stalled, and another worker has the lease by now: its row in
+	// the table is that worker's.
+	ss_swap_new_request();
+	$swap_held = Job::get();
+	Job::acquire_slice_lock( $swap_held['id'] );
+	$swap_lock          = ss_swap_row( $swap_db, 'wp_options', Job::SLICE_LOCK );
+	$swap_lock['owner'] = 'another-worker';
+	++$swap_lock['fence'];
+	$swap_db->pdo->exec( 'UPDATE wp_options SET option_value = ' . $swap_db->pdo->quote( (string) maybe_serialize( $swap_lock ) ) . ' WHERE option_name = ' . $swap_db->pdo->quote( Job::SLICE_LOCK ) );
+	$swap_row = ss_swap_row( $swap_db, 'wp_options', Job::OPT );
+	if ( 'end_failed_job' === $swap_ending ) {
+		ss_assert_same( false, ss_layout_runner( $swap_ending )->invokeArgs( null, array( &$swap_held, 1, 'A step failed.', null ) ), "{$swap_what}: the worker is told that the job is no longer its own" );
+	} else {
+		ss_layout_runner( $swap_ending )->invokeArgs( null, array( &$swap_held ) );
+	}
+	ss_assert_same( 'live', ss_swap_row( $swap_db, 'wp_options', 'blogname' ), "{$swap_what}: no table is renamed back under the worker that holds the lease" );
+	ss_assert( 'live post' === ss_swap_post( $swap_db ) && $swap_row === ss_swap_row( $swap_db, 'wp_options', Job::OPT ) && $swap_lock === ss_swap_row( $swap_db, 'wp_options', Job::SLICE_LOCK ), "{$swap_what}: the job row and the lease are as that worker has them" );
+}
 
 ss_test_section( 'Swap recovery: a sync that had finished is not taken for one left swapped' );
 $swap_db  = ss_swap_site();
@@ -1048,6 +1172,159 @@ ss_assert_same( null, Sync_Runner::left_swapped(), 'the closed state this sync w
 ss_assert_same( array(), ss_swap_working_tables( $swap_db ), 'with the tables the failed sync kept' );
 ss_assert_same( false, is_file( ss_swap_guard_path() ), 'and the traffic guard is lifted' );
 ss_test_rmrf( $swap_dirs['target'] );
+
+ss_test_section( 'Swap recovery: putting the earlier tables back after a reset changed plugins/' );
+$swap_previous_get                           = isset( $GLOBALS['ss_test_remote_get'] ) ? $GLOBALS['ss_test_remote_get'] : null;
+$swap_root                                   = sys_get_temp_dir() . '/ss-swap-reset-' . bin2hex( random_bytes( 4 ) );
+list( $swap_db, $swap_run, $swap_taken_over ) = ss_swap_closed_reset( $swap_root );
+$swap_job                                    = $swap_run['job'];
+$swap_old                                    = $swap_run['sides']['old'];
+$swap_new_side                               = $swap_run['sides']['new'];
+ss_assert( is_wp_error( $swap_taken_over ) && 'database_left_swapped' === $swap_taken_over->get_error_code(), 'the start that takes over a stopped reset and cannot put its database back leaves the sandbox closed' );
+ss_assert( null !== Sync_Runner::left_swapped() && 'live' === ss_swap_row( $swap_db, 'wp_options', 'blogname' ), 'on live\'s tables' );
+ss_assert( is_array( $swap_job ) && Job::S_FAILED === $swap_job['status'] && 'applied' === $swap_job['reset_links']['plugins']['state'] && ! empty( $swap_job['working_dirs']['plugins']['activated'] ), 'the job on record, in the options table in place, says the links of plugins/ are applied and its content swapped' );
+ss_assert( is_array( $swap_run['earlier'] ) && $swap_job['id'] === $swap_run['earlier']['id'] && 'planned' === $swap_run['earlier']['reset_links']['plugins']['state'] && empty( $swap_run['earlier']['working_dirs']['plugins']['activated'] ), 'while the row of that job in the options table the restore brings back says neither happened' );
+clearstatcache( true );
+ss_assert(
+	'live\'s akismet' === @file_get_contents( $swap_run['plugins'] . '/akismet/akismet.php' ) && 'live\'s to-folder' === @file_get_contents( $swap_run['plugins'] . '/to-folder/to-folder.php' ) && is_link( $swap_run['plugins'] . '/folder-here' ) && is_dir( $swap_old . '/folder-here' ) && is_dir( $swap_run['backup'] . '/akismet' ),
+	'plugins/ is as the reset laid it out, and what it replaced is kept beside it: no directory was put back'
+);
+
+ss_assert_same( 2, Sync_Runner::restore_earlier_tables(), 'the restore puts both tables back' );
+ss_assert_same( 'sandbox', ss_swap_row( $swap_db, 'wp_options', 'blogname' ), 'the sandbox has its own options again' );
+ss_assert_same( $swap_run['seeded'], ss_layout_fs_listing( $swap_run['plugins'] ), 'and plugins/ as it was before the reset: every link with its text, and every folder the very folder it was' );
+ss_assert_same( 'a sandbox folder', @file_get_contents( $swap_run['plugins'] . '/akismet/akismet.php' ), 'with the sandbox\'s own files in the folder the sync had replaced' );
+clearstatcache( true );
+ss_assert( ! file_exists( $swap_new_side ) && ! file_exists( $swap_old ) && ! file_exists( $swap_run['backup'] ) && ! file_exists( $swap_run['stage'] ), 'the side directories, the stage and the rollback copy of plugins/ are gone' );
+$swap_after = Job::get();
+ss_assert( is_array( $swap_after ) && $swap_job['id'] === $swap_after['id'] && Job::S_FAILED === $swap_after['status'] && 'earlier_tables_restored' === $swap_after['error_info']['code'], 'the job row put back with the options is marked failed, with an error that says the earlier tables are back' );
+ss_assert_same( true, is_array( $swap_after ) ? Sync_Runner::reset_summary( $swap_after )['restored'] : null, 'and reports the layout of plugins and themes as restored' );
+ss_swap_new_request();
+ss_assert( ! is_wp_error( Sync_Runner::cleanup() ) && null === Job::get(), 'cleanup accepts the job afterwards and removes its record: no entry of the reset is left to put back' );
+ss_assert_same( $swap_run['seeded'], ss_layout_fs_listing( $swap_run['plugins'] ), 'plugins/ stays as it was before the reset' );
+ss_layout_engine_end( $swap_run );
+
+// Someone changed an entry the reset had changed: it cannot be put back.
+list( $swap_db, $swap_run ) = ss_swap_closed_reset( $swap_root );
+$swap_job                   = $swap_run['job'];
+$swap_old                   = $swap_run['sides']['old'];
+$swap_new_side              = $swap_run['sides']['new'];
+unlink( $swap_run['plugins'] . '/folder-here' );
+symlink( $swap_root . '/elsewhere', $swap_run['plugins'] . '/folder-here' );
+$swap_refused = Sync_Runner::restore_earlier_tables();
+ss_assert( is_wp_error( $swap_refused ) && 'reset_restore_incomplete' === $swap_refused->get_error_code(), 'the restore is refused while an entry the reset moved cannot be put back' );
+ss_assert( is_wp_error( $swap_refused ) && false !== strpos( $swap_refused->get_error_message(), 'plugins/' ) && false !== strpos( $swap_refused->get_error_message(), 'folder-here' ) && false !== strpos( $swap_refused->get_error_message(), $swap_old ), 'the refusal names the directory, the entry and where it is kept' );
+ss_assert_same( 'live', ss_swap_row( $swap_db, 'wp_options', 'blogname' ), 'no table is renamed' );
+ss_assert( null !== Sync_Runner::left_swapped() && 2 === count( preg_grep( '/^ssxbak_/', ss_swap_working_tables( $swap_db ) ) ), 'the sandbox stays closed, with the earlier tables kept' );
+ss_swap_new_request();
+$swap_after = Job::get();
+ss_assert( is_array( $swap_after ) && $swap_job['id'] === $swap_after['id'] && 'applied' === $swap_after['reset_links']['plugins']['state'] && array( 'folder-here' ) === $swap_after['reset_links']['plugins']['incomplete'], 'the job on record still holds the journal, which names the entry' );
+clearstatcache( true );
+ss_assert( is_dir( $swap_old . '/folder-here' ) && 'link ' . $swap_root . '/elsewhere' === ss_layout_fs_at( $swap_run['plugins'] . '/folder-here' ), 'the folder is still kept beside plugins/, and what holds its name is untouched' );
+// The person frees the name and moves the folder back.
+unlink( $swap_run['plugins'] . '/folder-here' );
+rename( $swap_old . '/folder-here', $swap_run['plugins'] . '/folder-here' );
+ss_assert_same( 2, Sync_Runner::restore_earlier_tables(), 'once the entry is back, the restore puts the tables back' );
+ss_assert_same( 'sandbox', ss_swap_row( $swap_db, 'wp_options', 'blogname' ), 'the sandbox has its own options again' );
+ss_assert_same( $swap_run['seeded'], ss_layout_fs_listing( $swap_run['plugins'] ), 'and plugins/ as it was before the reset' );
+clearstatcache( true );
+ss_assert( ! file_exists( $swap_new_side ) && ! file_exists( $swap_old ), 'with the side directories gone' );
+ss_swap_new_request();
+ss_assert( ! is_wp_error( Sync_Runner::cleanup() ) && null === Job::get(), 'and cleanup removes the record' );
+ss_layout_engine_end( $swap_run );
+
+// The links can all be put back, and a folder of the content cannot: live's
+// akismet holds a folder that cannot be emptied, so it keeps the name the
+// sandbox's akismet waits for in the rollback copy. The row that names that
+// copy is in the options table the first rename would take away.
+$swap_is_root = function_exists( 'posix_geteuid' ) && 0 === posix_geteuid();
+ss_assert( ! $swap_is_root || false === getenv( 'CI' ), 'CI does not run the suite as root, so the refused removal below happens there' );
+if ( $swap_is_root ) {
+	echo "  SKIPPED: running as root, for whom a read-only directory refuses nothing.\n";
+} else {
+	list( $swap_db, $swap_run ) = ss_swap_closed_reset( $swap_root );
+	$swap_job                   = $swap_run['job'];
+	$swap_locked                = $swap_run['plugins'] . '/akismet/languages';
+	mkdir( $swap_locked, 0755 );
+	file_put_contents( $swap_locked . '/fr.mo', 'live\'s translation' );
+	chmod( $swap_locked, 0555 );
+	try {
+		$swap_refused = @Sync_Runner::restore_earlier_tables();
+	} finally {
+		chmod( $swap_locked, 0755 );
+	}
+	$swap_said = is_wp_error( $swap_refused ) ? $swap_refused->get_error_message() : '';
+	ss_assert_same( 'rollback_incomplete', is_wp_error( $swap_refused ) ? $swap_refused->get_error_code() : $swap_refused, 'the restore is refused while a folder the reset replaced cannot be put back' );
+	ss_assert( false !== strpos( $swap_said, 'plugins/' ) && false !== strpos( $swap_said, $swap_run['backup'] ) && false !== strpos( $swap_said, 'under the same name: akismet.' ), 'the refusal names the directory, the rollback copy that holds the folder, and the entry that has its name' );
+	ss_assert( false !== strpos( $swap_said, 'no table was renamed' ) && false !== strpos( $swap_said, 'run wp sandbox-sync restore-earlier-tables again' ) && false === strpos( $swap_said, 'start again' ), 'it says that no table was renamed, and to run the restore again once the entry is out of the way' );
+	// What it tells the reader to delete is a rollback copy, and what to remove an entry it names.
+	ss_assert( 0 === preg_match( '/\bdelete\b(?! (the|that) rollback copy\b)/i', $swap_said ) && 0 === preg_match( '/\bremove\b(?! only the entries named\b)/i', $swap_said ) && 0 === preg_match( '/\b(empty|clear|erase|wipe)\b/i', $swap_said ), 'and nothing in it reads as an instruction to delete or empty a content directory' );
+	ss_assert_same( $swap_said, is_wp_error( $swap_refused ) ? Sync_Runner::reset_error_text( $swap_refused ) : null, 'the command line prints it as it is: the text says what to do itself' );
+	ss_assert_same( 'live', ss_swap_row( $swap_db, 'wp_options', 'blogname' ), 'no table is renamed' );
+	ss_assert( null !== Sync_Runner::left_swapped() && 2 === count( preg_grep( '/^ssxbak_/', ss_swap_working_tables( $swap_db ) ) ), 'the sandbox stays closed, with the earlier tables kept' );
+	ss_swap_new_request();
+	$swap_after = Job::get();
+	ss_assert( is_array( $swap_after ) && $swap_job['id'] === $swap_after['id'] && isset( $swap_after['working_dirs']['plugins']['backup'] ) && $swap_run['backup'] === $swap_after['working_dirs']['plugins']['backup'] && 'undone' === $swap_after['reset_links']['plugins']['state'], 'the job on record still lists plugins/ with its rollback copy, beside a journal that says every link is back' );
+	clearstatcache( true );
+	ss_assert( 'a sandbox folder' === @file_get_contents( $swap_run['backup'] . '/akismet/akismet.php' ) && is_file( $swap_locked . '/fr.mo' ), 'the sandbox\'s akismet is still in the rollback copy, and live\'s holds its name' );
+	ss_assert( ! file_exists( $swap_run['sides']['old'] ) && ! file_exists( $swap_run['sides']['new'] ) && 'link ' . ss_layout_text( 'to-folder', 'latest' ) === ss_layout_fs_at( $swap_run['plugins'] . '/to-folder' ), 'the links are back, and their side directories gone' );
+	// The folder can be emptied now. What says plugins/ is not back is the
+	// state of the directory itself: the list of directories reported as
+	// incomplete, which the rollback of the links writes to as well, no
+	// longer names it.
+	unset( $swap_after['rollback_incomplete'] );
+	Job::save( $swap_after );
+	ss_swap_new_request();
+	ss_assert_same( 2, Sync_Runner::restore_earlier_tables(), 'once it can, the restore run again puts the folder back itself, and then the tables' );
+	ss_assert_same( 'sandbox', ss_swap_row( $swap_db, 'wp_options', 'blogname' ), 'the sandbox has its own options again' );
+	ss_assert_same( $swap_run['seeded'], ss_layout_fs_listing( $swap_run['plugins'] ), 'and plugins/ as it was before the reset' );
+	clearstatcache( true );
+	ss_assert( 'a sandbox folder' === @file_get_contents( $swap_run['plugins'] . '/akismet/akismet.php' ) && ! file_exists( $swap_locked ) && ! file_exists( $swap_run['backup'] ), 'with the sandbox\'s own akismet in place and the rollback copy consumed' );
+	ss_swap_new_request();
+	ss_assert( ! is_wp_error( Sync_Runner::cleanup() ) && null === Job::get(), 'and cleanup removes the record' );
+	ss_layout_engine_end( $swap_run );
+}
+
+// The worker that closed the sandbox stopped before it stored the job as
+// failed: the row in place still reads as running. The restore holds the
+// lease, so no worker is on that job, and its directories are put back all
+// the same.
+list( $swap_db, $swap_run ) = ss_swap_closed_reset( $swap_root );
+$swap_job                   = $swap_run['job'];
+$swap_job['status']         = Job::S_RUNNING;
+$swap_job['finished_at']    = 0;
+Job::save( $swap_job );
+ss_swap_new_request();
+ss_assert( Job::is_active( Job::get() ) && in_array( (string) $swap_job['id'], array_column( Sync_Runner::left_swapped()['kept'], 'job_id' ), true ), 'the reset whose tables are kept is on record as running' );
+ss_assert_same( 2, Sync_Runner::restore_earlier_tables(), 'the restore puts both tables back for a kept reset whose row still reads as running' );
+ss_assert_same( $swap_run['seeded'], ss_layout_fs_listing( $swap_run['plugins'] ), 'and plugins/ as it was before the reset, from the row that was in place' );
+clearstatcache( true );
+ss_assert( ! file_exists( $swap_run['sides']['new'] ) && ! file_exists( $swap_run['sides']['old'] ) && ! file_exists( $swap_run['backup'] ), 'with the side directories and the rollback copy gone' );
+ss_swap_new_request();
+ss_assert( ! is_wp_error( Sync_Runner::cleanup() ) && null === Job::get(), 'and cleanup removes the record' );
+ss_layout_engine_end( $swap_run );
+
+// The row the restore goes by is the one the table holds once the lease is
+// taken, not the copy this process read before it. Here another process has
+// stored the row since that read: it says every link is back and lists no
+// directory. Nothing on disk was touched, which shows which of the two the
+// restore went by.
+list( $swap_db, $swap_run ) = ss_swap_closed_reset( $swap_root );
+ss_swap_new_request();
+$swap_settled = Job::get();
+foreach ( array_keys( $swap_settled['reset_links'] ) as $swap_dir ) {
+	$swap_settled['reset_links'][ $swap_dir ]['state'] = 'undone';
+}
+$swap_settled['working_dirs'] = array();
+$swap_db->pdo->exec( 'UPDATE wp_options SET option_value = ' . $swap_db->pdo->quote( (string) maybe_serialize( $swap_settled ) ) . ' WHERE option_name = ' . $swap_db->pdo->quote( Job::OPT ) );
+$swap_then = ss_layout_fs_listing( $swap_run['plugins'] );
+ss_assert( 'applied' === Job::get()['reset_links']['plugins']['state'] && 'undone' === ss_swap_row( $swap_db, 'wp_options', Job::OPT )['reset_links']['plugins']['state'], 'the copy this process read says the links of plugins/ are applied, and the row another process stored since says they are back' );
+ss_assert_same( 2, Sync_Runner::restore_earlier_tables(), 'the restore puts both tables back' );
+ss_assert_same( $swap_then, ss_layout_fs_listing( $swap_run['plugins'] ), 'and moves nothing in plugins/: it went by the row as the table held it under the lease' );
+ss_layout_engine_end( $swap_run );
+$GLOBALS['ss_test_remote_get'] = $swap_previous_get;
+clearstatcache( true );
+ss_assert( ! file_exists( $swap_root ), 'the fixture of the closed reset is removed' );
 
 @unlink( ss_swap_guard_path() );
 unset( $GLOBALS['ss_test_option_store'] );

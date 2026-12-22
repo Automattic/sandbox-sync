@@ -8,6 +8,8 @@
 require __DIR__ . '/clock.php';
 
 define( 'ABSPATH', '/tmp/' );
+// The loader defines the release. The suite loads the classes without it.
+define( 'SANDBOX_SYNC_VERSION', '0.0.0-test' );
 define( 'WP_CONTENT_DIR', sys_get_temp_dir() . '/sandbox-sync-test-content' );
 if ( ! is_dir( WP_CONTENT_DIR ) ) {
 	mkdir( WP_CONTENT_DIR, 0700, true );
@@ -116,6 +118,19 @@ function remove_filter( $hook, $callback, $priority = 10 ) {
 
 function add_action( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
 	return add_filter( $hook, $callback, $priority, $accepted_args );
+}
+
+// Cron events a test scheduled: [ hook => timestamp ]. A sync started in the
+// background schedules its worker; no test runs one.
+$GLOBALS['ss_test_scheduled'] = array();
+
+function wp_next_scheduled( $hook, $args = array() ) {
+	return isset( $GLOBALS['ss_test_scheduled'][ $hook ] ) ? $GLOBALS['ss_test_scheduled'][ $hook ] : false;
+}
+
+function wp_schedule_single_event( $timestamp, $hook, $args = array() ) {
+	$GLOBALS['ss_test_scheduled'][ $hook ] = (int) $timestamp;
+	return true;
 }
 
 $GLOBALS['ss_test_env_type'] = 'production';
@@ -305,6 +320,7 @@ require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-tar-extractor.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-tar-stream-extractor.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-files.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-plugin-compare.php';
+require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-reset-layout.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-uploads-state.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-source-state.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-safety.php';
@@ -315,8 +331,10 @@ require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-client.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-disk-space.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/trait-sync-runner-database.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/trait-sync-runner-files.php';
+require_once SANDBOX_SYNC_TEST_MU_DIR . '/trait-sync-runner-reset.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-sync-runner.php';
 require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-remembered-options.php';
+require_once SANDBOX_SYNC_TEST_MU_DIR . '/class-admin-page.php';
 
 // -- Shared filesystem/tar test helpers -------------------------------------------
 
@@ -334,6 +352,34 @@ function ss_test_rmrf( $path ) {
 		rmdir( $path );
 	}
 }
+
+/**
+ * Puts the wp-content of the suite back in a state every test file can start
+ * from. It outlives a run, and a run that was killed can leave three things
+ * in it: plugins/ or themes/ at mode 0000, from the test that holds one closed
+ * for a moment; the side directories of a reset that had entries parked; and
+ * the rollback copy, the stage and the work files of a sync that held a
+ * directory swapped.
+ *
+ * @param string $content_dir The wp-content directory.
+ * @return void
+ */
+function ss_test_repair_content_dir( $content_dir = WP_CONTENT_DIR ) {
+	foreach ( array( 'plugins', 'themes' ) as $dir ) {
+		$path = $content_dir . '/' . $dir;
+		if ( is_dir( $path ) && ! is_link( $path ) ) {
+			chmod( $path, 0755 );
+		}
+	}
+	foreach ( array( '.sandbox-sync-links-*', '.sandbox-sync-bak-*', '.sandbox-sync-stage-*', '.sandbox-sync-work' ) as $pattern ) {
+		foreach ( (array) glob( $content_dir . '/' . $pattern ) as $leftover ) {
+			ss_test_rmrf( $leftover );
+		}
+	}
+	clearstatcache( true );
+}
+
+ss_test_repair_content_dir();
 
 /** Recomputes the ustar checksum of the first header block after tampering. */
 function ss_tar_reseal_header( $bytes ) {

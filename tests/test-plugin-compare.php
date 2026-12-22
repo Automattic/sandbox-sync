@@ -492,6 +492,102 @@ ss_assert_same(
 );
 ss_assert_same( '0 changed version, 0 kept as symlinks', Plugin_Compare::describe( array(), 'done' ), 'a report entry without the counts reads as zero instead of failing' );
 
+ss_test_section( 'Plugin compare: the sentence for a reset' );
+
+// A reset changes links: where an ordinary sync counts the links it kept, the
+// sentence gives the summary of the reset, taken from the report.
+$pc_reset = array(
+	'counts'     => array(
+		'relinked'         => 12,
+		'folders_to_links' => 2,
+		'links_to_folders' => 1,
+		'links_created'    => 1,
+		'left'             => 3,
+	),
+	'left'       => array(),
+	'restored'   => null,
+	'incomplete' => array(),
+);
+ss_assert_same(
+	'2 changed version; Reset: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone; sandbox release channel: Alpha',
+	Plugin_Compare::describe( $pc_summary, 'done', array( 'reset' => $pc_reset ) ),
+	'a finished reset gives its own counts in place of the links kept'
+);
+ss_assert_same(
+	'2 will change version; Reset: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone; sandbox release channel: Alpha',
+	Plugin_Compare::describe( $pc_summary, 'running', array( 'reset' => $pc_reset ) ),
+	'a reset that is running words the version changes as any sync does'
+);
+ss_assert_same(
+	'2 planned to change version; Reset: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone; sandbox release channel: Alpha',
+	Plugin_Compare::describe( $pc_summary, 'failed', array( 'reset' => $pc_reset ) ),
+	'and so does one that failed'
+);
+ss_assert_same(
+	'2 may have changed version (rollback incomplete); Reset: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone; sandbox release channel: Alpha',
+	Plugin_Compare::describe(
+		$pc_summary,
+		'cancelled',
+		array(
+			'rollback_incomplete' => array( 'plugins' ),
+			'reset'               => $pc_reset,
+		)
+	),
+	'or one whose plugins rollback could not finish'
+);
+// A reset that failed or was cancelled and put its layout back changed none of
+// the entries it counts: they are worded as planned, like the version changes.
+foreach ( array( 'failed', 'cancelled' ) as $pc_stopped ) {
+	ss_assert_same(
+		'2 planned to change version; Reset planned: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone; sandbox release channel: Alpha',
+		Plugin_Compare::describe( $pc_summary, $pc_stopped, array( 'reset' => array_merge( $pc_reset, array( 'restored' => true ) ) ) ),
+		"a {$pc_stopped} reset whose layout was restored gives its counts as planned"
+	);
+}
+ss_assert_same(
+	'2 planned to change version; Reset: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone; sandbox release channel: Alpha',
+	Plugin_Compare::describe(
+		$pc_summary,
+		'failed',
+		array(
+			'reset' => array_merge(
+				$pc_reset,
+				array(
+					'restored'   => false,
+					'incomplete' => array( 'themes' ),
+				)
+			),
+		)
+	),
+	'one whose layout is not all back keeps its counts as they are: some of those entries may be changed'
+);
+ss_assert_same(
+	'1 changed version; Reset: no plugin or theme link to change',
+	Plugin_Compare::describe(
+		array( 'version_changes' => 1 ),
+		'done',
+		array( 'reset' => array( 'counts' => array() ) )
+	),
+	'a reset that changed no link says so, and no channel part when none was detected'
+);
+ss_assert_same(
+	'2 will change version; sandbox release channel: Alpha',
+	Plugin_Compare::describe( $pc_summary, 'running', array( 'reset' => array( 'counts' => null ) + $pc_reset ) ),
+	'a reset that has not decided its directories yet counts no link, kept or changed'
+);
+ss_assert_same(
+	'2 will change version',
+	Plugin_Compare::describe( array( 'version_changes' => 2 ), 'running', array( 'reset' => array( 'counts' => null ) + $pc_reset ) ),
+	'which leaves the version changes alone when no channel was detected'
+);
+foreach ( array( null, true, 'yes', 3 ) as $pc_no_reset ) {
+	ss_assert_same(
+		Plugin_Compare::describe( $pc_summary, 'done' ),
+		Plugin_Compare::describe( $pc_summary, 'done', array( 'reset' => $pc_no_reset ) ),
+		'a report whose reset key holds no summary reads as that of an ordinary sync: ' . wp_json_encode( $pc_no_reset )
+	);
+}
+
 ss_test_section( 'Plugin compare: summary for a job, from both plugin lists' );
 
 // What read_local() returns: get_plugins(), the link states of plugins/ and
@@ -735,6 +831,63 @@ $pc_job_no_dir                      = ss_pc_record_plugin_changes( $pc_not_on_li
 ss_assert( ! array_key_exists( 'plugin_changes', $pc_job_skipped ) && array() === $pc_job_skipped['log'], 'a job that does not sync plugins/ records and logs nothing' );
 ss_assert( ! array_key_exists( 'plugin_changes', $pc_job_no_dir ) && array() === $pc_job_no_dir['log'], 'nor does a job whose source has no plugins/ directory to sync' );
 ss_assert_same( 0, $pc_reads, 'and neither asks live for its plugin list' );
+
+unset( $GLOBALS['ss_test_remote_get'] );
+$GLOBALS['ss_test_plugins'] = array();
+Auth::disconnect();
+
+ss_test_section( 'Sync runner: plugin comparison recorded by a reset' );
+ss_test_reset_options();
+
+Auth::save_connection( 'https://live.example.com', 'test-bearer' );
+$GLOBALS['ss_test_plugins'] = $pc_installed;
+update_option( 'newspack_manager_release_channel_branch', 'fix/foo' );
+$GLOBALS['ss_test_remote_get'] = function () use ( $pc_live_list ) {
+	return array(
+		'response' => array( 'code' => 200 ),
+		'body'     => wp_json_encode( $pc_live_list ),
+	);
+};
+ss_assert_same(
+	array( 'Plugins: 1 will change version, 2 kept as symlinks; sandbox release channel: Canary, with branch fix/foo layered on top.' ),
+	array_column( ss_pc_record_plugin_changes( $pc_running, $pc_root )['log'], 1 ),
+	'an ordinary sync logs the links it keeps'
+);
+
+$pc_reset_running          = $pc_running;
+$pc_reset_running['reset'] = true;
+$pc_job_reset              = ss_pc_record_plugin_changes( $pc_reset_running, $pc_root );
+ss_assert_same(
+	array(
+		'version_changes' => 1,
+		'channel'         => 'Canary, with branch fix/foo layered on top',
+	),
+	isset( $pc_job_reset['plugin_changes'] ) ? $pc_job_reset['plugin_changes'] : null,
+	'a reset records the version changes and the channel, and no count of links kept: it keeps no link for being one'
+);
+ss_assert_same(
+	array( 'Plugins: 1 will change version; sandbox release channel: Canary, with branch fix/foo layered on top.' ),
+	array_column( $pc_job_reset['log'], 1 ),
+	'and its log line counts no link either: the manifest step runs before the reset decides its directories'
+);
+
+$pc_reset_running['reset_decided'] = array(
+	'plugins' => array(
+		'counts' => array(
+			'relinked'         => 2,
+			'folders_to_links' => 0,
+			'links_to_folders' => 0,
+			'links_created'    => 0,
+			'left'             => 0,
+		),
+		'left'   => array(),
+	),
+);
+ss_assert_same(
+	array( 'Plugins: 1 will change version; Reset: 2 re-pointed; sandbox release channel: Canary, with branch fix/foo layered on top.' ),
+	array_column( ss_pc_record_plugin_changes( $pc_reset_running, $pc_root )['log'], 1 ),
+	'a reset that has decided a directory by then gives its counts in the same line'
+);
 
 unset( $GLOBALS['ss_test_remote_get'] );
 $GLOBALS['ss_test_plugins'] = array();

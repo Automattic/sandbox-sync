@@ -155,6 +155,33 @@ jobs:
           bash "$GITHUB_WORKSPACE/fixtures/connections.sh" stripe-live /tmp/source /tmp/sandbox
           wp sandbox-sync run --path=/tmp/sandbox --user=admin --constants=SANDBOX_SYNC_TEST --files-only --skip-uploads --yes
           bash "$GITHUB_WORKSPACE/fixtures/connections.sh" verify-stripe-off /tmp/source /tmp/sandbox
+      - name: Verify a reset lays out plugins and themes like live
+        run: |
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" seed /tmp/source /tmp/sandbox
+          # An ordinary sync changes no link, however the two sites differ.
+          wp sandbox-sync run --path=/tmp/sandbox --user=admin --skip-uploads --yes
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" verify-ordinary /tmp/source /tmp/sandbox
+          # A reset runs with fixed options: a flag that selects what to sync is refused.
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" verify-refused /tmp/source /tmp/sandbox
+          wp sandbox-sync run --path=/tmp/sandbox --user=admin --reset --yes
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" verify-reset /tmp/source /tmp/sandbox
+          # An ordinary sync after the reset leaves every link and folder the reset put there.
+          wp sandbox-sync run --path=/tmp/sandbox --user=admin --skip-uploads --yes
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" verify-ordinary /tmp/source /tmp/sandbox
+      - name: Verify a reset started from the page, and one cancelled half way
+        run: |
+          # Started as the page starts it, and run by the cron worker.
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" seed /tmp/source /tmp/sandbox
+          wp eval-file "$GITHUB_WORKSPACE/fixtures/start-bg-job.php" reset --path=/tmp/sandbox --user=admin
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" work /tmp/source /tmp/sandbox
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" verify-reset /tmp/source /tmp/sandbox
+          # Started the same way, and cancelled once the links of plugins/ are in place: every link and folder is put back.
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" seed /tmp/source /tmp/sandbox
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" cancel /tmp/source /tmp/sandbox
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" verify-restored /tmp/source /tmp/sandbox
+          # The sync after a reset is an ordinary one again.
+          wp sandbox-sync run --path=/tmp/sandbox --user=admin --skip-uploads --yes
+          bash "$GITHUB_WORKSPACE/fixtures/reset-layout.sh" verify-ordinary /tmp/source /tmp/sandbox
       - name: Upload diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v7

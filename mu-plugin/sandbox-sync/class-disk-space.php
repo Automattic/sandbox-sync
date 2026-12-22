@@ -861,50 +861,66 @@ class Disk_Space {
 	/**
 	 * The comparison in one short sentence, for the sync page. The command
 	 * line keeps every figure through lines(); a refused start on the page
-	 * names the figures in its notice.
+	 * names the figures in its notice. A reset has no selection, so its
+	 * sentence names the files of a reset.
 	 *
 	 * @param array $result check() result.
+	 * @param bool  $reset  Whether the comparison is for a reset. Only the wording
+	 *                      differs: what was measured comes from the options.
 	 * @return string Empty when nothing was compared.
 	 */
-	public static function page_line( $result ) {
+	public static function page_line( $result, $reset = false ) {
 		if ( 'none' === $result['status'] ) {
 			return '';
 		}
+		$files = $reset ? 'the files of a reset' : 'the selected files';
 		if ( null === $result['live_code'] && null === $result['live_uploads'] ) {
-			return 'Free space not compared: live did not report the size of the selected files.';
+			return sprintf( 'Free space not compared: live did not report the size of %s.', $files );
 		}
 		if ( 'fits' === $result['status'] ) {
 			// An estimate, not a promise: the sync checks again as it copies.
-			return sprintf( 'Free space looks sufficient for the selected files (%s needed, %s free).', self::estimate_text( $result ), self::free_text( $result ) );
+			return sprintf( 'Free space looks sufficient for %s (%s needed, %s free).', $files, self::estimate_text( $result ), self::free_text( $result ) );
 		}
 		if ( 'short' === $result['status'] ) {
-			return sprintf( 'Not enough free space for the selected files (%s needed, %s free).', self::need_text( $result, false ), self::free_text( $result ) );
+			return sprintf( 'Not enough free space for %s (%s needed, %s free).', $files, self::need_text( $result, false ), self::free_text( $result ) );
 		}
 		if ( ! empty( $result['incomplete'] ) ) {
 			return 'Free space not compared: the check did not finish.';
 		}
 		if ( ! empty( $result['quota_hidden'] ) && null === $result['free_content'] ) {
-			return sprintf( 'The selected files need %s of free space.', self::need_text( $result, false ) );
+			return sprintf( '%s need %s of free space.', ucfirst( $files ), self::need_text( $result, false ) );
 		}
-		return sprintf( 'The selected files need %s. Free space on this sandbox is unknown, so it is not compared.', self::need_text( $result, false ) );
+		return sprintf( '%s need %s. Free space on this sandbox is unknown, so it is not compared.', ucfirst( $files ), self::need_text( $result, false ) );
 	}
 
 	/**
-	 * Why a sync was not started, in one notice.
+	 * Why a sync was not started, in one notice. A reset has no selection to
+	 * reduce, so its notice names the reset and only asks for space.
 	 *
 	 * @param array  $result  check() result with status short.
 	 * @param string $context admin (the page offers Start anyway), cli (the
 	 *                        command has --skip-disk-check), dry-run, or start
 	 *                        (the start request itself).
+	 * @param bool   $reset   Whether the sync is a reset.
 	 */
-	public static function refusal( $result, $context ) {
-		$message = sprintf(
-			'%s: the selected files need %s free on this sandbox, and %s %s free. Free some space or select fewer files, then start again.',
-			'dry-run' === $context ? 'A run with this selection would be refused' : 'Sync not started',
-			self::need_text( $result, false ),
-			self::free_text( $result ),
-			empty( $result['same_volume'] ) ? 'are' : 'is'
-		);
+	public static function refusal( $result, $context, $reset = false ) {
+		if ( $reset ) {
+			$message = sprintf(
+				'%s: the reset needs %s free on this sandbox, and %s %s free. Free some space, then start the reset again.',
+				'dry-run' === $context ? 'A reset would be refused' : 'Reset not started',
+				self::need_text( $result, false ),
+				self::free_text( $result ),
+				empty( $result['same_volume'] ) ? 'are' : 'is'
+			);
+		} else {
+			$message = sprintf(
+				'%s: the selected files need %s free on this sandbox, and %s %s free. Free some space or select fewer files, then start again.',
+				'dry-run' === $context ? 'A run with this selection would be refused' : 'Sync not started',
+				self::need_text( $result, false ),
+				self::free_text( $result ),
+				empty( $result['same_volume'] ) ? 'are' : 'is'
+			);
+		}
 		if ( 'cli' === $context || 'dry-run' === $context ) {
 			$message .= ' To start anyway, run the command again with --skip-disk-check.';
 		}

@@ -258,10 +258,10 @@ class Remembered_Options {
 	}
 
 	/**
-	 * The line above the sync options, next to Reset to defaults, when the
-	 * next sync uses the last sync's options and they are not the defaults.
-	 * The sections themselves show where. Empty otherwise: the defaults need
-	 * no word.
+	 * The line above the sync options, next to Use the default options, when
+	 * the next sync uses the last sync's options and they are not the
+	 * defaults. The sections themselves show where. Empty otherwise: the
+	 * defaults need no word.
 	 *
 	 * @param array $config As page_config() returns it.
 	 * @return string
@@ -275,7 +275,8 @@ class Remembered_Options {
 
 	/**
 	 * What the page needs: the state the form opens with, the defaults for
-	 * the reset link, and when and where the remembered sync was started.
+	 * the Use the default options link, and when and where the remembered sync
+	 * was started.
 	 *
 	 * @return array
 	 */

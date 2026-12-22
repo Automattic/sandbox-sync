@@ -7,6 +7,8 @@
 use SandboxSync\Job;
 use SandboxSync\Sync_Runner;
 
+require_once __DIR__ . '/process-options.php';
+
 ss_test_section( 'Job: fenced slice lease' );
 ss_test_reset_options();
 
@@ -95,6 +97,110 @@ ss_assert_same( false, Job::renew_slice_lock(), 'owner detects a lost lease' );
 ss_assert_same( false, Job::release_slice_lock(), 'non-owner cannot release replacement lease' );
 ss_assert_same( $intruder, get_option( Job::SLICE_LOCK ), 'replacement lease remains intact' );
 delete_option( Job::SLICE_LOCK );
+
+ss_test_section( 'Job: the record and the lease as the table holds them' );
+
+// Each process has its own copy of the options it read or wrote, as in
+// WordPress (tests/process-options.php).
+$jf_store = ss_process_options_on();
+ss_assert_same( null, Job::get(), 'a process finds no job on record' );
+$jf_store_job = function ( $id ) use ( $jf_store ) {
+	ss_process_options_other(
+		$jf_store,
+		function () use ( $id ) {
+			if ( null === $id ) {
+				Job::delete();
+				return;
+			}
+			Job::save(
+				array(
+					'id'     => $id,
+					'status' => Job::S_RUNNING,
+				)
+			);
+		}
+	);
+};
+$jf_id        = function ( $job ) {
+	return is_array( $job ) ? $job['id'] : null;
+};
+call_user_func( $jf_store_job, 'job-of-another' );
+ss_assert_same( null, Job::get(), 'Job::get() goes on answering none from that copy, after another process stored a job' );
+ss_assert_same( 'job-of-another', call_user_func( $jf_id, Job::get_fresh() ), 'Job::get_fresh() reads the table: the job the other process stored' );
+ss_assert_same( 'job-of-another', call_user_func( $jf_id, Job::get() ), 'and Job::get() answers that job from then on' );
+call_user_func( $jf_store_job, 'job-after-it' );
+ss_assert_same( 'job-of-another', call_user_func( $jf_id, Job::get() ), 'a job another process stored over the one this process read is not what Job::get() answers' );
+ss_assert_same( 'job-after-it', call_user_func( $jf_id, Job::get_fresh() ), 'and is what Job::get_fresh() answers' );
+call_user_func( $jf_store_job, null );
+ss_assert_same( 'job-after-it', call_user_func( $jf_id, Job::get() ), 'a record another process removed is still what Job::get() answers' );
+ss_assert_same( null, Job::get_fresh(), 'Job::get_fresh() answers that there is none' );
+ss_process_options_off();
+
+// A renewal asks the table, not the copy this process keeps of its own
+// lease. With that copy, a second renewal in the same second finds nothing
+// to change, and answers true whoever holds the lease by then.
+$jf_store               = ss_process_options_on();
+$jf_store->lease_cached = true;
+Job::save(
+	array(
+		'id'        => 'job-fenced',
+		'heartbeat' => time() - Job::CHUNK_LOCK_TTL - 5,
+		'current'   => 0,
+		'steps'     => array( array( 'status' => 'running' ) ),
+	)
+);
+ss_assert( Job::acquire_slice_lock( 'job-fenced' ) && Job::renew_slice_lock(), 'a worker takes the lease and renews it' );
+$jf_taken = ss_process_options_other(
+	$jf_store,
+	function () {
+		return Job::acquire_slice_lock( 'job-fenced' );
+	}
+);
+$jf_others = $GLOBALS['ss_test_options'][ Job::SLICE_LOCK ];
+ss_assert_same( true, $jf_taken, 'another process takes the lease from it: the heartbeat of the job is old' );
+ss_assert_same( false, Job::renew_slice_lock(), 'the worker\'s next renewal, in the same second, says that the lease is lost' );
+ss_assert_same( false, Job::holds_slice_lock(), 'and from then on the worker knows it holds none' );
+ss_process_options_off();
+ss_assert_same( $jf_others, get_option( Job::SLICE_LOCK ), 'the lease of the other process is as that process stored it' );
+delete_option( Job::SLICE_LOCK );
+delete_option( Job::OPT );
+
+// A cancellation is stored by the process that is asked for it: the page,
+// or `wp sandbox-sync cancel`. The worker is another process, and one that
+// runs for the whole sync (`wp sandbox-sync run`) read the request as
+// missing at its first checkpoint.
+$jf_store  = ss_process_options_on();
+$jf_worker = array(
+	'id'        => 'job-cancelled-elsewhere',
+	'status'    => Job::S_RUNNING,
+	'heartbeat' => time(),
+	'current'   => 0,
+	'steps'     => array( array( 'status' => 'running' ) ),
+);
+Job::save( $jf_worker );
+ss_assert( Job::acquire_slice_lock( $jf_worker['id'] ), 'a worker takes the lease of its job' );
+ss_assert_same( true, Sync_Runner::checkpoint_public( $jf_worker, false ), 'its checkpoint passes: no cancellation was asked for' );
+ss_process_options_other(
+	$jf_store,
+	function () use ( $jf_worker ) {
+		Job::request_cancel( $jf_worker['id'] );
+	}
+);
+$jf_checked = Sync_Runner::checkpoint_public( $jf_worker, false );
+ss_assert( is_wp_error( $jf_checked ) && 'job_cancelled' === $jf_checked->get_error_code(), 'the next checkpoint of the worker reports a cancellation another process asked for since' );
+ss_assert_same( true, Job::is_cancel_requested( $jf_worker['id'] ), 'and so does every read of the request by the worker' );
+ss_process_options_other(
+	$jf_store,
+	function () {
+		Job::clear_cancel_request();
+	}
+);
+ss_assert_same( false, Job::is_cancel_requested( $jf_worker['id'] ), 'a request another process removed is no longer one for the worker' );
+Job::release_slice_lock();
+ss_process_options_off();
+delete_option( Job::SLICE_LOCK );
+delete_option( Job::OPT );
+delete_option( Job::CANCEL_OPT );
 
 ss_test_section( 'Job: working-table ownership names' );
 
@@ -256,6 +362,58 @@ foreach ( array( Job::S_DONE, Job::S_FAILED, Job::S_CANCELLED ) as $page_state_s
 	$page_state_job['status'] = $page_state_status;
 	ss_assert_same( null, Job::page_state( $page_state_job ), "a {$page_state_status} job is not: it is in the sync history" );
 }
+Job::delete();
+ss_test_rmrf( Job::log_dir() );
+ss_test_reset_options();
+
+ss_test_section( 'Job: a reset in the public state' );
+
+ss_test_reset_options();
+$reset_state_plain = Job::create( array( 'dirs' => array( 'plugins', 'themes' ) ), 1, false );
+ss_assert_same( array(), preg_grep( '/^reset/', array_keys( Job::public_state( $reset_state_plain ) ) ), 'the public state of an ordinary job has no key of a reset' );
+$reset_state_plain['status']              = Job::S_FAILED;
+$reset_state_plain['rollback_incomplete'] = array( 'plugins' );
+ss_assert_same( array(), preg_grep( '/^reset/', array_keys( Job::public_state( $reset_state_plain ) ) ), 'nor has that of an ordinary job that failed' );
+Job::delete();
+
+$reset_state_job = Job::create( array( 'dirs' => array( 'plugins', 'themes' ) ), 1, false, array( 'reset' => true ) );
+$reset_state     = Job::public_state( $reset_state_job );
+ss_assert_same( true, isset( $reset_state['reset'] ) ? $reset_state['reset'] : null, 'the public state of a reset says it is one' );
+ss_assert_same( array(), isset( $reset_state['reset_notices'] ) ? $reset_state['reset_notices'] : null, 'a reset that has decided nothing yet has no notice' );
+$reset_state_job['reset_decided'] = array(
+	'plugins' => array(
+		'counts' => array(
+			'relinked'         => 2,
+			'folders_to_links' => 0,
+			'links_to_folders' => 0,
+			'links_created'    => 0,
+			'left'             => 1,
+		),
+		'left'   => array(
+			array(
+				'name'   => 'dev-tool',
+				'reason' => 'has_git',
+			),
+		),
+	),
+);
+$reset_state_job['status']        = Job::S_DONE;
+$reset_state                      = Job::public_state( $reset_state_job );
+ss_assert_same(
+	array(
+		'Reset: 2 re-pointed, 1 left alone.',
+		'Left alone, because the sandbox folder is a Git checkout: plugins/dev-tool. Remove the folder or its .git to let a reset replace it.',
+	),
+	$reset_state['reset_notices'],
+	'a finished reset tells the page what it changed, and one sentence per reason an entry was left alone'
+);
+ss_assert_same( Sync_Runner::reset_outcome_lines( $reset_state_job ), $reset_state['reset_notices'], 'in the sentences the command line prints' );
+$reset_state_job['status'] = Job::S_FAILED;
+$reset_state               = Job::public_state( $reset_state_job );
+ss_assert_same( 'The plugin and theme layout was restored.', end( $reset_state['reset_notices'] ), 'a failed reset tells the page that the layout was restored' );
+ss_assert_same( 'Reset planned: 2 re-pointed, 1 left alone.', $reset_state['reset_notices'][0], 'and gives its counts as what it had planned: the links are where they were' );
+ss_assert_same( array( 'reset', 'reset_notices' ), array_values( preg_grep( '/^reset/', array_keys( $reset_state ) ) ), 'a reset adds those two keys to the public state and no other' );
+ss_assert_same( array(), array_diff_key( Job::public_state( $reset_state_plain ), $reset_state ), 'and takes none away' );
 Job::delete();
 ss_test_rmrf( Job::log_dir() );
 ss_test_reset_options();

@@ -12,11 +12,43 @@ class Error_Info {
 
 	/** Codes whose next step is not their category's. */
 	const CODE_REMEDIATION = array(
-		'database_left_swapped'   => 'Run a sync with the database to bring the sandbox to a safe state, or put its earlier tables back with wp sandbox-sync restore-earlier-tables (docs/RECOVERY.md).',
-		'earlier_tables_restored' => 'The sandbox is back on its earlier data. Start a new sync when ready.',
-		'disk_space'              => 'Free space on the sandbox, untick uploads periods it does not need, or ask the host for a larger disk quota, then start the sync again.',
-		'disk_full'               => 'Free space on the sandbox, untick uploads periods it does not need, or ask the host for a larger disk quota, then start the sync again.',
-		'database_full'           => 'Ask the host for more database space, or leave large tables out of the sync, then start it again.',
+		'database_left_swapped'    => 'Run a sync with the database to bring the sandbox to a safe state, or put its earlier tables back with wp sandbox-sync restore-earlier-tables (docs/RECOVERY.md).',
+		'earlier_tables_restored'  => 'The sandbox is back on its earlier data. Start a new sync when ready.',
+		'disk_space'               => 'Free space on the sandbox, untick uploads periods it does not need, or ask the host for a larger disk quota, then start the sync again.',
+		'disk_full'                => 'Free space on the sandbox, untick uploads periods it does not need, or ask the host for a larger disk quota, then start the sync again.',
+		'database_full'            => 'Ask the host for more database space, or leave large tables out of the sync, then start it again.',
+		'rollback_cut_off'         => 'Start the sync again. If the job log has a line that starts with ROLLBACK OF, a directory is not back as it was: the start is then refused, and the refusal says what to do ("Failed activation" in docs/RECOVERY.md).',
+		'swap_interrupted'         => 'Start the sync again. If the message names a rollback copy, a directory is not back as it was: do what the message says first ("Failed activation" in docs/RECOVERY.md).',
+		// A reset (see Reset_Layout). Each of its codes has its own next step.
+		'reset_needs_newer_live'   => 'If the live site runs an earlier Sandbox Sync release than this sandbox, update it there. If both run the same release, the live site could not list its plugins/ or themes/ directory or read one of their links: check them on the live site. Then start the reset again.',
+		'reset_release_differs'    => 'Put both sites on the same Sandbox Sync version, then start the reset again.',
+		'reset_layout_invalid'     => 'Nothing was moved. Start the reset again. If it stops here again, look in plugins/ and themes/ on the live site for a link with an unusual name or target.',
+		'reset_layout_changed'     => 'What the reset would change is no longer what was checked, so it stopped. Start the reset again.',
+		'reset_restore_incomplete' => 'The message names the entries the reset could not put back and the directories that hold them. If another folder or link now holds the name of one of them in plugins/ or themes/, take it out of there first. Then move the entries back by hand (docs/RECOVERY.md) before the next sync or reset.',
+		'reset_link_rename'        => 'Check the ownership and permissions of plugins/ and themes/ on the sandbox, then start the reset again.',
+		'reset_journal_invalid'    => 'Start the reset again. If an entry is missing from plugins/ or themes/, look for it in the .sandbox-sync-links-* directories of wp-content (docs/RECOVERY.md).',
+		'reset_stage_refused'      => 'Check that wp-content on the sandbox can be written to and has free space, and that no .sandbox-sync-links-* directory there still holds a folder (docs/RECOVERY.md), then start the reset again.',
+		'reset_flags'              => 'Run the reset with no other flag than --yes, --dry-run and --skip-disk-check, or leave --reset out to run an ordinary sync with them.',
+	);
+
+	/**
+	 * Codes with a category of their own. category() reads every other code
+	 * by its letters, which would make "reset_release_differs" a lease to
+	 * wait for.
+	 */
+	const CODE_CATEGORY = array(
+		// By their letters database errors; they are about the synced directories.
+		'rollback_cut_off'         => 'filesystem',
+		'swap_interrupted'         => 'filesystem',
+		'reset_needs_newer_live'   => 'compatibility',
+		'reset_release_differs'    => 'compatibility',
+		'reset_layout_invalid'     => 'integrity',
+		'reset_layout_changed'     => 'integrity',
+		'reset_restore_incomplete' => 'filesystem',
+		'reset_link_rename'        => 'filesystem',
+		'reset_journal_invalid'    => 'filesystem',
+		'reset_stage_refused'      => 'filesystem',
+		'reset_flags'              => 'configuration',
 	);
 
 	/** Converts a WP_Error into a redacted, actionable public record. */
@@ -33,6 +65,9 @@ class Error_Info {
 	/** Classifies an error code without requiring a WP_Error (unit-testable). */
 	public static function category( $code ) {
 		$code = strtolower( (string) $code );
+		if ( isset( self::CODE_CATEGORY[ $code ] ) ) {
+			return self::CODE_CATEGORY[ $code ];
+		}
 		if ( preg_match( '/^(not_connected|no_token|unauthorized|auth_|token_|pair|http_401|http_403)/', $code ) ) {
 			return 'authentication';
 		}
