@@ -910,7 +910,7 @@ class Sync_Runner {
 		// take that long. Once the lease is another worker's, the job and its
 		// record are that worker's, and this one writes nothing more.
 		if ( ! Job::renew_slice_lock() ) {
-			$job = Job::get();
+			$job = Job::get_fresh();
 			return;
 		}
 		$job['status']           = Job::S_CANCELLED;
@@ -922,20 +922,20 @@ class Sync_Runner {
 			return;
 		}
 		if ( ! Job::renew_slice_lock() ) {
-			$job = Job::get();
+			$job = Job::get_fresh();
 			return;
 		}
 		self::note_rolling_back( $job, true );
 		$rolled = self::rollback_file_dirs( $job );
 		if ( ! Job::renew_slice_lock() ) {
 			// Another worker took the job over, and the record is its to write.
-			$job = Job::get();
+			$job = Job::get_fresh();
 			return;
 		}
 		$session_closed = Client::end_transfer_session();
 		// Live can take minutes to answer.
 		if ( ! Job::renew_slice_lock() ) {
-			$job = Job::get();
+			$job = Job::get_fresh();
 			return;
 		}
 		Job::log( $job, sprintf( 'Job cancelled at a safe checkpoint; %d database table(s) and %d file directorie(s) rolled back.', is_wp_error( $db_rolled ) ? 0 : $db_rolled, $rolled ) );
@@ -1035,7 +1035,7 @@ class Sync_Runner {
 		// table is asked here, and after each call below that can outlast a
 		// lease.
 		if ( ! Job::renew_slice_lock() ) {
-			$job = Job::get();
+			$job = Job::get_fresh();
 			return false;
 		}
 		$job['steps'][ $index ]['status']  = 'failed';
@@ -1052,19 +1052,19 @@ class Sync_Runner {
 			return true;
 		}
 		if ( ! Job::renew_slice_lock() ) {
-			$job = Job::get();
+			$job = Job::get_fresh();
 			return false;
 		}
 		self::note_rolling_back( $job, false );
 		$rolled = self::rollback_file_dirs( $job );
 		if ( ! Job::renew_slice_lock() ) {
-			$job = Job::get();
+			$job = Job::get_fresh();
 			return false;
 		}
 		$session_closed = Client::end_transfer_session();
 		// Live can take minutes to answer.
 		if ( ! Job::renew_slice_lock() ) {
-			$job = Job::get();
+			$job = Job::get_fresh();
 			return false;
 		}
 		if ( self::must_stay_closed( $job, $db_rolled ) ) {
@@ -1698,11 +1698,22 @@ class Sync_Runner {
 	 * @return array|null The job after processing.
 	 */
 	public static function process_slice( $budget = 15 ) {
-		$job = Job::get();
+		// Read from the table: `wp sandbox-sync run` calls this again and
+		// again in one process, and another worker may have run the job, or
+		// ended it, since that process last read or stored the record.
+		$job = Job::get_fresh();
 		if ( ! Job::is_active( $job ) ) {
 			return $job;
 		}
-		if ( ! Job::acquire_slice_lock( $job['id'] ) ) {
+		$job_id = $job['id'];
+		if ( ! Job::acquire_slice_lock( $job_id ) ) {
+			return $job;
+		}
+		// And again now that the lease is held: the worker that held it until
+		// then may have stored steps, ended the job, or made way for another.
+		$job = Job::get_fresh();
+		if ( ! Job::is_active( $job ) || $job_id !== $job['id'] ) {
+			Job::release_slice_lock();
 			return $job;
 		}
 
@@ -1726,7 +1737,6 @@ class Sync_Runner {
 					break;
 				}
 				if ( ! Job::renew_slice_lock() ) {
-					$job        = Job::get();
 					$lease_lost = true;
 					break;
 				}
@@ -1776,8 +1786,17 @@ class Sync_Runner {
 				$job['heartbeat'] = time();
 				Job::save( $job );
 
-				$session_ready   = $session_checked ? true : self::maintain_source_transfer( $job );
-				$session_checked = true;
+				$session_ready = true;
+				if ( ! $session_checked ) {
+					$session_ready   = self::maintain_source_transfer( $job );
+					$session_checked = true;
+					// Live can take minutes to answer. A worker that took the
+					// job over since may have run this step, or ended the job.
+					if ( ! Job::renew_slice_lock() ) {
+						$lease_lost = true;
+						break;
+					}
+				}
 				// A failure is checked for a full disk against the warnings
 				// PHP raised during this step.
 				$full_warning = null;
@@ -1786,6 +1805,15 @@ class Sync_Runner {
 					$result = is_wp_error( $session_ready ) ? $session_ready : self::run_step( $job, $index );
 				} finally {
 					$full_warning = Disk_Space::stop_watching();
+				}
+				// A step can outlast the lease and still go through, as one that
+				// waited minutes for live. The record is then another worker's:
+				// stored from here, a job that worker had completed would read
+				// as running again, with steps to run on working tables and
+				// rollback copies that are gone.
+				if ( ! Job::renew_slice_lock() ) {
+					$lease_lost = true;
+					break;
 				}
 				// Cancellation can arrive while a blocking source request is in
 				// progress. Prefer the operator's cancellation over classifying the
@@ -1802,7 +1830,6 @@ class Sync_Runner {
 						break;
 					}
 					if ( 'lease_lost' === $result->get_error_code() ) {
-						$job        = Job::get();
 						$lease_lost = true;
 						break;
 					}
@@ -1852,14 +1879,16 @@ class Sync_Runner {
 			Job::release_slice_lock();
 		}
 
+		if ( $lease_lost ) {
+			// Never overwrite the successor's state after fencing. The answer is
+			// the record on file, read from the table: this worker's own copy
+			// still says that the job runs, which it may not. When it does, a
+			// foreground poll or the worker scheduled below will reacquire the
+			// lease and replay the current idempotent step immediately.
+			$job = Job::get_fresh();
+		}
 		if ( Job::is_active( $job ) && ! empty( $job['background'] ) ) {
 			self::schedule_worker();
-		}
-		if ( $lease_lost ) {
-			// Never overwrite the successor's state after fencing. A foreground
-			// poll or the worker scheduled above will reacquire the lease and
-			// replay the current idempotent step immediately.
-			return Job::get();
 		}
 
 		return $job;
