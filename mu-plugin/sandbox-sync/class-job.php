@@ -439,7 +439,12 @@ class Job {
 	 * Tries to take the short-lived processing lock.
 	 */
 	public static function acquire_slice_lock( $job_id = '' ) {
-		$now      = time();
+		$now = time();
+		// The row is read, and the job below too, not the copies this process
+		// keeps of them. A process that gave its lease back remembers that
+		// there is none, and add_option() writes over the row of an option
+		// remembered as missing: the lease of a running worker would be lost.
+		self::forget_cached_option( self::SLICE_LOCK );
 		$existing = get_option( self::SLICE_LOCK );
 		if ( is_numeric( $existing ) && ( $now - (int) $existing ) < self::SLICE_LOCK_TTL ) {
 			return false; // Active lock written by a pre-fencing development version.
@@ -449,7 +454,7 @@ class Job {
 			// acquisition. If it disappeared before that publication point, fence
 			// it after a short grace period instead of blocking recovery for the
 			// full long-operation TTL.
-			$job          = self::get();
+			$job          = self::get_fresh();
 			$current      = is_array( $job ) && isset( $job['steps'][ $job['current'] ] ) ? $job['steps'][ $job['current'] ] : null;
 			$before_step  = is_array( $current ) && 'pending' === $current['status'];
 			$same_job     = is_array( $job ) && isset( $existing['job_id'], $job['id'] ) && hash_equals( (string) $job['id'], (string) $existing['job_id'] );

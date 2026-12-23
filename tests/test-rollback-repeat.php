@@ -1978,10 +1978,11 @@ foreach ( array( Job::S_FAILED, Job::S_CANCELLED ) as $rr_ending ) {
 		}
 		return new WP_Error( 'http_request_failed', 'Live did not answer.' );
 	};
-	Sync_Runner::process_slice();
+	$rr_sliced = Sync_Runner::process_slice();
 	ss_process_options_off();
 	ss_assert( is_array( $rr_other ) && $rr_ending === $rr_other['status'] && $rr_other === $rr_then, "the slice that comes in while the first worker waits on live ends the job as {$rr_ending}, and stores it" );
 	ss_assert_same( $rr_then, Job::get(), "{$rr_ending}: the first worker, once live let go of it, wrote nothing over the record the other slice stored" );
+	ss_assert_same( $rr_then, $rr_sliced, "{$rr_ending}: and answers with that record, not with its own copy of a job that still runs" );
 	ss_assert_same( array( $rr_ending ), ss_repeat_reported( $rr_made['job']['id'] ), "{$rr_ending}: and the history holds that sync once: the first worker wrote no second report" );
 	ss_assert_same( $rr_made['before'], ss_repeat_now( $rr_made ), "{$rr_ending}: both directories are as they were before the sync" );
 	$GLOBALS['ss_test_clock_offset'] = 0;
@@ -2068,6 +2069,148 @@ ss_assert_same( $rr_made['swapped'], ss_repeat_now( $rr_made ), 'with what it br
 $GLOBALS['ss_test_clock_offset'] = 0;
 ss_repeat_live_answers();
 ss_repeat_end( $rr_made );
+
+// The request that hangs is the comparison with live's checksums, and that
+// step goes through whatever live answers. Another slice has run the job to
+// its end by then. The first worker holds a step that went through, of a job
+// that is over: stored as done with the next step to run, the job would run
+// again, on working tables and rollback copies that are gone. The worker is a
+// request of the page or a cron run, which ends there, or the command line,
+// which goes on with the next slice in the same process.
+foreach ( array( 'a worker that ends there' => false, 'a worker that asks for its next slice' => true ) as $rr_case => $rr_goes_on ) {
+	$rr_made                 = ss_repeat_swapped( $rr_root );
+	$rr_job                  = $rr_made['job'];
+	$rr_job['options']['db'] = false;
+	$rr_job['imported']      = array( 'wp_posts' );
+	$rr_job['steps']         = array(
+		Job::make_step( 'validate_db', 'Compare with live' ),
+		Job::make_step( 'finalize', 'Finalize' ),
+	);
+	$rr_job['current']       = 0;
+	Job::save( $rr_job );
+	$rr_store = ss_process_options_on();
+	$rr_calls = 0;
+	$rr_other = null;
+	$rr_then  = null;
+	$GLOBALS['ss_test_remote_post'] = function () use ( &$rr_calls, &$rr_other, &$rr_then, $rr_store, $rr_other_slice, $rr_table_job ) {
+		if ( 1 === ++$rr_calls ) {
+			$GLOBALS['ss_test_clock_offset'] = Job::CHUNK_LOCK_TTL + 5;
+			$rr_other                        = call_user_func( $rr_other_slice, $rr_store );
+			$rr_then                         = call_user_func( $rr_table_job );
+		}
+		return new WP_Error( 'http_request_failed', 'Live did not answer.' );
+	};
+	$rr_sliced = Sync_Runner::process_slice();
+	if ( $rr_goes_on ) {
+		$rr_sliced = Sync_Runner::process_slice();
+	}
+	ss_process_options_off();
+	ss_assert( is_array( $rr_other ) && Job::S_DONE === $rr_other['status'] && $rr_other === $rr_then, "{$rr_case}: the slice that comes in while the comparison waits on live runs the job to its end" );
+	ss_assert_same( $rr_then, Job::get(), "{$rr_case}: the worker, whose step then goes through, stores nothing over the record of the finished job" );
+	ss_assert_same( $rr_then, $rr_sliced, "{$rr_case}: and answers with that record, so nothing goes on with the job" );
+	ss_assert_same( array( Job::S_DONE ), ss_repeat_reported( $rr_made['job']['id'] ), "{$rr_case}: the history holds that sync once, as done" );
+	ss_assert_same( $rr_made['swapped'], ss_repeat_now( $rr_made ), "{$rr_case}: and what the sync brought in is still in both directories" );
+	$GLOBALS['ss_test_clock_offset'] = 0;
+	ss_repeat_live_answers();
+	ss_repeat_end( $rr_made );
+}
+
+// The request that hangs is the renewal of the transfer session, before the
+// step begins. Live then answers it, so nothing failed: the worker is about
+// to run a step of a job another slice ended. That step would ask live for
+// its checksums.
+$rr_made                 = ss_repeat_swapped( $rr_root );
+$rr_job                  = $rr_made['job'];
+$rr_job['options']['db'] = false;
+$rr_job['imported']      = array( 'wp_posts' );
+$rr_job['steps']         = array(
+	Job::make_step( 'validate_db', 'Compare with live' ),
+	Job::make_step( 'finalize', 'Finalize' ),
+);
+$rr_job['current']       = 0;
+Job::save( $rr_job );
+update_option( Client::OPT_TRANSFER_ID, str_repeat( 'a', 64 ), false );
+$rr_store = ss_process_options_on();
+$rr_calls = 0;
+$rr_then  = null;
+$GLOBALS['ss_test_remote_post'] = function () use ( &$rr_calls, &$rr_then, $rr_store, $rr_other_slice, $rr_table_job ) {
+	if ( 1 === ++$rr_calls ) {
+		$GLOBALS['ss_test_clock_offset'] = Job::CHUNK_LOCK_TTL + 5;
+		call_user_func( $rr_other_slice, $rr_store );
+		$rr_then = call_user_func( $rr_table_job );
+	}
+	return array(
+		'response' => array( 'code' => 200 ),
+		'body'     => wp_json_encode(
+			array(
+				'renewed'     => true,
+				'transfer_id' => str_repeat( 'a', 64 ),
+			)
+		),
+	);
+};
+$rr_sliced = Sync_Runner::process_slice();
+ss_process_options_off();
+ss_assert( is_array( $rr_then ) && Job::S_DONE === $rr_then['status'], 'the slice that comes in while the renewal of the session hangs runs both steps, and the job is done' );
+ss_assert_same( $rr_then, Job::get(), 'the first worker, once live answered the renewal, stores nothing over that record' );
+ss_assert_same( $rr_then, $rr_sliced, 'and answers with it' );
+ss_assert_same( 1, $rr_calls, 'it asked live nothing more: the step it was about to run did not begin' );
+$GLOBALS['ss_test_clock_offset'] = 0;
+ss_repeat_live_answers();
+ss_repeat_end( $rr_made );
+
+// `wp sandbox-sync run` asks for one slice after another in one process, and
+// gives the lease back in between. Whatever another process did with the job
+// in the meantime is not in that process's own copy of the record: it may be
+// over when the next slice is asked for, or be ended or replaced by another
+// job while that slice takes the lease.
+$rr_ended_elsewhere = array(
+	'over before the slice'             => array( 'before', 'ended' ),
+	'over once the slice holds a lease' => array( 'lease', 'ended' ),
+	'replaced by another job meanwhile' => array( 'lease', 'replaced' ),
+);
+foreach ( $rr_ended_elsewhere as $rr_case => $rr_how ) {
+	$rr_made                 = ss_repeat_swapped( $rr_root );
+	$rr_job                  = $rr_made['job'];
+	$rr_job['options']['db'] = false;
+	$rr_job['steps']         = array( Job::make_step( 'finalize', 'Finalize' ) );
+	$rr_job['current']       = 0;
+	Job::save( $rr_job );
+	$rr_store     = ss_process_options_on();
+	$rr_elsewhere = function () use ( $rr_store, $rr_other_slice, $rr_how ) {
+		call_user_func( $rr_other_slice, $rr_store );
+		if ( 'replaced' === $rr_how[1] ) {
+			ss_process_options_other(
+				$rr_store,
+				function () {
+					Job::create( array( 'dirs' => array( 'themes' ) ), 1, false );
+				}
+			);
+		}
+	};
+	$rr_slicing   = $rr_store->process;
+	$rr_before    = Job::get();
+	if ( 'before' === $rr_how[0] ) {
+		call_user_func( $rr_elsewhere );
+	} else {
+		$rr_store->before_read = function ( $process, $name ) use ( $rr_store, $rr_slicing, $rr_elsewhere ) {
+			if ( $rr_slicing === $process && Job::SLICE_LOCK === $name ) {
+				$rr_store->before_read = null;
+				call_user_func( $rr_elsewhere );
+			}
+		};
+	}
+	$rr_sliced = Sync_Runner::process_slice();
+	$rr_holds  = Job::holds_slice_lock();
+	ss_process_options_off();
+	$rr_stored = Job::get();
+	ss_assert( Job::is_active( $rr_before ) && is_array( $rr_stored ) && ( 'replaced' === $rr_how[1] ? $rr_made['job']['id'] !== $rr_stored['id'] && Job::is_active( $rr_stored ) && 0 === $rr_stored['current'] : Job::S_DONE === $rr_stored['status'] ), "{$rr_case}: the record on file is as the other process left it" );
+	ss_assert_same( $rr_stored, $rr_sliced, "{$rr_case}: the slice answers with it" );
+	ss_assert_same( array( Job::S_DONE ), ss_repeat_reported( $rr_made['job']['id'] ), "{$rr_case}: and ran no step of the job that is over: the history holds that sync once" );
+	ss_assert( ! $rr_holds && false === get_option( Job::SLICE_LOCK ), "{$rr_case}: it leaves no lease behind" );
+	ss_layout_forget_job( $rr_stored );
+	ss_repeat_end( $rr_made );
+}
 
 // A worker asks the table for its lease before it puts anything back, and
 // again once the database is back, before it notes a rollback in the record:

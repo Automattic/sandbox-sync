@@ -165,6 +165,67 @@ ss_assert_same( $jf_others, get_option( Job::SLICE_LOCK ), 'the lease of the oth
 delete_option( Job::SLICE_LOCK );
 delete_option( Job::OPT );
 
+// A process that runs one slice after another gives the lease back in
+// between, and remembers that there is none. Another worker may have taken it
+// since: the next slice asks the table. WordPress adds an option a process
+// remembers as missing over whatever row is there, so without that the lease
+// of a worker that is running would be written over.
+$jf_store               = ss_process_options_on();
+$jf_store->lease_cached = true;
+Job::save(
+	array(
+		'id'        => 'job-between-slices',
+		'heartbeat' => time(),
+		'current'   => 0,
+		'steps'     => array( array( 'status' => 'running' ) ),
+	)
+);
+ss_assert( Job::acquire_slice_lock( 'job-between-slices' ) && Job::release_slice_lock(), 'a worker takes the lease and gives it back' );
+$jf_taken  = ss_process_options_other(
+	$jf_store,
+	function () {
+		return Job::acquire_slice_lock( 'job-between-slices' );
+	}
+);
+$jf_others = $GLOBALS['ss_test_options'][ Job::SLICE_LOCK ];
+$jf_again  = Job::acquire_slice_lock( 'job-between-slices' );
+ss_process_options_off();
+ss_assert_same( true, $jf_taken, 'another process takes it' );
+ss_assert_same( false, $jf_again, 'the first worker does not get it back while the other one runs the job' );
+ss_assert_same( $jf_others, get_option( Job::SLICE_LOCK ), 'and the lease of the other process is as that process stored it' );
+Job::release_slice_lock();
+delete_option( Job::SLICE_LOCK );
+delete_option( Job::OPT );
+
+// Whether a lease is one of a worker that stopped is read from the heartbeat
+// of the job, in the table too: this process's own copy of the record is as
+// old as its last read of it.
+$jf_store               = ss_process_options_on();
+$jf_store->lease_cached = true;
+$jf_job                 = array(
+	'id'        => 'job-with-a-heartbeat',
+	'heartbeat' => time() - Job::CHUNK_LOCK_TTL - 5,
+	'current'   => 0,
+	'steps'     => array( array( 'status' => 'running' ) ),
+);
+Job::save( $jf_job );
+ss_process_options_other(
+	$jf_store,
+	function () use ( $jf_job ) {
+		Job::acquire_slice_lock( $jf_job['id'] );
+		$jf_job['heartbeat'] = time();
+		Job::save( $jf_job );
+	}
+);
+$jf_others = $GLOBALS['ss_test_options'][ Job::SLICE_LOCK ];
+$jf_again  = Job::acquire_slice_lock( $jf_job['id'] );
+ss_process_options_off();
+ss_assert_same( false, $jf_again, 'a worker whose copy of the job has an old heartbeat does not take the lease of one that is running it' );
+ss_assert_same( $jf_others, get_option( Job::SLICE_LOCK ), 'that lease is as its worker stored it' );
+Job::release_slice_lock();
+delete_option( Job::SLICE_LOCK );
+delete_option( Job::OPT );
+
 // A cancellation is stored by the process that is asked for it: the page,
 // or `wp sandbox-sync cancel`. The worker is another process, and one that
 // runs for the whole sync (`wp sandbox-sync run`) read the request as
