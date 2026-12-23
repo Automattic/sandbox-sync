@@ -1001,7 +1001,7 @@ trait Sync_Runner_Reset {
 	 * of the page and for the command line, which prints them once the job
 	 * stopped. First the counts, then one sentence per reason an entry was
 	 * left alone. A reset that failed or was cancelled then says that the
-	 * layout of plugins and themes was restored, or names each directory that
+	 * layout of plugins and themes is as it was, or names each directory that
 	 * is not back and the side directories that hold its parked entries. For
 	 * a directory no rollback was tried for yet, it says that the next start
 	 * puts them back.
@@ -1130,7 +1130,9 @@ trait Sync_Runner_Reset {
 		}
 
 		if ( isset( $summary['restored'] ) && true === $summary['restored'] ) {
-			$lines[] = 'The plugin and theme layout was restored.';
+			// Worded for a reset that stopped before it moved an entry too: it
+			// had nothing to put back.
+			$lines[] = 'The plugin and theme layout is as it was before the reset.';
 		}
 		// A directory no rollback was tried for has no line in the log to point
 		// to: its sentence says what puts its entries back.
