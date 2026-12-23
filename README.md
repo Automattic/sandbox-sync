@@ -185,7 +185,7 @@ While the activation guard is up, the frontend returns 503; this admin screen an
 
 ## CLI (`wp sandbox-sync`)
 
-Run on the appropriate site (`--path=`). `run` reads only the flags it is given, never the options the wp-admin form remembers, so a script gives the same run every time, and a run it starts does not change the options the form opens with. Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default), with any plugin selection, uploads scope, excluded tables, replicated constants, and the connections it erases.
+Run on the appropriate site (`--path=`). Put WP-CLI's own parameters, such as `--path=` and `--user=`, before `sandbox-sync`: `wp --user=<login> sandbox-sync run`. Some hosts, WP Cloud among them, set `WP_CLI_STRICT_ARGS_MODE`, and WP-CLI then refuses them after the command with "unknown --user parameter". `run` reads only the flags it is given, never the options the wp-admin form remembers, so a script gives the same run every time, and a run it starts does not change the options the form opens with. Destructive `run` asks for confirmation unless `--yes`; the prompt lists what the run will replace, by mode (`--full` or the default), with any plugin selection, uploads scope, excluded tables, replicated constants, and the connections it erases.
 
 | Command | Role | Purpose |
 |---------|------|---------|
@@ -208,9 +208,9 @@ Run on the appropriate site (`--path=`). `run` reads only the flags it is given,
 | `source-plugins` | Sandbox | List live plugins for `--plugins=`, with the sandbox version where it differs and plugins kept as symlinks |
 | `source-constants` | Sandbox | List replicable wp-config names |
 
-**`run` flags:** `--db-only`, `--files-only`, `--skip-uploads`, `--full`, `--audit-uploads`, `--adopt-uploads`, `--exclude-tables=`, `--schema-only-tables=`, `--plugins=`, `--uploads=`, `--constants=`, `--safety=`, `--no-safety`, `--erase-connections=`, `--skip-disk-check` (start even when the selected files do not fit), `--dry-run` (also prints the disk space figures), `--yes`, `--user=<login>` (preserve that admin across DB swap).
+**`run` flags:** `--db-only`, `--files-only`, `--skip-uploads`, `--full`, `--audit-uploads`, `--adopt-uploads`, `--exclude-tables=`, `--schema-only-tables=`, `--plugins=`, `--uploads=`, `--constants=`, `--safety=`, `--no-safety`, `--erase-connections=`, `--skip-disk-check` (start even when the selected files do not fit), `--dry-run` (also prints the disk space figures), `--yes`. To keep an admin's password and session across the database swap, run as that admin: `wp --user=<login> sandbox-sync run`.
 
-**`run --reset`** takes `--yes`, `--dry-run` and `--skip-disk-check` only, besides `--user=<login>`. Any other flag of `run` is refused before live is contacted, and the refusal names the flag. What the reset would change prints before the prompt, and what it did once it stops: the counts, a warning for each reason an entry was left alone, then the result. `source-plugins` describes a sync, not a reset.
+**`run --reset`** takes `--yes`, `--dry-run` and `--skip-disk-check` only. WP-CLI's own parameters, such as `--user=<login>`, still go before `sandbox-sync`. Any other flag of `run` is refused before live is contacted, and the refusal names the flag. What the reset would change prints before the prompt, and what it did once it stops: the counts, a warning for each reason an entry was left alone, then the result. `source-plugins` describes a sync, not a reset.
 
 `run` and `run --dry-run` print the disk space figures before the prompt. A run that cannot fit stops there with an error, before any step, unless `--skip-disk-check` is given.
 
@@ -270,7 +270,7 @@ scripts/install.sh      # symlink loader into live + sandbox mu-plugins/
 scripts/seed-live.sh    # fixture posts/plugins on live
 scripts/pair.sh         # pair sandbox + set sandbox flag
 # Then sync from UI, or:
-wp --path=../../dev/sites/sandbox sandbox-sync run --user=adminnewspack --yes
+wp --path=../../dev/sites/sandbox --user=adminnewspack sandbox-sync run --yes
 ```
 
 ### Repeatable loop

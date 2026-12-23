@@ -5,7 +5,7 @@
  *   wp sandbox-sync generate-key                 (on the live site)
  *   wp sandbox-sync connect <url> <pairing-key>  (on the sandbox)
  *   wp sandbox-sync mark-sandbox [--off]         (on the sandbox; guardrail flag)
- *   wp sandbox-sync run [--user=<login>] [--skip-uploads] [--db-only]
+ *   wp [--user=<login>] sandbox-sync run [--skip-uploads] [--db-only]
  *                       [--files-only] [--full] [--exclude-tables=<a,b>]
  *                       [--schema-only-tables=<a,b>]
  *   wp sandbox-sync run --reset [--yes] [--dry-run] [--skip-disk-check]
@@ -72,7 +72,10 @@ class CLI {
 	 * Runs a sync from the connected source site (run on the SANDBOX).
 	 *
 	 * Requires the sandbox flag (`wp sandbox-sync mark-sandbox`).
-	 * Pass --user=<admin-login> so that admin's password/session survive the swap.
+	 * Run it as an admin so that admin's password/session survive the swap:
+	 * `wp --user=<admin-login> sandbox-sync run`. WP-CLI's own parameters, such
+	 * as --user and --path, go before `sandbox-sync`: a host that sets
+	 * WP_CLI_STRICT_ARGS_MODE refuses them after the command.
 	 *
 	 * Only the flags given here decide the run. It does not change the
 	 * options the sync form in wp-admin opens with.
