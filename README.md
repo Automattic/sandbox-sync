@@ -4,7 +4,7 @@ Pull a live WordPress site into a sandbox over authenticated HTTPS: selected dat
 
 One must-use plugin is installed on **both** the live site and each sandbox. The sandbox initiates every sync; the live site is never paused. Multiple sandboxes can pair to one source.
 
-**Status:** 0.3.3. The protocol and configuration remain pre-1.0 and may change between minor releases. Review [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) and the remaining [production-readiness backlog](BACKLOG.md) before using sensitive production data.
+**Status:** 0.4.0. The protocol and configuration remain pre-1.0 and may change between minor releases. Review [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) and the remaining [production-readiness backlog](BACKLOG.md) before using sensitive production data.
 
 | Doc | Contents |
 |-----|----------|
@@ -135,7 +135,7 @@ The sandbox never writes a link text live sends. It takes the entry's name and t
 
 **The options are fixed.** A reset reads nothing from the sync form, and `--reset` takes no flag that selects or tunes what a sync does. It runs with every table (none excluded, the default schema-only tables), every plugin, all uploads periods, **Skip unchanged tables and files** on, the default safety rules, every sandbox connection kept, no `wp-config.php` constant replicated, and neither uploads rescan nor adopt. Kept means what it means for any sync: a connection no earlier sync recorded is erased (see [Sandbox connections](#sandbox-connections)), and the check names it. So a reset blocks outbound requests again on a sandbox that had **Block outbound HTTP requests** unticked, and removes the constants an earlier sync replicated from live. The next sync that asks for either brings it back. A reset is not remembered: the sync form opens with the same options as before it.
 
-**Both sites on the same version.** A reset is refused unless live and the sandbox run the same Sandbox Sync version. Live says where its links point from this version on, and a sync of `mu-plugins/` copies live's Sandbox Sync to the sandbox, so the rest of the reset, and a rollback, may run live's copy. A live site that cannot list its `plugins/` or `themes/`, or read one of their links, does not say where they point either, and is refused in the same words: the refusal names both causes.
+**Both sites on the same version.** A reset is refused unless live and the sandbox run the same Sandbox Sync version. Live says where its links point from 0.4.0 on, and a sync of `mu-plugins/` copies live's Sandbox Sync to the sandbox, so the rest of the reset, and a rollback, may run live's copy. A live site that cannot list its `plugins/` or `themes/`, or read one of their links, does not say where they point either, and is refused in the same words: the refusal names both causes.
 
 **Before it starts.** On the page, the first press of **Reset sandbox from live** only checks. Under the button it shows what a reset started now would change ("Reset: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone"), the entries left alone, a connection it erases because no earlier sync recorded it, what a first reset removes, and the free space comparison. A second press within about three minutes opens the confirmation and starts the reset, in the background. A sync that starts or ends in between makes the next press check again. `wp sandbox-sync run --reset` prints the same sentences before its prompt, also with `--yes` and `--dry-run`.
 
