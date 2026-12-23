@@ -2,9 +2,9 @@
 
 All notable public changes are documented here. Sandbox Sync follows semantic versioning; before 1.0, minor releases may include protocol or configuration changes.
 
-## Unreleased
+## 0.4.0 - 2026-12-23
 
-Protocol 16, as in 0.3.3: a 0.3.3 site and a site on this version still pair and sync. A reset needs this version on both sites: it is refused while live runs an earlier release, or another one than the sandbox. Every other sync does what it did in 0.3.3.
+Protocol 16, as in 0.3.3: a 0.3.3 site and a 0.4.0 site still pair and sync. A reset needs 0.4.0 on both sites: it is refused while live runs an earlier release, or another one than the sandbox. Every other sync does what it did in 0.3.3. Install this version on live first, or on both: a sync that includes `mu-plugins` copies live's Sandbox Sync to the sandbox, and would put 0.3.3 back.
 
 ### Added
 
