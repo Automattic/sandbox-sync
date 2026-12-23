@@ -145,7 +145,7 @@ The sandbox decides again when the reset starts, when it plans each directory, a
 
 **A closed sandbox.** After a failed sync left the sandbox closed (see [docs/RECOVERY.md](docs/RECOVERY.md)), a reset is one of the syncs that open it again. As for any sync there, nothing is skipped as unchanged and every connection is erased. The check says so.
 
-**Afterwards.** The job log, the sync history and the command line give the counts and the entries left alone. A reset that fails or is cancelled puts every link and folder back, and says "The plugin and theme layout was restored." What a reset replaced is deleted when it completes, not before. If an entry cannot be put back, the reset names the directory and the two directories under `wp-content/` that hold what it moved, and no sync or reset starts until that entry is back ([docs/RECOVERY.md](docs/RECOVERY.md#a-reset-that-could-not-put-an-entry-back)).
+**Afterwards.** The job log, the sync history and the command line give the counts and the entries left alone. A reset that fails or is cancelled puts every link and folder back, and says "The plugin and theme layout is as it was before the reset." What a reset replaced is deleted when it completes, not before. If an entry cannot be put back, the reset names the directory and the two directories under `wp-content/` that hold what it moved, and no sync or reset starts until that entry is back ([docs/RECOVERY.md](docs/RECOVERY.md#a-reset-that-could-not-put-an-entry-back)).
 
 `scripts/reset-sandbox.sh` is something else: a development script that wipes a local test site so that it can be paired again (see [Repeatable loop](#repeatable-loop)).
 

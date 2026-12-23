@@ -5067,7 +5067,7 @@ ss_assert_same( 'live\'s to-folder', @file_get_contents( $re_run['plugins'] . '/
 ss_assert_same( $re_run['seeded']['folder-here'], ss_layout_fs_listing( $re_run['plugins'] )['folder-here'], 'the sandbox folder is back in plugins/, the very folder it was' );
 ss_assert_same( 1, count( preg_grep( '/^ROLLBACK OF plugins\/ INCOMPLETE: .*to-folder/', ss_layout_engine_logged( $re_job, $re_logged ) ) ), 'the log names the entry that could not be put back' );
 ss_assert_same( array( false, array( 'plugins' ) ), array( Sync_Runner::reset_summary( $re_job )['restored'], Sync_Runner::reset_summary( $re_job )['incomplete'] ), 'the reset reports plugins/ as not restored' );
-ss_assert( ! in_array( 'The plugin and theme layout was restored.', Sync_Runner::reset_outcome_lines( $re_job ), true ), 'and does not tell the page or the command line that the layout was restored' );
+ss_assert( ! in_array( 'The plugin and theme layout is as it was before the reset.', Sync_Runner::reset_outcome_lines( $re_job ), true ), 'and does not tell the page or the command line that the layout was restored' );
 Job::save( $re_job );
 Job::release_slice_lock();
 $re_refusal = $re_abandoned->invokeArgs( null, array( &$re_job ) );
@@ -5652,7 +5652,7 @@ ss_test_reset_options();
 Auth::save_connection( 'https://live.example', 'test-token' );
 Auth::set_sandbox_flag( true );
 
-$rr_restored = 'The plugin and theme layout was restored.';
+$rr_restored = 'The plugin and theme layout is as it was before the reset.';
 $rr_planned  = 'Reset planned: 3 re-pointed, 1 folder to link, 1 link to folder, 1 link created, 3 left alone.';
 $rr_decided  = array(
 	'plugins' => array(

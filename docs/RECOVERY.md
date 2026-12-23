@@ -53,7 +53,7 @@ A reset ([README](../README.md#reset-sandbox)) also changes links and folders at
 - `.sandbox-sync-links-<job>-<dir>-old` holds what the reset moved out: a folder a link replaced, a link that gave way to live's folder, a `<name>--symlink` link it removed, and a spare of each link it re-pointed, as that link was.
 - `.sandbox-sync-links-<job>-<dir>-new` holds the links the reset has not placed yet. Nothing in it is the only copy of anything.
 
-A reset that completes deletes both in its last step. Until then nothing it replaced is deleted. A reset that fails or is cancelled puts the content of the directories back as above, then every link and folder, and deletes both too. The job then says "The plugin and theme layout was restored."
+A reset that completes deletes both in its last step. Until then nothing it replaced is deleted. A reset that fails or is cancelled puts the content of the directories back as above, then every link and folder, and deletes both too. The job then says "The plugin and theme layout is as it was before the reset."
 
 An entry is not put back when something the reset did not put there holds its name in the directory, or when the filesystem refuses the move. Then:
 

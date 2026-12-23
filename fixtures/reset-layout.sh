@@ -426,7 +426,7 @@ case "$PHASE" in
 
 	verify-restored)
 		[ "$(status '$s["job"]["status"] ?? ""')" = cancelled ] || fail 'the reset is not recorded as cancelled'
-		[ "$(status 'in_array( "The plugin and theme layout was restored.", $s["job"]["reset_notices"] ?? array(), true )')" = yes ] || fail 'the cancelled reset does not say that the layout was restored'
+		[ "$(status 'in_array( "The plugin and theme layout is as it was before the reset.", $s["job"]["reset_notices"] ?? array(), true )')" = yes ] || fail 'the cancelled reset does not say that the layout is as it was'
 		assert_layout_unchanged 'a cancelled reset did not put every link and folder back'
 		assert_no_side_directories
 		assert_behind_links_intact

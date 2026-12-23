@@ -471,7 +471,7 @@ ss_assert_same(
 ss_assert_same( Sync_Runner::reset_outcome_lines( $reset_state_job ), $reset_state['reset_notices'], 'in the sentences the command line prints' );
 $reset_state_job['status'] = Job::S_FAILED;
 $reset_state               = Job::public_state( $reset_state_job );
-ss_assert_same( 'The plugin and theme layout was restored.', end( $reset_state['reset_notices'] ), 'a failed reset tells the page that the layout was restored' );
+ss_assert_same( 'The plugin and theme layout is as it was before the reset.', end( $reset_state['reset_notices'] ), 'a failed reset tells the page that the layout was restored' );
 ss_assert_same( 'Reset planned: 2 re-pointed, 1 left alone.', $reset_state['reset_notices'][0], 'and gives its counts as what it had planned: the links are where they were' );
 ss_assert_same( array( 'reset', 'reset_notices' ), array_values( preg_grep( '/^reset/', array_keys( $reset_state ) ) ), 'a reset adds those two keys to the public state and no other' );
 ss_assert_same( array(), array_diff_key( Job::public_state( $reset_state_plain ), $reset_state ), 'and takes none away' );
