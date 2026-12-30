@@ -27,6 +27,6 @@ Do not include bearer tokens, pairing keys, database credentials, job logs conta
 
 A paired sandbox is intentionally authorized to read the selected source database and `wp-content` data. Because plugins and themes are executable, the paired source and the transferred code must be trusted. Sandbox Sync provides containment, verified transport, expiring bearer-bound transfer sessions with exact job scope, staged activation, rollback, and WordPress-level outbound guards; it does not replace infrastructure egress controls, private ingress, database backups, or host-level incident response.
 
-Before using production data, verify the sandbox's access control, outbound network policy, data-retention policy, platform backups, database/filesystem capacity, cron runner, and source-to-sandbox HTTPS path. The unresolved production gates are tracked in [BACKLOG.md](BACKLOG.md).
+Before using production data, verify the sandbox's access control, outbound network policy, data-retention policy, platform backups, database/filesystem capacity, cron runner, and source-to-sandbox HTTPS path.
 
 See [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) and [docs/RECOVERY.md](docs/RECOVERY.md).
