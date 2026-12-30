@@ -1059,8 +1059,28 @@ function startReset( anyway ) {
 		console.error( 'sandbox-sync:', err );
 		if ( resetStart !== current ) { return; }
 		resetStart = null;
-		resetSays( String( err && err.message ? err.message : err ), true );
+		resetUnanswered( err );
 	} );
+}
+
+// A start the page got no answer to: the request timed out on the way, or
+// the connection dropped. The server may have started the reset all the
+// same, and that reset runs whether this page shows it or not. So the page
+// does not say the start failed. It says it cannot tell, and asks once
+// whether a sync is running: one that is, is shown as after any start. A
+// reset the server is still starting is not there yet, so the sentence
+// stays until the page is reloaded.
+function resetUnanswered( err ) {
+	const why = String( err && err.message ? err.message : err );
+	resetSays( 'The page got no answer, so it cannot tell whether the reset started. Reload the page to check. (' + why + ')', true );
+	post( { op: 'job_status' } ).then( ( res ) => {
+		const job = res.success && res.data ? res.data.job : null;
+		if ( ! job || 'running' !== job.status || jobIsActive ) { return; }
+		renderedLogSignature = '';
+		document.getElementById( 'sbs-log' ).textContent = '';
+		renderJob( job );
+		startPolling();
+	} ).catch( () => {} );
 }
 
 onClick( 'sbs-reset', () => startReset( false ) );

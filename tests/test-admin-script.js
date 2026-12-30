@@ -143,7 +143,9 @@ const SENTENCES = {
  *                  opened), confirmAnswer (what the person answers), and the functions
  *                  below.
  */
-function openPage( settings ) {
+// answers: what the server answers from the moment the page loads. A page
+// given an answer for fetch_source_meta has the lists live's answer fills.
+function openPage( settings, answers ) {
 	const clock     = { now: 1800000000000 };
 	const timers    = [];
 	const elements  = {};
@@ -151,7 +153,7 @@ function openPage( settings ) {
 	let lastTimer   = 0;
 	const page      = {
 		requests: [],
-		answers: {},
+		answers: answers || {},
 		unanswered: [],
 		confirms: [],
 		confirmAnswer: true,
@@ -181,6 +183,11 @@ function openPage( settings ) {
 	add( 'sbs-job-statusline', 'div' );
 	add( 'sbs-progress-bar', 'div' );
 	add( 'sbs-log', 'pre' );
+	if ( page.answers.fetch_source_meta ) {
+		[ 'sbs-plugins-list', 'sbs-uploads-list', 'sbs-constants-list' ].forEach( ( id ) => add( id, 'div' ) );
+		// The hints of the sections, which are written when the lists change.
+		[ 'sbs-constants-hint', 'sbs-excluded-hint', 'sbs-schema-only-hint', 'sbs-safety-hint' ].forEach( ( id ) => add( id, 'span' ) );
+	}
 
 	// What the form holds, by the selector the script reads it with.
 	const ticked = {
@@ -336,14 +343,15 @@ const FITS    = 'Free space looks sufficient for the selected files (about 70 MB
 const SHORT   = 'Not enough free space for the selected files (at least 2 GB needed, 1 GB free).';
 const REFUSAL = 'Sync not started: the selected files need at least 2 GB and 1 GB is free.';
 
-const RESET_SHORT   = 'Not enough free space for the files of a reset (at least 2 GB needed, 1 GB free).';
 const RESET_REFUSAL = 'Reset not started: the reset needs at least 2 GB and 1 GB is free.';
 const STARTING      = 'Starting the reset…';
 const NOTHING       = { count: 0, note: '', error: false, button: null };
+// What stands under the button when a start got no answer.
+const UNANSWERED    = ( why ) => 'The page got no answer, so it cannot tell whether the reset started. Reload the page to check. (' + why + ')';
 
 // What a start is answered when the reset does not fit on the disk.
 function shortAnswer() {
-	return { success: false, data: { message: RESET_REFUSAL, disk: { line: RESET_SHORT, refusal: RESET_REFUSAL } } };
+	return { success: false, data: { message: RESET_REFUSAL, disk: { refusal: RESET_REFUSAL } } };
 }
 
 // A job as Job::public_state() describes it. An ordinary sync has neither
@@ -471,6 +479,33 @@ async function run() {
 		'and says so without names where live\'s directory could not be listed'
 	);
 
+	// The names come from live when the page loads, and again when a sync
+	// ends. The confirmation uses what live said last.
+	page = openPage(
+		{ firstSync: { plugins: [ 'own-plugin' ], themes: [] } },
+		{
+			disk_check: () => ( { success: true, data: { line: FITS, refusal: '' } } ),
+			fetch_source_meta: () => ( { success: true, data: { plugins: [], uploads: { years: [] }, constants: [], first_sync_removals: { plugins: [ 'own-plugin', 'second-plugin' ], themes: null } } } ),
+			fetch_source_plugins: () => ( { success: true, data: { plugins: [], first_sync_removals: { plugins: [], themes: [] } } } ),
+		}
+	);
+	await page.advance( 1000 );
+	assert( page.ops().includes( 'fetch_source_meta' ), 'a page with live\'s lists asks live for them as it loads' );
+	page.confirmAnswer = false;
+	page.click( 'sbs-reset' );
+	assertSame(
+		SENTENCES.reset_question + '\n\n' + SENTENCES.reset_notice + '\n\nIt also removes plugins that are not on live: own-plugin, second-plugin.\n\nIt also removes any themes that are not on live.',
+		page.confirms[ 0 ],
+		'the confirmation of a reset names what live said a first sync removes, not what the page was served with'
+	);
+	await startReset( page );
+	page.job = jobState( 'done', { reset: true, reset_notices: [ 'Reset: no plugin or theme link to change.' ] } );
+	await page.advance( 2000 );
+	assert( page.ops().includes( 'fetch_source_plugins' ), 'when the reset ends, the page reads live\'s plugins again' );
+	page.confirmAnswer = false;
+	page.click( 'sbs-reset' );
+	assertSame( SENTENCES.reset_question + '\n\n' + SENTENCES.reset_notice, page.confirms[ page.confirms.length - 1 ], 'and a sandbox that has now synced is told of no removal' );
+
 	section( 'Reset from the page: when the reset ends' );
 
 	const ends = {
@@ -597,7 +632,7 @@ async function run() {
 	await page.settle();
 	assertSame( { count: 1, note: RESET_REFUSAL, error: true, button: null }, page.reset(), 'a disk refusal that came without its comparison is shown without the choice to reset anyway' );
 
-	section( 'Reset from the page: a start that is refused, or does not answer' );
+	section( 'Reset from the page: a start that is refused' );
 
 	page                     = await openSettledPage();
 	page.answers.reset_start = () => ( { success: false, data: { message: 'The live site does not report where its links point.' } } );
@@ -619,17 +654,82 @@ async function run() {
 	await page.settle();
 	assertSame( { count: 1, note: 'The reset was not started.', error: true, button: null }, page.reset(), 'a refusal that says nothing is shown as a reset that was not started' );
 
+	section( 'Reset from the page: a start that gets no answer' );
+
+	// The request may have reached the server: the page cannot say the start
+	// failed. It asks once whether a sync is running.
 	page                     = await openSettledPage();
 	page.answers.reset_start = () => Promise.reject( new Error( 'Failed to fetch' ) );
+	page.answers.job_status  = () => ( { success: true, data: { job: null } } );
+	before                   = page.requests.length;
 	page.click( 'sbs-reset' );
 	await page.settle();
-	assertSame( { count: 1, note: 'Failed to fetch', error: true, button: null }, page.reset(), 'a request that fails says why under the button' );
+	assertSame( { count: 1, note: UNANSWERED( 'Failed to fetch' ), error: true, button: null }, page.reset(), 'a start that gets no answer says the page cannot tell whether the reset started, and why' );
 	assertSame( 1, page.errors.length, 'and is written to the console' );
+	assertSame( [ 'reset_start', 'job_status' ], page.since( before ).map( ( posted ) => posted.op ), 'the page asks once whether a sync is running' );
+	assert( ! page.element( 'sbs-reset' ).disabled && 'none' === page.element( 'sbs-job' ).style.display, 'none is, so no job is shown and the buttons stay on' );
+	await page.advance( 10000 );
+	assertSame( 0, page.since( before + 2 ).filter( ( posted ) => 'job_status' === posted.op || 'job_tick' === posted.op ).length, 'and it does not ask again by itself' );
 	before = page.requests.length;
 	resetStarts( page );
 	page.click( 'sbs-reset' );
 	await page.settle();
 	assert( 2 === page.confirms.length && 1 === page.since( before ).filter( ( posted ) => 'reset_start' === posted.op ).length, 'the next press asks and starts again' );
+	assert( page.element( 'sbs-reset' ).disabled && '' === page.reset().note, 'and the reset then runs' );
+
+	// The server did start the reset: the answer alone was lost.
+	page                     = await openSettledPage();
+	page.answers.reset_start = () => Promise.reject( new Error( 'HTTP 504 — unexpected response: <html>' ) );
+	page.job                 = jobState( 'running', { reset: true, reset_notices: [], log: [ [ 1800000000, 'Reset: 2 re-pointed.' ] ] } );
+	page.answers.job_status  = () => ( { success: true, data: { job: page.job } } );
+	page.answers.job_tick    = () => ( { success: true, data: { job: page.job } } );
+	page.element( 'sbs-log' ).textContent = 'The log of the sync before.';
+	page.click( 'sbs-reset' );
+	await page.settle();
+	assert( '' === page.element( 'sbs-job' ).style.display && 'abcdef012345' === page.element( 'sbs-job-id' ).textContent, 'a reset the server started all the same is shown' );
+	assert( page.element( 'sbs-start' ).disabled && page.element( 'sbs-reset' ).disabled, 'with both buttons off' );
+	assertSame( NOTHING, page.reset(), 'and nothing is left under the button' );
+	assert( ! page.element( 'sbs-log' ).textContent.includes( 'The log of the sync before.' ) && page.element( 'sbs-log' ).textContent.includes( 'Reset: 2 re-pointed.' ), 'its log takes the place of the one the page held' );
+	await page.advance( 2000 );
+	assertSame( 'job_tick', page.ops().pop(), 'and it is polled' );
+
+	// A sync that ended before is no sign of a reset.
+	page                     = await openSettledPage();
+	page.answers.reset_start = () => Promise.reject( new Error( 'Failed to fetch' ) );
+	page.answers.job_status  = () => ( { success: true, data: { job: jobState( 'done' ) } } );
+	page.click( 'sbs-reset' );
+	await page.settle();
+	assertSame( { count: 1, note: UNANSWERED( 'Failed to fetch' ), error: true, button: null }, page.reset(), 'a sync that ended earlier is not taken for the reset: the sentence stays' );
+	assert( 'none' === page.element( 'sbs-job' ).style.display && ! page.element( 'sbs-reset' ).disabled, 'and no job is shown' );
+
+	// The question whether a sync is running gets no answer either.
+	page                     = await openSettledPage();
+	page.answers.reset_start = () => Promise.reject( new Error( 'Failed to fetch' ) );
+	page.answers.job_status  = () => Promise.reject( new Error( 'Failed to fetch' ) );
+	page.click( 'sbs-reset' );
+	await page.settle();
+	assertSame( { count: 1, note: UNANSWERED( 'Failed to fetch' ), error: true, button: null }, page.reset(), 'when that question fails too, the sentence stays' );
+	assertSame( 1, page.errors.length, 'and only the start is written to the console' );
+
+	// A start the page has cleared fails late, while a second one is on its way.
+	page = await openSettledPage();
+	let failing = [];
+	page.answers.reset_start      = () => new Promise( ( resolve, reject ) => {
+		failing.push( reject );
+	} );
+	page.answers.set_sandbox_flag = ( posted ) => ( { success: true, data: { message: '1' === posted.enabled ? 'Sandbox flag set.' : 'Sandbox flag removed: syncs into this site are blocked.' } } );
+	page.click( 'sbs-reset' );
+	page.change( 'sbs-sandbox-flag', false );
+	await page.settle();
+	page.change( 'sbs-sandbox-flag', true );
+	await page.settle();
+	page.click( 'sbs-reset' );
+	assertSame( 2, failing.length, 'a start is on its way, the flag is unticked and ticked again, and a second start is asked' );
+	before = page.requests.length;
+	failing[ 0 ]( new Error( 'Failed to fetch' ) );
+	await page.settle();
+	assertSame( { count: 1, note: STARTING, error: false, button: null }, page.reset(), 'the first start failing late does not take the place of the second, which is still on its way' );
+	assertSame( 0, page.since( before ).length, 'and the page asks nothing for it' );
 
 	section( 'Reset from the page: a sync, and the sandbox flag, clear what a reset said' );
 

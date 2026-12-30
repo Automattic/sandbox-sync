@@ -3106,7 +3106,10 @@ foreach ( $rt_saves->saves as $rt_save ) {
 ss_assert( count( $rt_saves->saves ) >= 2, 'the start saves the job when it creates it and again once it is set up' );
 ss_assert_same( 0, $rt_unmarked, 'every save holds the marker and the fingerprints, the first included: a start cut short leaves no reset stored as an ordinary sync' );
 ss_assert( is_array( $rt_job ) && in_array( 'Reset: 2 links to folders, 13 left alone.', array_column( $rt_job['log'], 1 ), true ), 'the log says what the reset is about to change' );
-ss_assert( is_array( $rt_job ) && 1 === preg_match( '/^Job [0-9a-f]+ created /', (string) $rt_job['log'][ count( $rt_job['log'] ) - 2 ][1] ) && 'Reset: 2 links to folders, 13 left alone.' === $rt_job['log'][ count( $rt_job['log'] ) - 1 ][1], 'right after the line that says the job was created' );
+$rt_said = is_array( $rt_job ) ? array_column( $rt_job['log'], 1 ) : array();
+$rt_at   = array_search( 'Reset: 2 links to folders, 13 left alone.', $rt_said, true );
+ss_assert( is_int( $rt_at ) && $rt_at > 0 && 1 === preg_match( '/^Job [0-9a-f]+ created /', (string) $rt_said[ $rt_at - 1 ] ), 'right after the line that says the job was created' );
+ss_assert( is_int( $rt_at ) && count( $rt_said ) <= $rt_at + 2 && ( ! isset( $rt_said[ $rt_at + 1 ] ) || 1 === preg_match( '/free space/i', (string) $rt_said[ $rt_at + 1 ] ) ), 'and only the line on free space, when one was compared, follows it' );
 ss_assert_same( $rt_remembered, Remembered_Options::stored(), 'a reset leaves the options the page remembers as they were' );
 ss_assert_same( array(), glob( WP_CONTENT_DIR . '/.sandbox-sync-links-*' ), 'and moves nothing at its start' );
 ss_assert_same( 'link ' . ss_layout_text( 'gone-to-folder', 'latest' ), ss_layout_fs_at( $rp_plugins . '/gone-to-folder' ), 'the sandbox link is still in place' );
@@ -6775,6 +6778,83 @@ ss_assert_same( array( false, false, false ), array( Sync_Runner::reset_line_war
 
 // -- A reset from the page ----------------------------------------------------------
 
+ss_test_section( 'Reset: the free space line of a reset' );
+
+// The log of a reset says the comparison in one sentence, as the page does
+// for a sync. A reset has no selection, so its sentence names the files of a
+// reset where a sync's names the selected ones.
+$pd_said = array(
+	'status'        => 'short',
+	'reason'        => '',
+	'error'         => '',
+	'live_code'     => 1000,
+	'live_uploads'  => 50000,
+	'local_uploads' => 20000,
+	'touched'       => 2,
+	'selected'      => 5,
+	'live_complete' => true,
+	'incomplete'    => false,
+	'free_content'  => 5000,
+	'free_uploads'  => 5000,
+	'same_volume'   => true,
+	'simulated'     => false,
+	'need'          => 99000,
+	'headroom'      => 1000,
+	'need_uploads'  => null,
+);
+$pd_need = size_format( 99000, 1 );
+$pd_free = size_format( 5000, 1 );
+$pd_each = array(
+	'a fit'              => array(
+		'status' => 'fits',
+		'need'   => 4000,
+	),
+	'nothing to add'     => array(
+		'status'   => 'fits',
+		'need'     => 0,
+		'headroom' => 0,
+	),
+	'a shortfall'        => array(),
+	'an unfinished check' => array(
+		'status'     => 'unknown',
+		'incomplete' => true,
+	),
+	'unknown free space' => array(
+		'status'       => 'unknown',
+		'free_content' => null,
+	),
+	'a hidden quota'     => array(
+		'status'       => 'unknown',
+		'free_content' => null,
+		'quota_hidden' => true,
+	),
+	'no size from live'  => array(
+		'status'       => 'unknown',
+		'live_code'    => null,
+		'live_uploads' => null,
+		'reason'       => 'error',
+		'error'        => 'timeout',
+	),
+);
+$pd_reset = array(
+	'a fit'              => 'Free space looks sufficient for the files of a reset (about ' . size_format( 4000, 1 ) . ' needed, ' . $pd_free . ' free).',
+	'nothing to add'     => 'Free space looks sufficient for the files of a reset (no new space needed, ' . $pd_free . ' free).',
+	'a shortfall'        => 'Not enough free space for the files of a reset (at least ' . $pd_need . ' needed, ' . $pd_free . ' free).',
+	'an unfinished check' => 'Free space not compared: the check did not finish.',
+	'unknown free space' => 'The files of a reset need at least ' . $pd_need . '. Free space on this sandbox is unknown, so it is not compared.',
+	'a hidden quota'     => 'The files of a reset need at least ' . $pd_need . ' of free space.',
+	'no size from live'  => 'Free space not compared: live did not report the size of the files of a reset.',
+);
+foreach ( $pd_each as $pd_case => $pd_change ) {
+	$pd_result = array_merge( $pd_said, $pd_change );
+	ss_assert_same( $pd_reset[ $pd_case ], Disk_Space::page_line( $pd_result, true ), "the line of a reset: {$pd_case}" );
+	ss_assert( false === strpos( Disk_Space::page_line( $pd_result, true ), 'selected' ), "it speaks of no selection ({$pd_case})" );
+	ss_assert_same( str_replace( array( 'the files of a reset', 'The files of a reset' ), array( 'the selected files', 'The selected files' ), $pd_reset[ $pd_case ] ), Disk_Space::page_line( $pd_result ), "the line of a sync reads as it did ({$pd_case})" );
+	ss_assert_same( Disk_Space::page_line( $pd_result ), Disk_Space::page_line( $pd_result, false ), "also when the caller says it is no reset ({$pd_case})" );
+}
+ss_assert_same( '', Disk_Space::page_line( array( 'status' => 'none' ), true ), 'nothing compared gives no sentence for a reset either' );
+ss_assert( (bool) preg_match( '/SANDBOX_SYNC_TEST_FREE_SPACE/', Disk_Space::page_line( array_merge( $pd_said, array( 'simulated' => true ) ), true ) ), 'simulated free space still says so in the line of a reset' );
+
 ss_test_section( 'Reset from the page: the start behind the button' );
 ss_test_reset_options();
 $GLOBALS['ss_test_scheduled'] = array();
@@ -6882,6 +6962,12 @@ ss_assert_same(
 	'the job records what the start decided for each directory, which the plan of that directory is held to'
 );
 ss_assert( is_array( $pg_job ) && in_array( 'Reset: 1 link to folder, 1 left alone.', array_column( $pg_job['log'], 1 ), true ), 'and its log says what the reset is about to change' );
+// The page shows no comparison before the confirmation: the log holds it.
+$pg_said  = is_array( $pg_job ) ? array_column( $pg_job['log'], 1 ) : array();
+$pg_space = (string) end( $pg_said );
+ss_assert( 0 === strpos( $pg_space, 'Free space looks sufficient for the files of a reset (' ), 'the log says what the comparison with free space found' );
+ss_assert_same( 'Reset: 1 link to folder, 1 left alone.', count( $pg_said ) > 1 ? $pg_said[ count( $pg_said ) - 2 ] : null, 'right after the line on what the reset changes' );
+ss_assert_same( Disk_Space::page_line( Disk_Space::check( Sync_Runner::options_for_reset() ), true ), $pg_space, 'in the sentence of a reset, for the files a reset copies' );
 $pg_state = Job::public_state( $pg_job );
 ss_assert( is_array( $pg_state ) && true === $pg_state['reset'] && is_array( $pg_state['reset_notices'] ), 'the state the page gets says the job is a reset' );
 ss_assert_same( $pg_remembered, Remembered_Options::stored(), 'a reset from the page leaves the options the page remembers as they were' );
@@ -6910,8 +6996,24 @@ ss_assert( is_array( $pg_job ) && ! empty( $pg_job['reset'] ), 'told to reset an
 ss_assert_same( Sync_Runner::options_for_reset(), is_array( $pg_job ) ? $pg_job['options'] : null, 'with the options of a reset' );
 ss_assert( is_array( $pg_job ) && true === $pg_job['background'] && isset( $GLOBALS['ss_test_scheduled'][ Sync_Runner::CRON_HOOK ] ), 'in the background, as any reset from the page' );
 ss_assert_same( $pg_remembered, Remembered_Options::stored(), 'and changes nothing the page remembers either' );
+ss_assert_same( array(), is_array( $pg_job ) ? array_values( preg_grep( '/free space/i', array_column( $pg_job['log'], 1 ) ) ) : null, 'nothing was compared for it, so its log has no line on free space' );
 ss_layout_forget_job( $pg_job );
 $GLOBALS['ss_test_capacity'] = 1073741824;
+
+// A comparison that could not be made refuses nothing. The reset starts, and
+// its log says that free space was not compared.
+$pg_forget_sizes();
+$pg_sizes_stub                  = $GLOBALS['ss_test_remote_post'];
+$GLOBALS['ss_test_remote_post'] = function () {
+	return new WP_Error( 'http_request_failed', 'Live did not answer in time.' );
+};
+$pg_job                         = Admin_Page::reset_start( false, 7 );
+ss_assert( is_array( $pg_job ) && ! empty( $pg_job['reset'] ), 'a reset whose files live could not size is started all the same' );
+$pg_said = is_array( $pg_job ) ? array_column( $pg_job['log'], 1 ) : array();
+ss_assert_same( 'Free space not compared: live did not report the size of the files of a reset.', end( $pg_said ), 'and its log says that free space was not compared' );
+ss_layout_forget_job( $pg_job );
+$GLOBALS['ss_test_remote_post'] = $pg_sizes_stub;
+$pg_forget_sizes();
 
 // A sandbox a failed sync left closed.
 update_option( Sync_Runner::OPT_LEFT_SWAPPED, ss_layout_closed_state() );
