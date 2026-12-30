@@ -7,6 +7,7 @@ All notable public changes are documented here. Sandbox Sync follows semantic ve
 ### Changed
 
 - The README and `wp help sandbox-sync run` give WP-CLI's own parameters before the command: `wp --user=<login> sandbox-sync run`. They gave `--user` after it, which a host that sets `WP_CLI_STRICT_ARGS_MODE`, such as WP Cloud, refuses with "unknown --user parameter". No command changed.
+- The README is shorter. It keeps what installing the plugin, setting up a sandbox, running a sync and a reset need, and points to `docs/` for the rest. It names the releases page as the place to download the archive. The local development notes moved to [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 0.4.0 - 2026-12-23
 
