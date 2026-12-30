@@ -861,36 +861,32 @@ class Disk_Space {
 	/**
 	 * The comparison in one short sentence, for the sync page. The command
 	 * line keeps every figure through lines(); a refused start on the page
-	 * names the figures in its notice. A reset has no selection, so its
-	 * sentence names the files of a reset.
+	 * names the figures in its notice.
 	 *
 	 * @param array $result check() result.
-	 * @param bool  $reset  Whether the comparison is for a reset. Only the wording
-	 *                      differs: what was measured comes from the options.
 	 * @return string Empty when nothing was compared.
 	 */
-	public static function page_line( $result, $reset = false ) {
+	public static function page_line( $result ) {
 		if ( 'none' === $result['status'] ) {
 			return '';
 		}
-		$files = $reset ? 'the files of a reset' : 'the selected files';
 		if ( null === $result['live_code'] && null === $result['live_uploads'] ) {
-			return sprintf( 'Free space not compared: live did not report the size of %s.', $files );
+			return 'Free space not compared: live did not report the size of the selected files.';
 		}
 		if ( 'fits' === $result['status'] ) {
 			// An estimate, not a promise: the sync checks again as it copies.
-			return sprintf( 'Free space looks sufficient for %s (%s needed, %s free).', $files, self::estimate_text( $result ), self::free_text( $result ) );
+			return sprintf( 'Free space looks sufficient for the selected files (%s needed, %s free).', self::estimate_text( $result ), self::free_text( $result ) );
 		}
 		if ( 'short' === $result['status'] ) {
-			return sprintf( 'Not enough free space for %s (%s needed, %s free).', $files, self::need_text( $result, false ), self::free_text( $result ) );
+			return sprintf( 'Not enough free space for the selected files (%s needed, %s free).', self::need_text( $result, false ), self::free_text( $result ) );
 		}
 		if ( ! empty( $result['incomplete'] ) ) {
 			return 'Free space not compared: the check did not finish.';
 		}
 		if ( ! empty( $result['quota_hidden'] ) && null === $result['free_content'] ) {
-			return sprintf( '%s need %s of free space.', ucfirst( $files ), self::need_text( $result, false ) );
+			return sprintf( 'The selected files need %s of free space.', self::need_text( $result, false ) );
 		}
-		return sprintf( '%s need %s. Free space on this sandbox is unknown, so it is not compared.', ucfirst( $files ), self::need_text( $result, false ) );
+		return sprintf( 'The selected files need %s. Free space on this sandbox is unknown, so it is not compared.', self::need_text( $result, false ) );
 	}
 
 	/**

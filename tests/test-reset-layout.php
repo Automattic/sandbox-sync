@@ -6775,83 +6775,7 @@ ss_assert_same( array( false, false, false ), array( Sync_Runner::reset_line_war
 
 // -- A reset from the page ----------------------------------------------------------
 
-ss_test_section( 'Reset from the page: the free space line of a reset' );
-
-// The page says the comparison in one sentence. A reset has no selection, so
-// its sentence names the files of a reset where a sync's names the selected ones.
-$pd_said = array(
-	'status'        => 'short',
-	'reason'        => '',
-	'error'         => '',
-	'live_code'     => 1000,
-	'live_uploads'  => 50000,
-	'local_uploads' => 20000,
-	'touched'       => 2,
-	'selected'      => 5,
-	'live_complete' => true,
-	'incomplete'    => false,
-	'free_content'  => 5000,
-	'free_uploads'  => 5000,
-	'same_volume'   => true,
-	'simulated'     => false,
-	'need'          => 99000,
-	'headroom'      => 1000,
-	'need_uploads'  => null,
-);
-$pd_need = size_format( 99000, 1 );
-$pd_free = size_format( 5000, 1 );
-$pd_each = array(
-	'a fit'              => array(
-		'status' => 'fits',
-		'need'   => 4000,
-	),
-	'nothing to add'     => array(
-		'status'   => 'fits',
-		'need'     => 0,
-		'headroom' => 0,
-	),
-	'a shortfall'        => array(),
-	'an unfinished check' => array(
-		'status'     => 'unknown',
-		'incomplete' => true,
-	),
-	'unknown free space' => array(
-		'status'       => 'unknown',
-		'free_content' => null,
-	),
-	'a hidden quota'     => array(
-		'status'       => 'unknown',
-		'free_content' => null,
-		'quota_hidden' => true,
-	),
-	'no size from live'  => array(
-		'status'       => 'unknown',
-		'live_code'    => null,
-		'live_uploads' => null,
-		'reason'       => 'error',
-		'error'        => 'timeout',
-	),
-);
-$pd_reset = array(
-	'a fit'              => 'Free space looks sufficient for the files of a reset (about ' . size_format( 4000, 1 ) . ' needed, ' . $pd_free . ' free).',
-	'nothing to add'     => 'Free space looks sufficient for the files of a reset (no new space needed, ' . $pd_free . ' free).',
-	'a shortfall'        => 'Not enough free space for the files of a reset (at least ' . $pd_need . ' needed, ' . $pd_free . ' free).',
-	'an unfinished check' => 'Free space not compared: the check did not finish.',
-	'unknown free space' => 'The files of a reset need at least ' . $pd_need . '. Free space on this sandbox is unknown, so it is not compared.',
-	'a hidden quota'     => 'The files of a reset need at least ' . $pd_need . ' of free space.',
-	'no size from live'  => 'Free space not compared: live did not report the size of the files of a reset.',
-);
-foreach ( $pd_each as $pd_case => $pd_change ) {
-	$pd_result = array_merge( $pd_said, $pd_change );
-	ss_assert_same( $pd_reset[ $pd_case ], Disk_Space::page_line( $pd_result, true ), "the line of a reset: {$pd_case}" );
-	ss_assert( false === strpos( Disk_Space::page_line( $pd_result, true ), 'selected' ), "it speaks of no selection ({$pd_case})" );
-	ss_assert_same( str_replace( array( 'the files of a reset', 'The files of a reset' ), array( 'the selected files', 'The selected files' ), $pd_reset[ $pd_case ] ), Disk_Space::page_line( $pd_result ), "the line of a sync reads as it did ({$pd_case})" );
-	ss_assert_same( Disk_Space::page_line( $pd_result ), Disk_Space::page_line( $pd_result, false ), "also when the caller says it is no reset ({$pd_case})" );
-}
-ss_assert_same( '', Disk_Space::page_line( array( 'status' => 'none' ), true ), 'nothing compared gives no sentence for a reset either' );
-ss_assert( (bool) preg_match( '/SANDBOX_SYNC_TEST_FREE_SPACE/', Disk_Space::page_line( array_merge( $pd_said, array( 'simulated' => true ) ), true ) ), 'simulated free space still says so in the line of a reset' );
-
-ss_test_section( 'Reset from the page: the check behind the first press' );
+ss_test_section( 'Reset from the page: the start behind the button' );
 ss_test_reset_options();
 $GLOBALS['ss_test_scheduled'] = array();
 
@@ -6915,236 +6839,162 @@ $pg_remembered = Remembered_Options::stored();
 $pg_asked      = 0;
 $pg_sizes      = 0;
 
+// Live's sizes are kept for a few minutes. Forgotten, the next comparison
+// has to ask live again, and is counted.
+$pg_forget_sizes = function () {
+	foreach ( array_keys( $GLOBALS['ss_test_transients'] ) as $pg_kept ) {
+		if ( 0 === strpos( $pg_kept, 'sandbox_sync_disk_' ) ) {
+			delete_transient( $pg_kept );
+		}
+	}
+};
+
 $pg_preview = Sync_Runner::reset_preview( $pg_answer );
-$pg_check   = Admin_Page::reset_check();
-ss_assert( is_array( $pg_preview ) && is_array( $pg_check ), 'the first press gets an answer' );
-ss_assert_same( array( 'lines', 'first_sync', 'first_sync_removals', 'fingerprint', 'disk' ), is_array( $pg_check ) ? array_keys( $pg_check ) : null, 'the answer holds the lines to show, the removals of a first sync as sentences and as names, the fingerprint, and the disk comparison' );
-ss_assert_same(
-	array(
-		'Reset: 1 link to folder, 1 left alone.',
-		'Left alone, because this sandbox\'s host does not hold the build live uses: plugins/on-alpha.',
-		'A reset applies the default safety rules and keeps this sandbox\'s own connections.',
-	),
-	is_array( $pg_check ) ? $pg_check['lines'] : null,
-	'the lines are those of the preview: the counts, the entries left alone by reason, and what a reset does to safety rules and connections'
-);
-ss_assert_same( $pg_preview['lines'], $pg_check['lines'], 'they are the lines the command line prints before its prompt' );
-ss_assert_same( array( 'No earlier sync is recorded for plugins/, so this one still removes the plugins only this sandbox has: own-plugin.' ), $pg_check['first_sync'], 'with no sync recorded, the answer says what a first sync removes, in the words of any full sync' );
-ss_assert_same(
-	array(
-		'plugins' => array( 'own-plugin' ),
-		'themes'  => array(),
-	),
-	$pg_check['first_sync_removals'],
-	'and names the entries per directory, for the line the confirmation of any first sync has'
-);
-ss_assert_same( Sync_Runner::preview_first_sync_removals( $pg_answer ), $pg_check['first_sync_removals'], 'they are the names an ordinary sync is confirmed with' );
-ss_assert_same( $pg_preview['fingerprint'], $pg_check['fingerprint'], 'the fingerprint is the one of the preview, for the start to be held to' );
-ss_assert_same( 1, $pg_asked, 'live is asked once where its links point: the lines and the removals come from one answer' );
-ss_assert( $pg_sizes > 0, 'and once for the size of what a reset copies' );
-ss_assert_same( array( 'line', 'refusal' ), array_keys( $pg_check['disk'] ), 'the disk comparison is its line and, when a reset cannot fit, the refusal' );
-ss_assert( 0 === strpos( $pg_check['disk']['line'], 'Free space looks sufficient for the files of a reset (' ), 'on a disk with room, the line says a reset fits, in the words of a reset' );
-ss_assert_same( '', $pg_check['disk']['refusal'], 'and there is no refusal' );
-ss_assert_same( Disk_Space::page_line( Disk_Space::check( Sync_Runner::options_for_reset() ), true ), $pg_check['disk']['line'], 'what is compared is what a reset copies: every directory, whatever the form holds' );
+ss_assert( is_array( $pg_preview ), 'what a reset would change on this sandbox can be decided' );
 // The sync the page remembers left plugins/ out, and with it the plugin both
 // sites hold: a comparison made for that selection needs less room.
 $pg_reset_need = Disk_Space::check( Sync_Runner::options_for_reset() )['need'];
 $pg_form_need  = Disk_Space::check( $pg_plain['options'] )['need'];
 ss_assert( is_int( $pg_reset_need ) && is_int( $pg_form_need ) && $pg_reset_need > $pg_form_need, 'a reset needs more room than the sync the page remembers, which copied mu-plugins/ alone' );
-ss_assert( Disk_Space::page_line( Disk_Space::check( $pg_plain['options'] ), true ) !== $pg_check['disk']['line'], 'so the line is not the one the remembered selection would get' );
-ss_assert_same( array(), array_values( array_intersect( array( 'dirs', 'counts', 'closed' ), array_keys( $pg_check ) ) ), 'the decisions per entry stay on the server' );
-ss_assert_same( null, Job::get(), 'a check creates no job' );
-ss_assert_same( array(), glob( WP_CONTENT_DIR . '/.sandbox-sync-links-*' ), 'parks nothing' );
-ss_assert_same( 'link ' . ss_layout_text( 'gone-to-folder', 'latest' ), ss_layout_fs_at( $pg_plugins . '/gone-to-folder' ), 'and moves nothing' );
-ss_assert_same( $pg_remembered, Remembered_Options::stored(), 'nor does it change what the page remembers' );
-ss_assert_same( $pg_check, Admin_Page::reset_check(), 'a second check of the same sandbox and the same live gives the same answer' );
 
-// A disk too small for a reset.
-$GLOBALS['ss_test_capacity'] = 1048576;
-$pg_short                    = Admin_Page::reset_check();
-ss_assert( is_array( $pg_short ) && 0 === strpos( $pg_short['disk']['refusal'], 'Reset not started: the reset needs ' ), 'on a disk too small, the answer carries the refusal of a reset' );
-ss_assert( is_array( $pg_short ) && false === strpos( $pg_short['disk']['refusal'], 'select fewer files' ) && false === strpos( $pg_short['disk']['refusal'], '--skip-disk-check' ), 'which asks for space only, and hands out no command' );
-ss_assert( is_array( $pg_short ) && 0 === strpos( $pg_short['disk']['line'], 'Not enough free space for the files of a reset (' ), 'and its line says so in the words of a reset' );
-ss_assert( is_array( $pg_short ) && $pg_check['lines'] === $pg_short['lines'] && $pg_check['fingerprint'] === $pg_short['fingerprint'], 'what the reset would change is said all the same, with the same fingerprint' );
-$GLOBALS['ss_test_capacity'] = 1073741824;
-
-// A closed sandbox.
-update_option( Sync_Runner::OPT_LEFT_SWAPPED, ss_layout_closed_state() );
-$pg_closed = Admin_Page::reset_check();
-ss_assert( is_array( $pg_closed ) && 'A failed sync left this sandbox closed: this reset erases every connection and imports everything in full.' === end( $pg_closed['lines'] ), 'on a sandbox a failed sync left closed, the last line says what this reset does there' );
-ss_assert( is_array( $pg_closed ) && $pg_check['fingerprint'] !== $pg_closed['fingerprint'], 'under another fingerprint' );
-$pg_full = Disk_Space::check( Sync_Runner::options_for_reset() );
-ss_assert_same( Disk_Space::page_line( $pg_full, true ), is_array( $pg_closed ) ? $pg_closed['disk']['line'] : null, 'the free space line there is for a reset that copies every file again' );
-ss_assert( $pg_full['need'] > $pg_reset_need && is_array( $pg_closed ) && $pg_check['disk']['line'] !== $pg_closed['disk']['line'], 'which needs more room than one that skips the files that did not change' );
-delete_option( Sync_Runner::OPT_LEFT_SWAPPED );
-
-// What refuses a check. Live's sizes are kept for a few minutes, and the
-// checks above left theirs: they are forgotten first, so that a comparison
-// made for a refused check would have to ask live, and be counted.
-foreach ( array_keys( $GLOBALS['ss_test_transients'] ) as $pg_kept ) {
-	if ( 0 === strpos( $pg_kept, 'sandbox_sync_disk_' ) ) {
-		delete_transient( $pg_kept );
-	}
-}
-$pg_asked = 0;
-$pg_sizes = 0;
-Auth::set_sandbox_flag( false );
-ss_assert_same( 'not_a_sandbox', ss_layout_code( Admin_Page::reset_check() ), 'a site that is not marked as a sandbox gets no check' );
-Auth::set_sandbox_flag( true );
-$pg_running = Job::create( array( 'dirs' => array( 'uploads' ) ), 1, false );
-ss_assert_same( 'job_running', ss_layout_code( Admin_Page::reset_check() ), 'nor does a sandbox with a sync running' );
-ss_layout_forget_job( $pg_running );
-ss_assert_same( array( 0, 0 ), array( $pg_asked, $pg_sizes ), 'live is asked nothing for either' );
-ss_layout_live_stub( $pg_old, $pg_asked );
-ss_assert_same( 'reset_needs_newer_live', ss_layout_code( Admin_Page::reset_check() ), 'a live site that does not report its links gives no check' );
-ss_assert_same( 0, $pg_sizes, 'and is not asked to count anything' );
-ss_layout_live_stub( new WP_Error( 'http_request_failed', 'Live did not answer.' ), $pg_asked );
-ss_assert_same( 'http_request_failed', ss_layout_code( Admin_Page::reset_check() ), 'a live site that does not answer gives none either' );
-ss_assert_same( 0, $pg_sizes, 'nor is it asked to count anything' );
-ss_layout_live_stub( $pg_answer, $pg_asked );
-ss_assert( is_array( Admin_Page::reset_check() ) && $pg_sizes > 0, 'a check that is answered then has live count again: none of the refused ones could compare without asking' );
-
-ss_test_section( 'Reset from the page: the start behind the second press' );
-
-// A start from the page is held to a check: without the fingerprint of one,
-// nothing was shown to confirm.
-$pg_asked = 0;
-foreach ( array( '', 'abc', str_repeat( 'g', 64 ), strtoupper( $pg_check['fingerprint'] ), $pg_check['fingerprint'] . "\n", array( $pg_check['fingerprint'] ), null ) as $pg_i => $pg_bad ) {
-	$pg_refused = Admin_Page::reset_start( $pg_bad, false, 1 );
-	ss_assert_same( 'reset_check_missing', ss_layout_code( $pg_refused ), "a start that brings no fingerprint of a check is refused (case {$pg_i})" );
-}
-ss_assert( is_wp_error( $pg_refused ) && false !== strpos( $pg_refused->get_error_message(), 'Reset sandbox from live' ), 'the refusal names the button to press for a check' );
-ss_assert_same( 0, $pg_asked, 'live is not asked for any of them' );
-ss_assert_same( null, Job::get(), 'and no job is created' );
-
-$pg_refused = Admin_Page::reset_start( str_repeat( 'a', 64 ), false, 1 );
-ss_assert_same( 'reset_layout_changed', ss_layout_code( $pg_refused ), 'a start with another fingerprint than the server now computes is refused' );
-ss_assert_same( 'What a reset would change is different now. Check again.', is_wp_error( $pg_refused ) ? $pg_refused->get_error_message() : null, 'in the words that ask for a new check' );
-ss_assert_same( null, Job::get(), 'and creates no job' );
-
-// A disk too small for a reset refuses the start too, until the person
-// chooses to reset anyway.
-$GLOBALS['ss_test_capacity'] = 1048576;
-$pg_refused                  = Admin_Page::reset_start( $pg_check['fingerprint'], false, 1 );
-ss_assert_same( 'disk_space_short', ss_layout_code( $pg_refused ), 'a reset that does not fit is not started' );
-ss_assert_same( null, Job::get(), 'no job is created for it' );
-$pg_error = is_wp_error( $pg_refused ) ? Admin_Page::reset_error_data( $pg_refused ) : null;
-ss_assert_same( array( 'message', 'disk' ), is_array( $pg_error ) ? array_keys( $pg_error ) : null, 'the page is sent the refusal and the comparison' );
-ss_assert( is_array( $pg_error ) && 0 === strpos( $pg_error['message'], 'Reset not started: the reset needs ' ) && false === strpos( $pg_error['message'], 'select fewer files' ), 'the refusal is that of a reset: it names no selection to reduce' );
-ss_assert_same( is_wp_error( $pg_refused ) ? Disk_Space::refusal( $pg_refused->get_error_data(), 'admin', true ) : null, is_array( $pg_error ) ? $pg_error['disk']['refusal'] : null, 'the comparison carries the same refusal, for the Reset anyway choice' );
-ss_assert( is_array( $pg_error ) && $pg_error['message'] === $pg_error['disk']['refusal'] && 0 === strpos( $pg_error['disk']['line'], 'Not enough free space for the files of a reset (' ), 'and its line, in the words of a reset' );
-
+// The page shows nothing of a reset before its confirmation, and posts
+// nothing of an earlier answer: the start decides what the reset changes,
+// and compares the disk, by itself.
+$pg_forget_sizes();
+$pg_asked                     = 0;
+$pg_sizes                     = 0;
 $GLOBALS['ss_test_scheduled'] = array();
-$pg_job                       = Admin_Page::reset_start( $pg_check['fingerprint'], true, 7 );
-ss_assert( is_array( $pg_job ) && ! empty( $pg_job['reset'] ), 'told to reset anyway, with the fingerprint of the check, the reset starts' );
-ss_assert_same( Sync_Runner::options_for_reset(), is_array( $pg_job ) ? $pg_job['options'] : null, 'with the options of a reset: the page sends none' );
+$pg_job                       = Admin_Page::reset_start( false, 7 );
+ss_assert( is_array( $pg_job ) && ! empty( $pg_job['reset'] ), 'on a disk with room, a start from the page starts the reset' );
+ss_assert( $pg_asked > 0, 'live is asked where its links point as the reset starts' );
+ss_assert( $pg_sizes > 0, 'and for the size of what a reset copies: every directory, whatever the form holds' );
+ss_assert_same( Sync_Runner::options_for_reset(), is_array( $pg_job ) ? $pg_job['options'] : null, 'the job has the options of a reset: the page sends none' );
 ss_assert_same( true, is_array( $pg_job ) ? $pg_job['background'] : null, 'a reset from the page always runs in the background' );
 ss_assert( isset( $GLOBALS['ss_test_scheduled'][ Sync_Runner::CRON_HOOK ] ), 'so its worker is scheduled' );
 ss_assert_same( 7, is_array( $pg_job ) ? $pg_job['user_id'] : null, 'for the administrator who pressed the button' );
 ss_assert_same( $pg_job, Job::get(), 'the job is stored as it was returned' );
+ss_assert_same(
+	array(
+		'plugins' => $pg_preview['dirs']['plugins']['fingerprint'],
+		'themes'  => $pg_preview['dirs']['themes']['fingerprint'],
+	),
+	is_array( $pg_job ) && isset( $pg_job['reset_expected'] ) ? $pg_job['reset_expected'] : null,
+	'the job records what the start decided for each directory, which the plan of that directory is held to'
+);
+ss_assert( is_array( $pg_job ) && in_array( 'Reset: 1 link to folder, 1 left alone.', array_column( $pg_job['log'], 1 ), true ), 'and its log says what the reset is about to change' );
 $pg_state = Job::public_state( $pg_job );
 ss_assert( is_array( $pg_state ) && true === $pg_state['reset'] && is_array( $pg_state['reset_notices'] ), 'the state the page gets says the job is a reset' );
 ss_assert_same( $pg_remembered, Remembered_Options::stored(), 'a reset from the page leaves the options the page remembers as they were' );
-ss_assert_same( 'job_running', ss_layout_code( Admin_Page::reset_start( $pg_check['fingerprint'], true, 7 ) ), 'a second press while it runs starts nothing more' );
+ss_assert_same( 'link ' . ss_layout_text( 'gone-to-folder', 'latest' ), ss_layout_fs_at( $pg_plugins . '/gone-to-folder' ), 'the start itself moves nothing: the job does' );
+ss_assert_same( 'job_running', ss_layout_code( Admin_Page::reset_start( false, 7 ) ), 'a second start while it runs starts nothing more' );
+ss_assert_same( 'job_running', ss_layout_code( Admin_Page::reset_start( true, 7 ) ), 'with the Reset anyway choice or without' );
 ss_layout_forget_job( $pg_job );
 
-$GLOBALS['ss_test_capacity'] = 1073741824;
-$pg_job                      = Admin_Page::reset_start( $pg_check['fingerprint'], false, 7 );
-ss_assert( is_array( $pg_job ) && ! empty( $pg_job['reset'] ) && true === $pg_job['background'], 'on a disk with room the reset starts without that choice' );
-ss_layout_forget_job( $pg_job );
+// A disk too small for a reset refuses the start, until the person chooses
+// to reset anyway.
+$GLOBALS['ss_test_capacity'] = 1048576;
+$pg_refused                  = Admin_Page::reset_start( false, 1 );
+ss_assert_same( 'disk_space_short', ss_layout_code( $pg_refused ), 'a reset that does not fit is not started' );
+ss_assert_same( null, Job::get(), 'no job is created for it' );
+ss_assert_same( array(), glob( WP_CONTENT_DIR . '/.sandbox-sync-links-*' ), 'nothing is parked' );
+ss_assert_same( 'link ' . ss_layout_text( 'gone-to-folder', 'latest' ), ss_layout_fs_at( $pg_plugins . '/gone-to-folder' ), 'and nothing is moved' );
+$pg_error = is_wp_error( $pg_refused ) ? Admin_Page::reset_error_data( $pg_refused ) : null;
+ss_assert_same( array( 'message', 'disk' ), is_array( $pg_error ) ? array_keys( $pg_error ) : null, 'the page is sent the refusal, marked as one for lack of space' );
+ss_assert( is_array( $pg_error ) && 0 === strpos( $pg_error['message'], 'Reset not started: the reset needs ' ) && false === strpos( $pg_error['message'], 'select fewer files' ) && false === strpos( $pg_error['message'], '--skip-disk-check' ), 'the refusal is that of a reset: it names no selection to reduce, and hands out no command' );
+ss_assert_same( array( 'refusal' => is_wp_error( $pg_refused ) ? Disk_Space::refusal( $pg_refused->get_error_data(), 'admin', true ) : null ), is_array( $pg_error ) ? $pg_error['disk'] : null, 'the mark carries the refusal and nothing else, for the Reset anyway choice' );
+ss_assert( is_array( $pg_error ) && $pg_error['message'] === $pg_error['disk']['refusal'], 'which is the message itself' );
+
+$GLOBALS['ss_test_scheduled'] = array();
+$pg_job                       = Admin_Page::reset_start( true, 7 );
+ss_assert( is_array( $pg_job ) && ! empty( $pg_job['reset'] ), 'told to reset anyway, the reset starts' );
+ss_assert_same( Sync_Runner::options_for_reset(), is_array( $pg_job ) ? $pg_job['options'] : null, 'with the options of a reset' );
+ss_assert( is_array( $pg_job ) && true === $pg_job['background'] && isset( $GLOBALS['ss_test_scheduled'][ Sync_Runner::CRON_HOOK ] ), 'in the background, as any reset from the page' );
 ss_assert_same( $pg_remembered, Remembered_Options::stored(), 'and changes nothing the page remembers either' );
+ss_layout_forget_job( $pg_job );
+$GLOBALS['ss_test_capacity'] = 1073741824;
+
+// A sandbox a failed sync left closed.
+update_option( Sync_Runner::OPT_LEFT_SWAPPED, ss_layout_closed_state() );
+$pg_full = Disk_Space::check( Sync_Runner::options_for_reset() );
+ss_assert( $pg_full['need'] > $pg_reset_need, 'on a sandbox a failed sync left closed, a reset copies every file again, and needs more room than one that skips the files that did not change' );
+delete_option( Sync_Runner::OPT_LEFT_SWAPPED );
+
+// What refuses a start. The sizes the starts above left are forgotten first,
+// so that a comparison made for a refused start would have to ask live.
+$pg_forget_sizes();
+$pg_asked = 0;
+$pg_sizes = 0;
+Auth::set_sandbox_flag( false );
+ss_assert_same( 'not_a_sandbox', ss_layout_code( Admin_Page::reset_start( false, 1 ) ), 'a site that is not marked as a sandbox starts no reset' );
+ss_assert_same( 'not_a_sandbox', ss_layout_code( Admin_Page::reset_start( true, 1 ) ), 'whatever it is told about the disk' );
+Auth::set_sandbox_flag( true );
+$pg_running = Job::create( array( 'dirs' => array( 'uploads' ) ), 1, false );
+ss_assert_same( 'job_running', ss_layout_code( Admin_Page::reset_start( false, 1 ) ), 'nor does a sandbox with a sync running' );
+ss_layout_forget_job( $pg_running );
+ss_assert_same( array( 0, 0 ), array( $pg_asked, $pg_sizes ), 'live is asked nothing for either' );
+ss_layout_live_stub( $pg_old, $pg_asked );
+ss_assert_same( 'reset_needs_newer_live', ss_layout_code( Admin_Page::reset_start( false, 1 ) ), 'a live site that does not report its links gets no reset' );
+ss_assert_same( 0, $pg_sizes, 'and is not asked to count anything' );
+ss_layout_live_stub( new WP_Error( 'http_request_failed', 'Live did not answer.' ), $pg_asked );
+ss_assert_same( 'http_request_failed', ss_layout_code( Admin_Page::reset_start( false, 1 ) ), 'a live site that does not answer gets none either' );
+ss_assert_same( 0, $pg_sizes, 'nor is it asked to count anything' );
+ss_assert_same( null, Job::get(), 'no job is created for any of them' );
+ss_layout_live_stub( $pg_answer, $pg_asked );
 
 ss_test_section( 'Reset from the page: what the start reads from its request' );
 
-$pg_print = $pg_check['fingerprint'];
 $pg_reads = array(
-	'the fingerprint alone'                    => array(
-		array( 'fingerprint' => $pg_print ),
-		$pg_print,
-		false,
-	),
-	'the fingerprint and the choice as 1'      => array(
-		array(
-			'fingerprint'     => $pg_print,
-			'skip_disk_check' => '1',
-		),
-		$pg_print,
-		true,
-	),
-	'the fingerprint and the choice as 0'      => array(
-		array(
-			'fingerprint'     => $pg_print,
-			'skip_disk_check' => '0',
-		),
-		$pg_print,
-		false,
-	),
-	'the fingerprint and an empty choice'      => array(
-		array(
-			'fingerprint'     => $pg_print,
-			'skip_disk_check' => '',
-		),
-		$pg_print,
-		false,
-	),
-	'the choice alone'                         => array(
-		array( 'skip_disk_check' => '1' ),
-		'',
-		true,
-	),
-	'a fingerprint that is not a string'       => array(
-		array( 'fingerprint' => array( $pg_print ) ),
-		'',
-		false,
-	),
-	'nothing'                                  => array(
+	'nothing'                                               => array(
 		array(),
-		'',
 		false,
 	),
-	'no request at all'                        => array(
+	'no request at all'                                     => array(
 		null,
-		'',
 		false,
 	),
-	'sync options and a background choice too' => array(
+	'the choice as 1'                                       => array(
+		array( 'skip_disk_check' => '1' ),
+		true,
+	),
+	'the choice as 0'                                       => array(
+		array( 'skip_disk_check' => '0' ),
+		false,
+	),
+	'an empty choice'                                       => array(
+		array( 'skip_disk_check' => '' ),
+		false,
+	),
+	'a fingerprint, as an earlier release of the page sent' => array(
+		array( 'fingerprint' => str_repeat( 'a', 64 ) ),
+		false,
+	),
+	'sync options and a background choice'                  => array(
 		array(
-			'fingerprint' => $pg_print,
-			'options'     => '{"dirs":[],"db":false,"skip_disk_check":true}',
-			'background'  => '0',
+			'options'    => '{"dirs":[],"db":false,"skip_disk_check":true}',
+			'background' => '0',
 		),
-		$pg_print,
 		false,
 	),
 );
 foreach ( $pg_reads as $pg_case => $pg_read ) {
-	ss_assert_same(
-		array(
-			'fingerprint'     => $pg_read[1],
-			'skip_disk_check' => $pg_read[2],
-		),
-		Admin_Page::reset_posted( $pg_read[0] ),
-		"a request with {$pg_case} is read as a fingerprint and the Reset anyway choice, and nothing else"
-	);
+	ss_assert_same( array( 'skip_disk_check' => $pg_read[1] ), Admin_Page::reset_posted( $pg_read[0] ), "a request with {$pg_case} is read as the Reset anyway choice, and nothing else" );
 }
 
 // Read that way and handed to the start, on a disk too small for a reset.
 $GLOBALS['ss_test_capacity'] = 1048576;
-$pg_read                     = Admin_Page::reset_posted( $pg_reads['sync options and a background choice too'][0] );
-ss_assert_same( 'disk_space_short', ss_layout_code( Admin_Page::reset_start( $pg_read['fingerprint'], $pg_read['skip_disk_check'], 7 ) ), 'a choice to skip the comparison that is posted among sync options starts nothing' );
-$pg_read = Admin_Page::reset_posted( $pg_reads['the fingerprint and the choice as 0'][0] );
-ss_assert_same( 'disk_space_short', ss_layout_code( Admin_Page::reset_start( $pg_read['fingerprint'], $pg_read['skip_disk_check'], 7 ) ), 'nor does the choice posted as 0' );
-$pg_read = Admin_Page::reset_posted( $pg_reads['the choice alone'][0] );
-ss_assert_same( 'reset_check_missing', ss_layout_code( Admin_Page::reset_start( $pg_read['fingerprint'], $pg_read['skip_disk_check'], 7 ) ), 'the choice without the fingerprint of a check is refused as any start without one' );
+foreach ( array( 'nothing', 'the choice as 0', 'a fingerprint, as an earlier release of the page sent', 'sync options and a background choice' ) as $pg_case ) {
+	$pg_read = Admin_Page::reset_posted( $pg_reads[ $pg_case ][0] );
+	ss_assert_same( 'disk_space_short', ss_layout_code( Admin_Page::reset_start( $pg_read['skip_disk_check'], 7 ) ), "a request with {$pg_case} starts no reset that does not fit" );
+}
 ss_assert_same( null, Job::get(), 'no job is created for any of them' );
-$pg_read = Admin_Page::reset_posted( $pg_reads['the fingerprint and the choice as 1'][0] );
-$pg_job  = Admin_Page::reset_start( $pg_read['fingerprint'], $pg_read['skip_disk_check'], 7 );
-ss_assert( is_array( $pg_job ) && ! empty( $pg_job['reset'] ), 'the fingerprint with the choice as 1, which is what Reset anyway posts, starts the reset' );
+$pg_read = Admin_Page::reset_posted( $pg_reads['the choice as 1'][0] );
+$pg_job  = Admin_Page::reset_start( $pg_read['skip_disk_check'], 7 );
+ss_assert( is_array( $pg_job ) && ! empty( $pg_job['reset'] ), 'the choice as 1, which is what Reset anyway posts, starts the reset' );
 ss_assert_same( Sync_Runner::options_for_reset(), is_array( $pg_job ) ? $pg_job['options'] : null, 'with the options of a reset' );
 ss_layout_forget_job( $pg_job );
 $GLOBALS['ss_test_capacity'] = 1073741824;
 
-ss_test_section( 'Reset from the page: what a refused check or start tells the page' );
+ss_test_section( 'Reset from the page: what a refused start tells the page' );
 
 // An error of a reset is sent with its next step, as the command line prints it.
 $pg_newer = Admin_Page::reset_error_data( new WP_Error( 'reset_needs_newer_live', 'The live site does not report where its links point.' ) );
@@ -7154,7 +7004,7 @@ ss_assert_same( Sync_Runner::reset_error_text( new WP_Error( 'reset_release_diff
 ss_assert_same( array( 'message' => 'A sync is already running.' ), Admin_Page::reset_error_data( new WP_Error( 'job_running', 'A sync is already running.' ) ), 'any other error is its message alone' );
 ss_assert_same( array( 'message' => 'No figures.' ), Admin_Page::reset_error_data( new WP_Error( 'disk_space_short', 'No figures.' ) ), 'a disk refusal that came without its comparison is its message alone too' );
 
-ss_test_section( 'Reset from the page: the section, the two requests and the script' );
+ss_test_section( 'Reset from the page: the section, the request and the script' );
 
 // The page is rendered by WordPress and driven by a script: what both must
 // hold is read from their source.
@@ -7167,28 +7017,23 @@ $pg_at     = array(
 	'result' => strpos( $pg_page, 'id="sbs-reset-result"' ),
 	'job'    => strpos( $pg_page, 'id="sbs-job"' ),
 );
-ss_assert( ! in_array( false, $pg_at, true ), 'the page has a Reset sandbox section with a button and a place for what the check answers' );
+ss_assert( ! in_array( false, $pg_at, true ), 'the page has a Reset sandbox section with a button and a place for what a start says' );
 $pg_sorted = $pg_at;
 sort( $pg_sorted );
 ss_assert_same( array_values( $pg_at ), $pg_sorted, 'the section comes after the free space line of the sync form and before the job panel' );
 ss_assert_same( 1, preg_match( '/<button[^>]*id="sbs-reset" <\?php disabled\( ! \$is_sandbox \); \?>>Reset sandbox from live<\/button>/', $pg_page ), 'the button reads Reset sandbox from live and is off on a site not marked as a sandbox, like Start' );
 ss_assert_same( 1, substr_count( $pg_page, 'id="sbs-reset"' ), 'there is one such button' );
-ss_assert( false !== strpos( $pg_page, "case 'reset_check':" ) && false !== strpos( $pg_page, "case 'reset_start':" ), 'the page answers the two requests of a reset' );
-// Each request as the page answers it: from its label to its break.
-$pg_cases = array();
-foreach ( array( 'reset_check', 'reset_start' ) as $pg_op ) {
-	$pg_case_from       = strpos( $pg_page, "case '{$pg_op}':" );
-	$pg_case_to         = false === $pg_case_from ? false : strpos( $pg_page, 'break;', $pg_case_from );
-	$pg_cases[ $pg_op ] = false !== $pg_case_from && false !== $pg_case_to ? substr( $pg_page, $pg_case_from, $pg_case_to - $pg_case_from ) : '';
-}
-ss_assert_same( 1, preg_match( '/\$checked = self::reset_check\(\);\s+if \( is_wp_error\( \$checked \) \) \{\s+wp_send_json_error\( self::reset_error_data\( \$checked \) \);\s+\}\s+wp_send_json_success\( \$checked \);/', $pg_cases['reset_check'] ), 'a check is answered with what reset_check() returns, and a refused one with what reset_error_data() makes of the error' );
-ss_assert_same( 0, substr_count( $pg_cases['reset_check'], '$_POST' ), 'nothing of the request is read for a check' );
-ss_assert_same( 1, preg_match( '/\$posted = self::reset_posted\( \$_POST \);\s+\$job\s+= self::reset_start\( \$posted\[\'fingerprint\'\], \$posted\[\'skip_disk_check\'\], get_current_user_id\(\) \);/', $pg_cases['reset_start'] ), 'a start is handed the two values read from the request, and the administrator who pressed the button' );
-ss_assert_same( 1, substr_count( $pg_cases['reset_start'], '$_POST' ), 'the request is read nowhere else for a start' );
-ss_assert_same( 1, preg_match( '/if \( is_wp_error\( \$job \) \) \{\s+wp_send_json_error\( self::reset_error_data\( \$job \) \);\s+\}/', $pg_cases['reset_start'] ), 'a refused start is sent as reset_error_data() describes it, so a disk refusal reaches the page with its comparison, for Reset anyway' );
-foreach ( $pg_cases as $pg_op => $pg_case ) {
-	ss_assert_same( 1, substr_count( $pg_case, 'wp_send_json_error(' ), "{$pg_op} sends an error in that one way" );
-}
+$pg_section = false !== $pg_at['title'] && false !== $pg_at['job'] ? substr( $pg_page, $pg_at['title'], $pg_at['job'] - $pg_at['title'] ) : '';
+ss_assert( false === stripos( $pg_section, 'press' ) && false === stripos( $pg_section, 'check' ), 'the section speaks of no check and of no press: the button starts the reset' );
+ss_assert( false !== strpos( $pg_page, "case 'reset_start':" ) && false === strpos( $pg_page, 'reset_check' ), 'the page answers one request of a reset, its start, and no check' );
+// The request as the page answers it: from its label to its break.
+$pg_case_from = strpos( $pg_page, "case 'reset_start':" );
+$pg_case_to   = false === $pg_case_from ? false : strpos( $pg_page, 'break;', $pg_case_from );
+$pg_case      = false !== $pg_case_from && false !== $pg_case_to ? substr( $pg_page, $pg_case_from, $pg_case_to - $pg_case_from ) : '';
+ss_assert_same( 1, preg_match( '/\$posted = self::reset_posted\( \$_POST \);\s+\$job\s+= self::reset_start\( \$posted\[\'skip_disk_check\'\], get_current_user_id\(\) \);/', $pg_case ), 'a start is handed the one value read from the request, and the administrator who pressed the button' );
+ss_assert_same( 1, substr_count( $pg_case, '$_POST' ), 'the request is read nowhere else for a start' );
+ss_assert_same( 1, preg_match( '/if \( is_wp_error\( \$job \) \) \{\s+wp_send_json_error\( self::reset_error_data\( \$job \) \);\s+\}/', $pg_case ), 'a refused start is sent as reset_error_data() describes it, so a disk refusal reaches the page marked as one, for Reset anyway' );
+ss_assert_same( 1, substr_count( $pg_case, 'wp_send_json_error(' ), 'the start sends an error in that one way' );
 // An ordinary sync and a clean-up are refused with a code of a reset too,
 // while a reset that stopped still holds entries it could not put back. The
 // page sends that refusal with its next step, as the command line prints it.
@@ -7214,23 +7059,25 @@ $pg_from = strpos( $pg_script, '// -- Reset sandbox' );
 $pg_to   = false === $pg_from ? false : strpos( $pg_script, "\n// -- ", $pg_from + 1 );
 ss_assert( false !== $pg_from && false !== $pg_to, 'the script has a part for the reset' );
 $pg_part = false !== $pg_from && false !== $pg_to ? substr( $pg_script, $pg_from, $pg_to - $pg_from ) : '';
-ss_assert( false !== strpos( $pg_part, "op: 'reset_check'" ) && false !== strpos( $pg_part, "op: 'reset_start'" ), 'it posts the two requests of a reset' );
-ss_assert( false !== strpos( $pg_part, 'fingerprint' ) && false !== strpos( $pg_part, 'skip_disk_check' ), 'the start carries the fingerprint of the check and, for Reset anyway, the choice to skip the comparison' );
+ss_assert( false !== strpos( $pg_part, "op: 'reset_start'" ) && false === strpos( $pg_script, 'reset_check' ), 'it posts the one request of a reset, its start, and no check' );
+ss_assert( false === strpos( $pg_part, 'fingerprint' ) && false !== strpos( $pg_part, 'skip_disk_check' ), 'the start carries nothing of an earlier answer and, for Reset anyway, the choice to skip the comparison' );
 foreach ( array( 'collectOptions(', 'startSync(', 'rememberedStarted(', 'rememberedListsMissing(', 'diskHint(', 'sbs-disk-hint', 'diskNotice', 'diskCheck', "op: 'start_job'", "op: 'disk_check'", 'options:' ) as $pg_call ) {
 	ss_assert( false === strpos( $pg_part, $pg_call ), "the reset reads and writes nothing of the sync form ({$pg_call})" );
 }
 ss_assert( false !== strpos( $pg_part, 'reset_question' ) && false !== strpos( $pg_part, 'reset_notice' ), 'the confirmation is built from the two sentences of a reset' );
 ss_assert_same( 1, preg_match( '/! text \|\| ! text\.reset_question \|\| ! text\.reset_notice/', $pg_part ), 'and is not opened when the page was served without them, right after an update' );
-ss_assert( false !== strpos( $pg_part, 'Press Reset sandbox from live again to start.' ), 'after a check the script says to press the button again' );
+ss_assert_same( 1, preg_match( "/onClick\\( 'sbs-reset', \\(\\) => startReset\\( false \\) \\);/", $pg_part ), 'a press of the button starts the reset, with no choice about the disk' );
+ss_assert( false === stripos( $pg_part, 'again to start' ) && false === stripos( $pg_part, 'out of date' ), 'the script asks for no second press' );
 ss_assert( false !== strpos( $pg_part, 'Reset anyway' ), 'a disk refusal comes with the choice to reset anyway' );
-ss_assert( substr_count( $pg_part, 'window.confirm(' ) >= 1 && false === strpos( $pg_part, 'renderedLogLines' ), 'the script confirms before a start and assigns no undeclared variable' );
+ss_assert( 1 === substr_count( $pg_part, 'window.confirm(' ) && false === strpos( $pg_part, 'renderedLogLines' ), 'the script confirms in one place, which every start goes through, and assigns no undeclared variable' );
+ss_assert( strpos( $pg_part, 'window.confirm(' ) < strpos( $pg_part, 'post( request )' ), 'the confirmation comes before the request' );
 ss_assert( false !== strpos( $pg_script, 'job.reset_notices || []' ), 'when the job ends, the notice adds what the reset says, and nothing for a job that has no such sentences' );
 // What the script does with a job that starts or ends. How the page behaves
 // with it is checked by running the script: tests/test-admin-script.js.
 $pg_job_from = strpos( $pg_script, 'function renderJob(' );
 $pg_job_to   = false === $pg_job_from ? false : strpos( $pg_script, 'function startPolling(', $pg_job_from );
 $pg_render   = false !== $pg_job_from && false !== $pg_job_to ? substr( $pg_script, $pg_job_from, $pg_job_to - $pg_job_from ) : '';
-ss_assert_same( 1, preg_match( '/if \( justEnded \|\| \( active && ! jobIsActive \) \) \{\s+dropResetCheck\(\);[^}]*\sclearDiskNotice\(\);\s+\}/', $pg_render ), 'when a job starts or ends, the script drops the check of a reset and takes a refusal of the sync form out of the notice bar, so that what a reset says at its end stays there' );
+ss_assert_same( 1, preg_match( '/if \( justEnded \|\| \( active && ! jobIsActive \) \) \{\s+clearReset\(\);[^}]*\sclearDiskNotice\(\);\s+\}/', $pg_render ), 'when a job starts or ends, the script takes away what a reset said under its button, and takes a refusal of the sync form out of the notice bar, so that what a reset says at its end stays there' );
 ss_assert( false !== strpos( $pg_render, 'clearDiskNotice();' ) && strpos( $pg_render, 'clearDiskNotice();' ) < strpos( $pg_render, "'Sync complete.'" ), 'that is done before the notice of the end is written' );
 // Every place that turns Start off or on does the same to the reset button.
 ss_assert_same( 0, preg_match( "/getElementById\\( 'sbs-start' \\)\\.disabled\\s*=/", $pg_script ), 'Start is never switched alone: the reset button is off wherever Start is' );
