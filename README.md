@@ -4,7 +4,7 @@ Sandbox Sync refreshes a sandbox copy of a WordPress site from its live site. It
 
 One must-use plugin is installed on **both** the live site and each sandbox. The sandbox starts every sync over authenticated HTTPS. The live site only answers, and is never paused. Several sandboxes can pair with one live site.
 
-**Status:** 0.4.0, for single-site WordPress 6.9 and 7.0 on PHP 7.4 to 8.5 ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)). Before 1.0, a minor release may change the protocol or the configuration, and the [changelog](CHANGELOG.md) says when. Read [SECURITY.md](SECURITY.md) before syncing production data.
+**Status:** 0.4.1, for single-site WordPress 6.9 and 7.0 on PHP 7.4 to 8.5 ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)). Before 1.0, a minor release may change the protocol or the configuration, and the [changelog](CHANGELOG.md) says when. Read [SECURITY.md](SECURITY.md) before syncing production data.
 
 ## What a sync does
 
