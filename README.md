@@ -111,8 +111,8 @@ A reset makes the sandbox match live, plugin and theme versions included. Use it
 
 A reset is a sync of the database and all four directories that also lays out the top level of `plugins/` and `themes/` like live's, links included. It keeps what any sync keeps: the sandbox's pairing, connections, admin email, and the plugins and themes only it has.
 
-- **One action, no options.** Click **Reset sandbox from live**, or run `wp sandbox-sync run --reset`. Nothing ticked in the sync options applies to it.
-- **It checks first.** The first click shows what a reset would change, such as "Reset: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone". A second click within about three minutes starts it. The command line prints the same before its prompt.
+- **One action, no options.** Click **Reset sandbox from live** and confirm, or run `wp sandbox-sync run --reset`. Nothing ticked in the sync options applies to it.
+- **It says what it changed.** The job log has a line such as "Reset: 12 re-pointed, 2 folders to links, 1 link to folder, 1 link created, 3 left alone", and the notice at the end repeats it. The log also says how the files of the reset compare with free space. The command line prints the same before its prompt, and `wp sandbox-sync run --reset --dry-run` prints it without starting.
 - **Both sites run the same Sandbox Sync version,** or the reset is refused.
 - **Some entries are left alone** and named with the reason. Among them are a link to a development checkout, a folder that is a Git checkout, and a build the sandbox's host does not hold.
 - **A reset that fails or is cancelled** puts every link and folder back ([docs/RECOVERY.md](docs/RECOVERY.md#a-reset-that-could-not-put-an-entry-back)).

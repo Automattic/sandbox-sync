@@ -859,10 +859,10 @@ class Disk_Space {
 	}
 
 	/**
-	 * The comparison in one short sentence, for the sync page. The command
-	 * line keeps every figure through lines(); a refused start on the page
-	 * names the figures in its notice. A reset has no selection, so its
-	 * sentence names the files of a reset.
+	 * The comparison in one short sentence, for the sync page and for the log
+	 * of a reset. The command line keeps every figure through lines(); a
+	 * refused start on the page names the figures in its notice. A reset has
+	 * no selection, so its sentence names the files of a reset.
 	 *
 	 * @param array $result check() result.
 	 * @param bool  $reset  Whether the comparison is for a reset. Only the wording

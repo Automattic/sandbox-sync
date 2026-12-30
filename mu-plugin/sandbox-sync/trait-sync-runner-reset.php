@@ -57,9 +57,9 @@ trait Sync_Runner_Reset {
 	}
 
 	/**
-	 * What a reset started now would do: for the check on the page, the
-	 * lines the command line prints before its prompt, and the start itself,
-	 * which decides again. Nothing is moved and nothing is stored.
+	 * What a reset started now would do: for the lines the command line
+	 * prints before its prompt, and for the start itself, which decides
+	 * again. Nothing is moved and nothing is stored.
 	 *
 	 * The fingerprint answers for everything said here that the sandbox or
 	 * live can change before the start: the operations of both directories,
@@ -201,9 +201,10 @@ trait Sync_Runner_Reset {
 	/**
 	 * What start_job() needs to start a reset: the preview, decided now, and
 	 * the options the job runs with. Two values of the start request are
-	 * read and no other. 'fingerprint' is the one of the preview the person
-	 * was shown: when the preview decided now has another, the start is
-	 * refused. 'skip_disk_check' is the choice to start although the disk
+	 * read and no other. 'fingerprint' is the one of the preview the command
+	 * line printed before its prompt: when the preview decided now has
+	 * another, the start is refused. The page shows no preview and sends
+	 * none. 'skip_disk_check' is the choice to start although the disk
 	 * comparison says the reset cannot fit.
 	 *
 	 * start_job() decides twice: before the disk comparison, where live is

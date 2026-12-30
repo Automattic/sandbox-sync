@@ -457,20 +457,23 @@ class Sync_Runner {
 	 * skip_disk_check in the options is the person's choice to start anyway.
 	 * A comparison made in the last minutes for the same selection is reused.
 	 *
-	 * @param array $options Sync options, as given.
-	 * @param bool  $reset   Whether the start is a reset's. Only the wording of the
-	 *                       refusal differs: what is measured comes from the options.
+	 * @param array      $options  Sync options, as given.
+	 * @param bool       $reset    Whether the start is a reset's. Only the wording of the
+	 *                             refusal differs: what is measured comes from the options.
+	 * @param array|null $compared Set to the check() result, or to null when nothing
+	 *                             was compared because the person chose to start anyway.
 	 * @return \WP_Error|null disk_space_short, with the check() result as data.
 	 */
-	public static function disk_refusal( $options, $reset = false ) {
+	public static function disk_refusal( $options, $reset = false, &$compared = null ) {
+		$compared = null;
 		if ( ! empty( $options['skip_disk_check'] ) ) {
 			return null;
 		}
-		$result = Disk_Space::check( $options );
-		if ( 'short' !== $result['status'] ) {
+		$compared = Disk_Space::check( $options );
+		if ( 'short' !== $compared['status'] ) {
 			return null;
 		}
-		return new \WP_Error( 'disk_space_short', Disk_Space::refusal( $result, 'start', $reset ), $result );
+		return new \WP_Error( 'disk_space_short', Disk_Space::refusal( $compared, 'start', $reset ), $compared );
 	}
 
 	/**
@@ -664,7 +667,8 @@ class Sync_Runner {
 			}
 			$options = $reset['options'];
 		}
-		$refusal = self::disk_refusal( $options, null !== $reset );
+		$compared = null;
+		$refusal  = self::disk_refusal( $options, null !== $reset, $compared );
 		if ( is_wp_error( $refusal ) ) {
 			return $refusal;
 		}
@@ -775,8 +779,8 @@ class Sync_Runner {
 			// the directories the takeover above puts back for the sync it
 			// ends. Nothing from here to the job's first save changes
 			// plugins/ or themes/, so this decision is the one the job
-			// records. A start that was handed the fingerprint of a check is
-			// refused when the decision no longer matches it.
+			// records. A start that was handed the fingerprint of the command
+			// line's preview is refused when the decision no longer matches it.
 			if ( null !== $reset ) {
 				$reset = self::reset_start( $request, $reset['response'] );
 				if ( is_wp_error( $reset ) ) {
@@ -839,6 +843,13 @@ class Sync_Runner {
 			);
 			if ( null !== $reset ) {
 				Job::log( $job, Reset_Layout::describe( $reset['preview']['counts'] ) . '.' );
+				// The page shows no comparison before a reset, and one that
+				// could not be made refuses nothing: the log says what the
+				// start found, or that free space was not compared.
+				$space = is_array( $compared ) ? Disk_Space::page_line( $compared, true ) : '';
+				if ( '' !== $space ) {
+					Job::log( $job, $space );
+				}
 			}
 			Job::save( $job );
 			// The form opens with these next time. Kept in an option that
