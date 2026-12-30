@@ -1,5 +1,36 @@
 # Contributing
 
+## Local environment
+
+The helper scripts expect the local Newspack **devbox** layout (override the root with `SANDBOX_SYNC_DEV_DIR`):
+
+```
+<Newspack>/dev/sites/live      → https://live.local
+<Newspack>/dev/sites/sandbox  → https://sandbox.local
+```
+
+This repo lives at `<Newspack>/tools/sandbox-sync`. The scripts resolve `wp` via the host or `devbox -c "$DEV_DIR" run -- wp …`. The seed and pair scripts use the default admin `adminnewspack` / `admin`.
+
+```bash
+scripts/install.sh      # symlink loader into live + sandbox mu-plugins/
+scripts/seed-live.sh    # fixture posts/plugins on live
+scripts/pair.sh         # pair sandbox + set sandbox flag
+# Then sync from the page, or:
+wp --path=../../dev/sites/sandbox --user=adminnewspack sandbox-sync run --yes
+```
+
+To start over and sync again:
+
+```bash
+scripts/seed-live.sh
+scripts/reset-sandbox.sh   # confirmation required; --yes for automation
+scripts/pair.sh
+```
+
+`reset-sandbox.sh` and `pair.sh` accept another site name under `dev/sites/` (e.g. `qa`). Resetting `live` is refused.
+
+`reset-sandbox.sh` is not [Reset sandbox](README.md#reset-sandbox). The script reinstalls the WordPress database of a local test site and wipes its plugins, mu-plugins and uploads that are not symlinks, so the site comes out unpaired. Reset sandbox is the plugin's own action, and makes a paired sandbox match live.
+
 ## Local checks
 
 The dependency-free checks require PHP and, for the admin page script, Node.js:
