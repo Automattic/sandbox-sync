@@ -653,7 +653,7 @@ class Admin_Page {
 						</div>
 
 						<p>
-							<button class="button button-primary" id="sbs-start" <?php disabled( ! $is_sandbox ); ?>>Start sync from live</button>
+							<button class="button button-primary" autocomplete="off" id="sbs-start" <?php disabled( ! $is_sandbox ); ?>>Start sync from live</button>
 							<button class="button" id="sbs-cancel" style="display:none;">Cancel sync</button>
 						</p>
 						<p class="description" id="sbs-disk-hint"><?php echo esc_html( Disk_Space::page_hint() ); ?></p>
@@ -662,7 +662,7 @@ class Admin_Page {
 						<h3>Reset sandbox</h3>
 						<p class="description">Syncs the database and every directory from live with fixed options, whatever is ticked above, and lays out plugins and themes like live's, symlinks included.</p>
 						<p>
-							<button class="button" id="sbs-reset" <?php disabled( ! $is_sandbox ); ?>>Reset sandbox from live</button>
+							<button class="button" autocomplete="off" id="sbs-reset" <?php disabled( ! $is_sandbox ); ?>>Reset sandbox from live</button>
 						</p>
 						<div id="sbs-reset-result" role="status"></div>
 

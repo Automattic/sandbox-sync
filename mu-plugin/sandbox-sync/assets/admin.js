@@ -21,14 +21,26 @@ function post( data ) {
 	return fetch( ajaxUrl, { method: 'POST', credentials: 'same-origin', body } )
 		.then( ( r ) =>
 			r.text().then( ( text ) => {
+				let answer = null;
 				try {
-					return JSON.parse( text );
+					answer = JSON.parse( text );
 				} catch ( e ) {
-					throw new Error(
-						'HTTP ' + r.status + ' — unexpected response: ' + text.slice( 0, 120 ) +
-						( 403 === r.status || '-1' === text ? ' (session/nonce expired? reload the page)' : '' )
-					);
+					answer = null;
 				}
+				// Every answer of this page is an object. WordPress's own
+				// refusals parse as JSON all the same and are not one: -1 for a
+				// nonce that expired, 0 for a session that did.
+				if ( answer && 'object' === typeof answer ) { return answer; }
+				const body = text.trim();
+				const expired = '-1' === body || ( '0' === body && 400 === r.status );
+				const error = new Error(
+					'HTTP ' + r.status + ' — unexpected response: ' + text.slice( 0, 120 ) +
+					( 403 === r.status || expired ? ' (session/nonce expired? reload the page)' : '' )
+				);
+				// WordPress refused the request before this page's code ran:
+				// what was asked did not happen.
+				error.refused = expired;
+				throw error;
 			} )
 		);
 }
@@ -98,8 +110,9 @@ if ( flagEl ) {
 	flagEl.addEventListener( 'change', () =>
 		post( { op: 'set_sandbox_flag', enabled: flagEl.checked ? '1' : '0' } ).then( ( res ) => {
 			notice( res.data.message, res.success );
-			// Not on again under a sync that is starting.
-			setStartButtons( syncStarting || ! flagEl.checked );
+			// Not on again under a sync that runs, nor under a start that is
+			// on its way.
+			refreshStartButtons();
 			// What a reset said under its button was about the site as it was.
 			clearReset();
 			document.getElementById( 'sbs-flag-warning' ).style.display = flagEl.checked ? 'none' : '';
@@ -676,7 +689,9 @@ function renderJob( job ) {
 		logDiv.scrollTop = logDiv.scrollHeight;
 	}
 
-	setStartButtons( active || !! ( flagEl && ! flagEl.checked ) );
+	// Not on under a start that is on its way: an answer about an earlier job
+	// can arrive meanwhile.
+	refreshStartButtons();
 	document.getElementById( 'sbs-cancel' ).style.display = active ? '' : 'none';
 
 	if ( ! active && pollTimer ) {
@@ -871,6 +886,8 @@ function diskRefusalNotice( message ) {
 	button.style.marginLeft = '8px';
 	button.textContent = 'Start anyway';
 	button.addEventListener( 'click', () => {
+		// Not while a start is on its way: the refusal and this choice stay.
+		if ( syncStarting || resetStarting ) { return; }
 		clearDiskNotice();
 		startSync( true );
 	} );
@@ -884,7 +901,7 @@ let syncStarting = false;
 // anyway: the person chose to start without the comparison.
 function startSync( anyway ) {
 	// Not while a start is on its way, of a sync or of a reset.
-	if ( syncStarting || resetStart ) { return; }
+	if ( syncStarting || resetStarting ) { return; }
 	// Said in the notice bar, never in the confirmation.
 	const missing = rememberedListsMissing();
 	if ( missing.length ) {
@@ -925,7 +942,12 @@ function startSync( anyway ) {
 		const label = button.textContent;
 		syncStarting = true;
 		button.textContent = 'Starting…';
-		setStartButtons( true );
+		refreshStartButtons();
+		// What the bar says about a comparison ends here, and a comparison
+		// still on its way no longer answers a press: it was asked for a
+		// selection that this start may not have.
+		clearDiskNotice();
+		if ( diskCheck ) { diskCheck.fromStart = false; }
 		// Answered, or not at all: the label is back, and the buttons are as
 		// they are with no start on its way. A sync that started turns them
 		// off again as it is shown. A change to the form made meanwhile was
@@ -933,7 +955,7 @@ function startSync( anyway ) {
 		const answered = () => {
 			syncStarting = false;
 			button.textContent = label;
-			setStartButtons( jobIsActive || !! ( flagEl && ! flagEl.checked ) );
+			refreshStartButtons();
 			scheduleDiskCheck();
 		};
 		post( { op: 'start_job', options: JSON.stringify( sent ), background: background ? '1' : '0' } )
@@ -942,17 +964,26 @@ function startSync( anyway ) {
 				if ( ! res.success ) {
 					// The server compared again, with free space read now.
 					if ( res.data && res.data.disk ) {
+						// The form changed while the start was on its way: the
+						// refusal is about the selection that was sent. It comes
+						// without Start anyway, which reads the form as it is
+						// now, and it stays in the bar when that form is compared.
+						if ( diskKey( collectOptions() ) !== diskKey( options ) ) { return notice( res.data.disk.refusal, false ); }
 						diskHint( res.data.disk.line || '' );
 						return diskRefusalNotice( res.data.disk.refusal );
 					}
 					return notice( res.data.message, false );
 				}
-				clearDiskNotice();
 				rememberedStarted( res.data.remembered ? res.data.remembered.line : '' );
-				renderedLogLines = 0;
+				renderedLogSignature = '';
 				document.getElementById( 'sbs-log' ).textContent = '';
 				renderJob( res.data.job );
 				startPolling();
+			}, ( err ) => {
+				// WordPress refused the request: no sync started. Any other
+				// request that fails leaves the page unable to tell.
+				if ( err && err.refused ) { return fail( err ); }
+				syncUnanswered( err );
 			} ).catch( fail );
 	};
 	if ( anyway || ! dirs.length ) { return start(); }
@@ -974,6 +1005,31 @@ function startSync( anyway ) {
 	diskNotice = true;
 }
 
+// A start the page got no answer to: the request timed out on the way, or
+// the connection dropped. The server may have started the sync all the
+// same, and a sync that runs in the foreground then waits for a page to
+// move it. So the page does not say the start failed. It says it cannot
+// tell, and asks once whether a sync is running: one that is, is shown as
+// after any start. A sync the server is still starting is not there yet, so
+// the notice stays until the page is reloaded. A reset does the same under
+// its button (resetUnanswered()).
+function syncUnanswered( err ) {
+	console.error( 'sandbox-sync:', err );
+	const said = 'The page got no answer, so it cannot tell whether the sync started. Reload the page to check. (' + String( err && err.message ? err.message : err ) + ')';
+	notice( said, false );
+	post( { op: 'job_status' } ).then( ( res ) => {
+		const job = res.success && res.data ? res.data.job : null;
+		if ( ! job || 'running' !== job.status || jobIsActive ) { return; }
+		// The sync is shown: the bar no longer says the page cannot tell.
+		const bar = document.getElementById( 'sbs-notice' );
+		if ( said === bar.querySelector( 'p' ).textContent ) { bar.style.display = 'none'; }
+		renderedLogSignature = '';
+		document.getElementById( 'sbs-log' ).textContent = '';
+		renderJob( job );
+		startPolling();
+	} ).catch( () => {} );
+}
+
 onClick( 'sbs-start', () => startSync( false ) );
 
 if ( document.getElementById( 'sbs-start' ) ) { scheduleDiskCheck(); }
@@ -990,17 +1046,27 @@ if ( document.getElementById( 'sbs-start' ) ) { scheduleDiskCheck(); }
 // values built on the server, always in the background, and is not
 // remembered.
 
-// The start that is on its way, or null. clearReset() forgets it, so that a
-// refusal that arrives afterwards is not shown.
+// The start whose answer is still to be shown, or null. clearReset() forgets
+// it, so that a refusal that arrives afterwards is not shown.
 let resetStart = null;
 
-// Start and Reset sandbox are off together: while a sync runs or is
-// starting, and on a site that is not flagged as a sandbox.
+// A start of a reset is on its way: from its confirmation to the server's
+// answer, whether or not that answer is still to be shown.
+let resetStarting = false;
+
+// Start and Reset sandbox are off together.
 function setStartButtons( disabled ) {
 	[ 'sbs-start', 'sbs-reset' ].forEach( ( id ) => {
 		const button = document.getElementById( id );
 		if ( button ) { button.disabled = disabled; }
 	} );
+}
+
+// They are off while a sync runs, while a start is on its way, of a sync or
+// of a reset, and on a site that is not flagged as a sandbox. Every place
+// that changes one of these sets the buttons from all of them.
+function refreshStartButtons() {
+	setStartButtons( jobIsActive || syncStarting || resetStarting || !! ( flagEl && ! flagEl.checked ) );
 }
 
 // Shows one sentence under the button, which may carry a button, or
@@ -1053,7 +1119,7 @@ function startReset( anyway ) {
 	const text = resetSentences();
 	// Not while an earlier start is on its way, nor that of a sync: Reset
 	// anyway stays on the page when the two main buttons are off.
-	if ( ! text || resetStart || syncStarting ) { return; }
+	if ( ! text || resetStarting || syncStarting ) { return; }
 
 	// A short notice, like that of a sync: the question, what is replaced,
 	// and what a first sync removes.
@@ -1066,8 +1132,19 @@ function startReset( anyway ) {
 	if ( anyway ) { request.skip_disk_check = '1'; }
 	const current = {};
 	resetStart = current;
+	resetStarting = true;
+	refreshStartButtons();
 	resetSays( 'Starting the reset…' );
-	post( request ).then( ( res ) => {
+	// Answered, or not at all: the buttons are as they are with no start on
+	// its way. A reset that started turns them off again as it is shown. A
+	// change to the sync form made meanwhile was not compared while Start
+	// was off, so it is now.
+	const answered = () => {
+		resetStarting = false;
+		refreshStartButtons();
+		scheduleDiskCheck();
+	};
+	post( request ).finally( answered ).then( ( res ) => {
 		// Cleared since: a sync started, or the sandbox flag changed.
 		const cleared = resetStart !== current;
 		if ( ! cleared ) { resetStart = null; }
@@ -1089,6 +1166,8 @@ function startReset( anyway ) {
 		console.error( 'sandbox-sync:', err );
 		if ( resetStart !== current ) { return; }
 		resetStart = null;
+		// WordPress refused the request: no reset started.
+		if ( err && err.refused ) { return resetSays( 'The reset was not started. ' + err.message, true ); }
 		resetUnanswered( err );
 	} );
 }
