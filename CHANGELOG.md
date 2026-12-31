@@ -2,6 +2,13 @@
 
 All notable public changes are documented here. Sandbox Sync follows semantic versioning; before 1.0, minor releases may include protocol or configuration changes.
 
+## Unreleased
+
+### Fixed
+
+- A sandbox whose flag is ticked is no longer refused a sync on a site with a persistent object cache. WordPress keeps a list of the options it found missing, and reads that list before the options table. With a persistent object cache the list is shared by every request, and a request that read it before **This site is a sandbox** was ticked could write its copy back afterwards. The flag was then stored, and the site still answered that it was not a sandbox: **Start sync from live** was refused, `wp sandbox-sync status` showed the flag off, and the box was unticked after a reload. Ticking the box again did not correct it. The start of a sync or of a reset, the Sandbox Sync page, `wp sandbox-sync status`, and the opening of a connection now read the flag from the options table, and correct the list. Ticking or unticking the box corrects it too, before it writes.
+- An error in the notice bar is brought into view. The bar is under the page's title, far above **Start sync from live** once live's lists are shown. When the server refused a start, the button went back to its label, and the reason stood in a bar that was off screen. The page now scrolls to the bar when it shows an error and the bar is not on screen. Other notices leave the page where it is.
+
 ## 0.4.2 - 2026-12-31
 
 Protocol 16, as in 0.4.1: a 0.4.1 site and a 0.4.2 site still pair and sync. A reset is refused unless live and the sandbox run the same release, so install 0.4.2 on both, live first: a sync that includes `mu-plugins` copies live's Sandbox Sync to the sandbox, and would put 0.4.1 back. Only the Sandbox Sync page changed. A page that was open during the update behaves as before until it is reloaded.

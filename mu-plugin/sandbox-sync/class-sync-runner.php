@@ -506,8 +506,10 @@ class Sync_Runner {
 			return new \WP_Error( 'multisite_unsupported', 'Multisite synchronization is not supported yet; refusing a partial network clone.' );
 		}
 
-		// Guardrail 1: explicit opt-in. Syncing OVERWRITES this site.
-		if ( ! Auth::is_sandbox_site() ) {
+		// Guardrail 1: explicit opt-in. Syncing OVERWRITES this site. The flag
+		// is read from the table: a copy of it can say it is missing after
+		// it was set, and can still hold it after it was removed.
+		if ( ! Auth::is_sandbox_site_now() ) {
 			return new \WP_Error(
 				'not_a_sandbox',
 				'This site is not marked as a sandbox. An administrator must explicitly flag it as a sandbox before its content can be overwritten by a sync.'

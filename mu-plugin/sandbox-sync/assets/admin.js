@@ -51,6 +51,19 @@ function notice( message, ok ) {
 	el.className = 'notice ' + ( 'info' === ok ? 'notice-info' : ( ok ? 'notice-success' : 'notice-error' ) );
 	el.style.display = '';
 	el.querySelector( 'p' ).textContent = message;
+	if ( ! ok ) { revealNotice( el ); }
+}
+
+// The bar is under the page's title, and the buttons are far below it once
+// live's lists are shown. An error is brought into view when the bar is not
+// on screen: a button that only goes back to its label looks like a page
+// that did nothing. Anything else the bar says leaves the page where it is.
+function revealNotice( el ) {
+	if ( 'function' !== typeof el.getBoundingClientRect || 'function' !== typeof el.scrollIntoView ) { return; }
+	const box = el.getBoundingClientRect();
+	// WordPress's toolbar covers the top of the window: 46px at its tallest.
+	if ( box.top >= 46 && box.bottom <= window.innerHeight ) { return; }
+	el.scrollIntoView( { block: 'center' } );
 }
 
 function fail( err ) {
