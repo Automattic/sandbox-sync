@@ -437,8 +437,6 @@ class Admin_Page {
 				'tables'     => Start_Confirmation::local_tables(),
 				// The sandbox's connections: where the last sync left each one.
 				'connections' => Connections::status(),
-				// How long a free space comparison stays good for Start.
-				'diskTtl'     => Disk_Space::CACHE_TTL,
 				'syncOptions' => $sync_options,
 			),
 			JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT

@@ -98,7 +98,8 @@ if ( flagEl ) {
 	flagEl.addEventListener( 'change', () =>
 		post( { op: 'set_sandbox_flag', enabled: flagEl.checked ? '1' : '0' } ).then( ( res ) => {
 			notice( res.data.message, res.success );
-			setStartButtons( ! flagEl.checked );
+			// Not on again under a sync that is starting.
+			setStartButtons( syncStarting || ! flagEl.checked );
 			// What a reset said under its button was about the site as it was.
 			clearReset();
 			document.getElementById( 'sbs-flag-warning' ).style.display = flagEl.checked ? 'none' : '';
@@ -783,12 +784,15 @@ function collectOptions() {
 //
 // Compared ahead of Start: when the page opens and shortly after the
 // selection changes, so that Start finds the answer ready and opens the
-// confirmation at once. Counting live's files can take seconds. The server
-// keeps live's figures for a few minutes, reads free space and the
-// sandbox's own files again every time, and compares again when the sync
-// starts, so this only saves the wait; it is not what refuses.
+// confirmation at once. Counting live's files can take seconds. The answer
+// is kept for as long as the selection stands: it does not go stale on the
+// page, so Start opens the confirmation on it however long the page has
+// been open, and asks nothing first. That is safe because this only saves
+// the wait and is not what refuses: the server keeps live's figures for a
+// few minutes, reads free space and the sandbox's own files again every
+// time, and compares again when the sync starts.
 
-let diskCheck = null; // { key, state: running|done|failed, refusal, at, fromStart }
+let diskCheck = null; // { key, state: running|done|failed, refusal, fromStart }
 let diskTimer = null;
 let diskNotice = false;
 
@@ -809,9 +813,10 @@ function clearDiskNotice() {
 	diskNotice = false;
 }
 
+// A comparison of this selection, answered or still running. Its age does
+// not count.
 function diskFresh( options ) {
-	return !! diskCheck && diskCheck.key === diskKey( options )
-		&& ( 'running' === diskCheck.state || Date.now() - diskCheck.at < ( config.diskTtl || 180 ) * 1000 - 15000 );
+	return !! diskCheck && diskCheck.key === diskKey( options );
 }
 
 // Not while a sync runs (its stages are on the disk, and live is busy with
@@ -832,7 +837,7 @@ function scheduleDiskCheck() {
 // it arrives.
 function runDiskCheck( options, fromStart ) {
 	clearTimeout( diskTimer );
-	const current = { key: diskKey( options ), state: 'running', refusal: '', at: Date.now(), fromStart: fromStart };
+	const current = { key: diskKey( options ), state: 'running', refusal: '', fromStart: fromStart };
 	diskCheck = current;
 	if ( ! options.dirs.length ) {
 		current.state = 'done';
@@ -843,7 +848,6 @@ function runDiskCheck( options, fromStart ) {
 		if ( diskCheck !== current ) { return; } // The selection changed since.
 		current.state = state;
 		current.refusal = refusal || '';
-		current.at = Date.now();
 		diskHint( text );
 		if ( current.fromStart && current.refusal ) { return diskRefusalNotice( current.refusal ); }
 		clearDiskNotice();
@@ -873,8 +877,14 @@ function diskRefusalNotice( message ) {
 	document.getElementById( 'sbs-notice' ).querySelector( 'p' ).appendChild( button );
 }
 
+// A start of a sync is on its way: from its confirmation to the server's
+// answer.
+let syncStarting = false;
+
 // anyway: the person chose to start without the comparison.
 function startSync( anyway ) {
+	// Not while a start is on its way, of a sync or of a reset.
+	if ( syncStarting || resetStart ) { return; }
 	// Said in the notice bar, never in the confirmation.
 	const missing = rememberedListsMissing();
 	if ( missing.length ) {
@@ -908,7 +918,26 @@ function startSync( anyway ) {
 	const start = () => {
 		if ( ! window.confirm( summary.trim() ) ) { return; }
 		const sent = anyway ? Object.assign( {}, options, { skip_disk_check: true } ) : options;
+		// Shown from the confirmation on: the server can take seconds to
+		// answer, and a page on which nothing moves looks broken. The button
+		// the person just pressed says so, and is off with Reset sandbox.
+		const button = document.getElementById( 'sbs-start' );
+		const label = button.textContent;
+		syncStarting = true;
+		button.textContent = 'Starting…';
+		setStartButtons( true );
+		// Answered, or not at all: the label is back, and the buttons are as
+		// they are with no start on its way. A sync that started turns them
+		// off again as it is shown. A change to the form made meanwhile was
+		// not compared while Start was off, so it is now.
+		const answered = () => {
+			syncStarting = false;
+			button.textContent = label;
+			setStartButtons( jobIsActive || !! ( flagEl && ! flagEl.checked ) );
+			scheduleDiskCheck();
+		};
 		post( { op: 'start_job', options: JSON.stringify( sent ), background: background ? '1' : '0' } )
+			.finally( answered )
 			.then( ( res ) => {
 				if ( ! res.success ) {
 					// The server compared again, with free space read now.
@@ -965,8 +994,8 @@ if ( document.getElementById( 'sbs-start' ) ) { scheduleDiskCheck(); }
 // refusal that arrives afterwards is not shown.
 let resetStart = null;
 
-// Start and Reset sandbox are off together: while a sync runs, and on a site
-// that is not flagged as a sandbox.
+// Start and Reset sandbox are off together: while a sync runs or is
+// starting, and on a site that is not flagged as a sandbox.
 function setStartButtons( disabled ) {
 	[ 'sbs-start', 'sbs-reset' ].forEach( ( id ) => {
 		const button = document.getElementById( id );
@@ -1022,8 +1051,9 @@ function resetRefused( refusal ) {
 // cannot fit.
 function startReset( anyway ) {
 	const text = resetSentences();
-	// Not while an earlier start is on its way.
-	if ( ! text || resetStart ) { return; }
+	// Not while an earlier start is on its way, nor that of a sync: Reset
+	// anyway stays on the page when the two main buttons are off.
+	if ( ! text || resetStart || syncStarting ) { return; }
 
 	// A short notice, like that of a sync: the question, what is replaced,
 	// and what a first sync removes.
