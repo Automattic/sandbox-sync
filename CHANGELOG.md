@@ -2,6 +2,20 @@
 
 All notable public changes are documented here. Sandbox Sync follows semantic versioning; before 1.0, minor releases may include protocol or configuration changes.
 
+## Unreleased
+
+### Changed
+
+- **Start sync from live** opens the confirmation on the first press, however long the page has been open. The page compares the selected files with free space when it opens and after a change to the selection. It used to treat that answer as out of date after about three minutes: a press after that showed a notice asking to press Start again, and nothing else. The page now keeps the answer until the selection changes or a sync ends. A selection that did not fit is compared again on the press, as before. The server still compares again when the sync starts, and that comparison is the one that refuses a sync that cannot fit. A press while a comparison is still running asks to press again, as before.
+- The page shows at once that a sync is starting. Once the confirmation is accepted, **Start sync from live** reads **Starting…**, and it is off together with **Reset sandbox from live** until the server answers. Nothing on the page used to change until then, which can take several seconds on a large site. When the sync starts, its progress shows as before. When the start is refused, the button reads **Start sync from live** again and both buttons are back as they were.
+- Both buttons are off while a reset is starting too. A sync and a reset no longer start while the start of the other is on its way.
+
+### Fixed
+
+- A start of a sync that gets no answer is no longer shown as a failure. The request may have reached the server, which then starts the sync whether the page shows it or not. The page now says it cannot tell whether the sync started, asks once whether a sync is running, and shows the one that is. A reset already did this.
+- A page left open until its session expired says so when a button is pressed, and asks to reload it. It used to show an error of the script, "Cannot read properties of undefined".
+- **Start sync from live** and **Reset sandbox from live** stay off while a sync runs when the sandbox flag is unticked and ticked again. They used to turn on until the next progress update, although the server refused a start in any case.
+
 ## 0.4.1 - 2026-12-30
 
 Protocol 16, as in 0.4.0: a 0.4.0 site and a 0.4.1 site still pair and sync. A reset is refused unless live and the sandbox run the same release, so install 0.4.1 on both, live first: a sync that includes `mu-plugins` copies live's Sandbox Sync to the sandbox, and would put 0.4.0 back. Reload a Sandbox Sync page that was open during the update before pressing **Reset sandbox from live**.

@@ -7125,6 +7125,9 @@ sort( $pg_sorted );
 ss_assert_same( array_values( $pg_at ), $pg_sorted, 'the section comes after the free space line of the sync form and before the job panel' );
 ss_assert_same( 1, preg_match( '/<button[^>]*id="sbs-reset" <\?php disabled\( ! \$is_sandbox \); \?>>Reset sandbox from live<\/button>/', $pg_page ), 'the button reads Reset sandbox from live and is off on a site not marked as a sandbox, like Start' );
 ss_assert_same( 1, substr_count( $pg_page, 'id="sbs-reset"' ), 'there is one such button' );
+// The script turns both buttons off while a start is on its way. Firefox
+// keeps a button's off state across a reload unless the button says not to.
+ss_assert_same( 2, preg_match_all( '/<button[^>]* autocomplete="off" id="sbs-(?:start|reset)"/', $pg_page ), 'neither button keeps across a reload the off state the script gave it' );
 $pg_section = false !== $pg_at['title'] && false !== $pg_at['job'] ? substr( $pg_page, $pg_at['title'], $pg_at['job'] - $pg_at['title'] ) : '';
 ss_assert( false === stripos( $pg_section, 'press' ) && false === stripos( $pg_section, 'check' ), 'the section speaks of no check and of no press: the button starts the reset' );
 ss_assert( false !== strpos( $pg_page, "case 'reset_start':" ) && false === strpos( $pg_page, 'reset_check' ), 'the page answers one request of a reset, its start, and no check' );
