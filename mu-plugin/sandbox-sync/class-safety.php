@@ -1945,7 +1945,7 @@ class Safety {
 		if ( ! in_array( $key, Connections::keys(), true ) ) {
 			return new \WP_Error( 'unknown_connection', sprintf( 'Unknown connection "%s". Known connections: %s.', (string) $key, implode( ', ', Connections::keys() ) ) );
 		}
-		if ( ! Auth::is_sandbox_site() ) {
+		if ( ! Auth::is_sandbox_site_now() ) {
 			return new \WP_Error( 'not_a_sandbox', 'This site is not marked as a sandbox. Connections are only opened on a sandbox.' );
 		}
 		if ( Job::is_active( Job::get() ) ) {

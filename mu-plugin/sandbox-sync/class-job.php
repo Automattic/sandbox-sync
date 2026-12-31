@@ -269,12 +269,13 @@ class Job {
 	/**
 	 * Drops what the object cache of this process holds of one option: its
 	 * value, and the note that it does not exist. The next get_option() reads
-	 * the row.
+	 * the row. With a persistent object cache that note is one list shared by
+	 * every request, so the requests after this one read the row too.
 	 *
 	 * @param string $name Option.
 	 * @return void
 	 */
-	private static function forget_cached_option( $name ) {
+	public static function forget_cached_option( $name ) {
 		if ( function_exists( 'wp_cache_delete' ) ) {
 			wp_cache_delete( $name, 'options' );
 		}

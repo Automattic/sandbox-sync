@@ -420,7 +420,9 @@ class Admin_Page {
 		$history     = get_option( Sync_Runner::OPT_HISTORY );
 		$history     = is_array( $history ) ? array_reverse( $history ) : array();
 		$sandboxes   = Auth::get_sandboxes();
-		$is_sandbox  = Auth::is_sandbox_site();
+		// As the table holds it: the box and the buttons show what a start
+		// will be answered with.
+		$is_sandbox  = Auth::is_sandbox_site_now();
 		$job         = Job::get();
 		// The form opens with the options of the last sync started here.
 		$sync_options = Remembered_Options::page_config();

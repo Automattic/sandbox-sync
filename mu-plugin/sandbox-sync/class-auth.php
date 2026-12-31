@@ -368,12 +368,41 @@ class Auth {
 
 	/**
 	 * Has an admin explicitly marked this site as a sandbox?
+	 *
+	 * Answered from the copy WordPress keeps of the options, which costs
+	 * nothing on a request that only marks the site (Safety::init()). What
+	 * decides whether this site may be overwritten, and what tells a person
+	 * whether it may, reads the table (is_sandbox_site_now()).
 	 */
 	public static function is_sandbox_site() {
 		return (bool) get_option( self::OPT_IS_SANDBOX );
 	}
 
+	/**
+	 * The sandbox flag as the options table holds it now.
+	 *
+	 * With a persistent object cache, WordPress keeps one list of the options
+	 * it found missing, shared by every request, and reads that list before
+	 * the table. A request that read the list before the flag was set can
+	 * write its copy back after: the row holds the flag, and every request
+	 * answers that there is none, until the list is corrected. The other way
+	 * round, a copy can still hold a flag whose row is gone.
+	 *
+	 * This read drops what the cache holds of the flag first, so the answer
+	 * is the row, and the requests after this one read it too.
+	 *
+	 * @return bool
+	 */
+	public static function is_sandbox_site_now() {
+		Job::forget_cached_option( self::OPT_IS_SANDBOX );
+		return self::is_sandbox_site();
+	}
+
 	public static function set_sandbox_flag( $enabled ) {
+		// Written over the row, not over a copy that says the flag is
+		// missing: WordPress stores nothing new over a row that already
+		// holds the flag, and then leaves that note where it is.
+		Job::forget_cached_option( self::OPT_IS_SANDBOX );
 		if ( $enabled ) {
 			update_option( self::OPT_IS_SANDBOX, 1, false );
 		} else {

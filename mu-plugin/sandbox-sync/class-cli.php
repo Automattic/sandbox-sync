@@ -631,7 +631,7 @@ class CLI {
 				wp_json_encode(
 					array(
 						'connection'     => $connection_summary,
-						'is_sandbox'     => Auth::is_sandbox_site(),
+						'is_sandbox'     => Auth::is_sandbox_site_now(),
 						'paired_sources' => $paired_summary,
 						'job'            => Job::public_state( Job::get() ),
 						'left_swapped'   => Sync_Runner::left_swapped(),
@@ -649,7 +649,7 @@ class CLI {
 				: ' (token expiry unknown; re-pair to rotate this legacy credential)';
 		}
 		\WP_CLI::log( 'As sandbox:   ' . ( $connection ? 'connected to ' . $connection['source_url'] . $expiry : 'not connected' ) );
-		\WP_CLI::log( 'Sandbox flag: ' . ( Auth::is_sandbox_site() ? 'ON (syncs may overwrite this site)' : 'off (syncs blocked)' ) );
+		\WP_CLI::log( 'Sandbox flag: ' . ( Auth::is_sandbox_site_now() ? 'ON (syncs may overwrite this site)' : 'off (syncs blocked)' ) );
 
 		$sandboxes = Auth::get_sandboxes();
 		if ( empty( $sandboxes ) ) {

@@ -328,16 +328,19 @@ function openPage( settings, answers ) {
 	page.since = ( count ) => page.requests.slice( count );
 
 	const config = Object.assign( { nonce: 'nonce', confirm: SENTENCES, firstSync: { plugins: [], themes: [] } }, settings || {} );
+	// The window the script sees. A test gives it a height when it places the
+	// notice bar in it (barAt()).
+	page.window = {
+		SandboxSyncAdmin: config,
+		confirm: ( text ) => {
+			page.confirms.push( String( text ) );
+			return page.confirmAnswer;
+		},
+	};
 	vm.runInNewContext(
 		source,
 		{
-			window: {
-				SandboxSyncAdmin: config,
-				confirm: ( text ) => {
-					page.confirms.push( String( text ) );
-					return page.confirmAnswer;
-				},
-			},
+			window: page.window,
 			document: document,
 			fetch: fetch,
 			setTimeout: ( run, ms ) => {
@@ -455,6 +458,21 @@ function flagAnswer( posted ) {
 	return { success: true, data: { message: '1' === posted.enabled ? 'Sandbox flag set.' : 'Sandbox flag removed: syncs into this site are blocked.' } };
 }
 
+// What a start is answered on a site that is not flagged as a sandbox.
+const NOT_A_SANDBOX = { success: false, data: { message: 'This site is not marked as a sandbox.' } };
+
+// Places the notice bar in a window 800 pixels high: its top edge is at top,
+// and it is 40 pixels high. Answers the bar, which records in shown every
+// time the script brings it into view, and how.
+function barAt( page, top ) {
+	const bar                 = page.element( 'sbs-notice' );
+	page.window.innerHeight   = 800;
+	bar.shown                 = [];
+	bar.getBoundingClientRect = () => ( { top: top, bottom: top + 40 } );
+	bar.scrollIntoView        = ( how ) => bar.shown.push( how );
+	return bar;
+}
+
 // Presses Reset sandbox from live, confirms, and lets the server refuse the
 // start for lack of space.
 async function refuseReset( page ) {
@@ -471,6 +489,7 @@ async function run() {
 	let before;
 	let hint;
 	let release;
+	let bar;
 
 	section( 'Reset from the page: one press confirms and starts' );
 
@@ -1383,6 +1402,109 @@ async function run() {
 	await page.settle();
 	assertSame( BUTTONS_STARTING, page.buttons(), 'the answer to Cancel arriving then does not turn the buttons on under that start' );
 	assertSame( [], page.unanswered, 'every request the page made is one a page makes' );
+
+	section( 'The notice bar: an error is brought into view' );
+
+	// The bar is under the page's title. Start is far below it once live's
+	// lists are shown, so the bar is above the window when Start is pressed.
+	page                   = await openSettledPage();
+	page.answers.start_job = () => NOT_A_SANDBOX;
+	bar                    = barAt( page, -1200 );
+	page.click( 'sbs-start' );
+	assertSame( BUTTONS_STARTING, page.buttons(), 'a start is on its way' );
+	assertSame( [], bar.shown, 'and the page stays where it is' );
+	await page.settle();
+	assertSame( { text: 'This site is not marked as a sandbox.', kind: 'notice notice-error', button: '' }, page.notice(), 'a start the server refuses says why in the notice bar' );
+	assertSame( [ { block: 'center' } ], bar.shown, 'and the bar, which was above the window, is brought into view' );
+	assertSame( BUTTONS_ON, page.buttons(), 'Start reads Start sync from live again' );
+
+	// Below the window, and under WordPress's toolbar.
+	page                   = await openSettledPage();
+	page.answers.start_job = () => NOT_A_SANDBOX;
+	bar                    = barAt( page, 900 );
+	page.click( 'sbs-start' );
+	await page.settle();
+	assertSame( 1, bar.shown.length, 'so is a bar below the window' );
+	page                   = await openSettledPage();
+	page.answers.start_job = () => NOT_A_SANDBOX;
+	bar                    = barAt( page, 780 );
+	page.click( 'sbs-start' );
+	await page.settle();
+	assertSame( 1, bar.shown.length, 'one that is only partly in it' );
+	page                   = await openSettledPage();
+	page.answers.start_job = () => NOT_A_SANDBOX;
+	bar                    = barAt( page, 10 );
+	page.click( 'sbs-start' );
+	await page.settle();
+	assertSame( 1, bar.shown.length, 'and one that WordPress\'s toolbar covers' );
+
+	// A bar the person can read is left where it is.
+	page                   = await openSettledPage();
+	page.answers.start_job = () => NOT_A_SANDBOX;
+	bar                    = barAt( page, 120 );
+	page.click( 'sbs-start' );
+	await page.settle();
+	assertSame( 'This site is not marked as a sandbox.', page.notice() ? page.notice().text : null, 'a refusal shown in a bar that is on screen' );
+	assertSame( [], bar.shown, 'does not move the page' );
+
+	// A refusal for lack of space carries Start anyway in the bar.
+	page                   = await openSettledPage();
+	page.answers.start_job = () => ( { success: false, data: { message: REFUSAL, disk: { line: SHORT, refusal: REFUSAL } } } );
+	bar                    = barAt( page, -1200 );
+	page.click( 'sbs-start' );
+	await page.settle();
+	assert( 1 === bar.shown.length && 'Start anyway' === page.notice().button, 'a refusal for lack of space is brought into view with its choice to start anyway' );
+
+	// A start that gets no answer, and one WordPress refuses.
+	page                    = await openSettledPage();
+	page.answers.start_job  = () => Promise.reject( new Error( 'Failed to fetch' ) );
+	page.answers.job_status = () => ( { success: true, data: { job: null } } );
+	bar                     = barAt( page, -1200 );
+	page.click( 'sbs-start' );
+	await page.settle();
+	assert( 1 === bar.shown.length && SYNC_UNANSWERED( 'Failed to fetch' ) === page.notice().text, 'a start that gets no answer brings into view that the page cannot tell' );
+	page                   = await openSettledPage();
+	page.answers.start_job = () => NONCE_EXPIRED;
+	bar                    = barAt( page, -1200 );
+	page.click( 'sbs-start' );
+	await page.settle();
+	assert( 1 === bar.shown.length && EXPIRED_SAYS( 403, '-1' ) === page.notice().text, 'and a start WordPress refuses brings into view that the page is to be reloaded' );
+
+	// What is not an error leaves the page where it is.
+	page                    = openPage();
+	page.answers.disk_check = () => new Promise( () => {} );
+	bar                     = barAt( page, -1200 );
+	await page.advance( 1000 );
+	page.click( 'sbs-start' );
+	assertSame( COMPARING, page.notice() ? page.notice().text : null, 'a press while the comparison runs is told to press again when the line under the button shows the result' );
+	assertSame( [], bar.shown, 'and the page stays on that line' );
+	page = await openSettledPage();
+	page.answers.set_sandbox_flag = flagAnswer;
+	bar                           = barAt( page, -1200 );
+	page.change( 'sbs-sandbox-flag', false );
+	await page.settle();
+	assert( 'notice notice-success' === page.notice().kind && 0 === bar.shown.length, 'nor does a notice that something was done move the page' );
+	page                  = openPage( { initialJob: jobState( 'running' ) } );
+	page.job              = jobState( 'done' );
+	page.answers.job_tick = () => ( { success: true, data: { job: page.job } } );
+	page.answers.disk_check = () => ( { success: true, data: { line: FITS, refusal: '' } } );
+	bar                   = barAt( page, -1200 );
+	await page.advance( 3000 );
+	assert( 'Sync complete.' === page.notice().text && 0 === bar.shown.length, 'a sync that ends well is said in the bar without moving the page' );
+	page                  = openPage( { initialJob: jobState( 'running' ) } );
+	page.job              = jobState( 'failed', { error: 'Live did not answer.' } );
+	page.answers.job_tick = () => ( { success: true, data: { job: page.job } } );
+	page.answers.disk_check = () => ( { success: true, data: { line: FITS, refusal: '' } } );
+	bar                   = barAt( page, -1200 );
+	await page.advance( 3000 );
+	assert( 'Sync failed: Live did not answer.' === page.notice().text && 1 === bar.shown.length, 'a sync that fails is brought into view' );
+
+	// A browser without the two calls shows the bar where it is, as before.
+	page                   = await openSettledPage();
+	page.answers.start_job = () => NOT_A_SANDBOX;
+	page.click( 'sbs-start' );
+	await page.settle();
+	assert( 'This site is not marked as a sandbox.' === page.notice().text && 0 === page.errors.length, 'a page that cannot place the bar says the refusal in it all the same' );
 
 	console.log( '\n----------------------------------------' );
 	console.log( 'Passed: ' + stats.passed + '  Failed: ' + stats.failed );

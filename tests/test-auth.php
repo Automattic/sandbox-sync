@@ -5,6 +5,9 @@
  */
 
 use SandboxSync\Auth;
+use SandboxSync\Sync_Runner;
+
+require_once __DIR__ . '/process-options.php';
 
 function ss_test_set_bearer( $token ) {
 	if ( null === $token ) {
@@ -136,6 +139,58 @@ Auth::set_sandbox_flag( true );
 ss_assert_same( true, Auth::is_sandbox_site(), 'flag can be enabled' );
 Auth::set_sandbox_flag( false );
 ss_assert_same( false, Auth::is_sandbox_site(), 'flag can be disabled' );
+
+ss_test_section( 'Auth: the sandbox flag as the table holds it' );
+
+// WordPress notes the options it found missing, and reads that note before
+// the table. With a persistent object cache the note is one list shared by
+// every request: a request that read the list before the flag was set can
+// write its copy back after. The row then holds the flag, and the note still
+// says there is none. One process with its own copy of the options stands
+// for the requests that read that list (tests/process-options.php).
+ss_test_reset_options();
+Auth::save_connection( 'https://live.example.test', 'flag-token', time() + 3600 );
+$fl_store   = ss_process_options_on();
+$fl_refusal = function () {
+	$refusal = Sync_Runner::sync_refusal();
+	return is_wp_error( $refusal ) ? $refusal->get_error_code() : null;
+};
+ss_assert_same( false, Auth::is_sandbox_site(), 'a request finds no flag, and WordPress notes that the option is missing' );
+$GLOBALS['ss_test_options'][ Auth::OPT_IS_SANDBOX ] = 1;
+ss_assert_same( false, Auth::is_sandbox_site(), 'the flag is stored since, and read through that note it is still off' );
+ss_assert_same( null, call_user_func( $fl_refusal ), 'a sync is not refused for it: what decides reads the table' );
+ss_assert_same( true, Auth::is_sandbox_site(), 'and the note is gone: read through the cache, the flag is on from then on' );
+
+// Asked on its own, as the page and the command line ask.
+ss_process_options_off();
+ss_test_reset_options();
+$fl_store = ss_process_options_on();
+ss_assert_same( false, Auth::is_sandbox_site(), 'again a request notes that the flag is missing' );
+$GLOBALS['ss_test_options'][ Auth::OPT_IS_SANDBOX ] = 1;
+ss_assert_same( true, Auth::is_sandbox_site_now(), 'Auth::is_sandbox_site_now() reads the table: the flag is on' );
+ss_assert_same( true, Auth::is_sandbox_site(), 'and Auth::is_sandbox_site() answers the same after it' );
+
+// The other way round: the row is gone, and the copy still holds the flag.
+unset( $GLOBALS['ss_test_options'][ Auth::OPT_IS_SANDBOX ] );
+ss_assert_same( true, Auth::is_sandbox_site(), 'a flag removed behind the cache is still on, read through it' );
+ss_assert_same( false, Auth::is_sandbox_site_now(), 'read from the table, it is off' );
+$GLOBALS['ss_test_options'][ Auth::OPT_IS_SANDBOX ] = 1;
+ss_assert_same( true, Auth::is_sandbox_site_now(), 'and on again once the row is back' );
+unset( $GLOBALS['ss_test_options'][ Auth::OPT_IS_SANDBOX ] );
+Auth::save_connection( 'https://live.example.test', 'flag-token', time() + 3600 );
+ss_assert_same( 'not_a_sandbox', call_user_func( $fl_refusal ), 'a sync is refused on a site whose flag was removed, whatever the copy holds' );
+
+// A tick and an untick write over the row, not over the copy.
+Auth::set_sandbox_flag( true );
+ss_assert_same( 1, $GLOBALS['ss_test_options'][ Auth::OPT_IS_SANDBOX ], 'ticking the flag stores it' );
+ss_assert_same( true, Auth::is_sandbox_site(), 'and it is on' );
+unset( $GLOBALS['ss_test_options'][ Auth::OPT_IS_SANDBOX ] );
+Auth::set_sandbox_flag( true );
+ss_assert_same( 1, isset( $GLOBALS['ss_test_options'][ Auth::OPT_IS_SANDBOX ] ) ? $GLOBALS['ss_test_options'][ Auth::OPT_IS_SANDBOX ] : null, 'ticked again over a row that went missing behind the cache, it is stored again' );
+Auth::set_sandbox_flag( false );
+ss_assert_same( false, array_key_exists( Auth::OPT_IS_SANDBOX, $GLOBALS['ss_test_options'] ), 'unticking removes the row' );
+ss_assert_same( false, Auth::is_sandbox_site_now(), 'and the flag is off' );
+ss_process_options_off();
 
 ss_test_section( 'Auth: rate limiting' );
 ss_test_reset_options();
